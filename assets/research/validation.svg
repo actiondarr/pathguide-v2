@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 320" width="760" height="320" role="img" aria-labelledby="title desc">
+<title id="title">驗證集 mAP50–95 趨勢</title>
+<desc id="desc">橫軸是第 1 至 50 輪，縱軸是 mAP50–95 百分比。第 50 輪 YOLO11s 為 70.576%，YOLO26s 為 71.817%。</desc>
+<rect width="760" height="320" fill="#f5f8fc" rx="12"/>
+<g font-family="system-ui,sans-serif" font-size="14" fill="#163047">
+<text x="22" y="30" font-size="17" font-weight="bold">mAP50–95 (%)</text>
+<path d="M54 260.0H714" stroke="#cbd7e1"/><text x="40" text-anchor="end" y="265.0">20</text>
+<path d="M54 226.0H714" stroke="#cbd7e1"/><text x="40" text-anchor="end" y="231.0">30</text>
+<path d="M54 192.0H714" stroke="#cbd7e1"/><text x="40" text-anchor="end" y="197.0">40</text>
+<path d="M54 158.0H714" stroke="#cbd7e1"/><text x="40" text-anchor="end" y="163.0">50</text>
+<path d="M54 124.0H714" stroke="#cbd7e1"/><text x="40" text-anchor="end" y="129.0">60</text>
+<path d="M54 90.0H714" stroke="#cbd7e1"/><text x="40" text-anchor="end" y="95.0">70</text>
+<path d="M54 56.0H714" stroke="#cbd7e1"/><text x="40" text-anchor="end" y="61.0">80</text>
+<text x="54.00" y="282" text-anchor="middle">1</text>
+<text x="175.22" y="282" text-anchor="middle">10</text>
+<text x="309.92" y="282" text-anchor="middle">20</text>
+<text x="444.61" y="282" text-anchor="middle">30</text>
+<text x="579.31" y="282" text-anchor="middle">40</text>
+<text x="714.00" y="282" text-anchor="middle">50</text>
+<path d="M414 25h32" stroke="#9a4710" stroke-width="3" stroke-dasharray="6 3"/><text x="454" y="30">YOLO11s</text>
+<polyline points="54.00,184.59 67.47,245.20 80.94,254.06 94.41,196.17 107.88,173.82 121.35,160.64 134.82,149.39 148.29,142.56 161.76,135.69 175.22,134.34 188.69,130.58 202.16,125.91 215.63,122.40 229.10,118.38 242.57,114.53 256.04,114.18 269.51,111.79 282.98,108.52 296.45,106.75 309.92,104.95 323.39,105.07 336.86,103.03 350.33,101.54 363.80,99.78 377.27,99.02 390.73,97.38 404.20,96.10 417.67,95.42 431.14,94.84 444.61,94.09 458.08,93.66 471.55,93.49 485.02,92.75 498.49,92.49 511.96,91.91 525.43,91.69 538.90,91.28 552.37,91.01 565.84,90.55 579.31,90.27 592.78,89.89 606.24,89.86 619.71,89.43 633.18,89.04 646.65,88.70 660.12,88.47 673.59,88.65 687.06,88.45 700.53,88.05 714.00,88.04" stroke="#9a4710" fill="none" stroke-width="2.7" stroke-dasharray="6 3" stroke-linejoin="round"/>
+<path d="M578 25h32" stroke="#006974" stroke-width="3" stroke-dasharray="none"/><text x="618" y="30">YOLO26s</text>
+<polyline points="54.00,196.55 67.47,186.83 80.94,217.40 94.41,183.45 107.88,163.94 121.35,149.23 134.82,144.08 148.29,133.86 161.76,135.44 175.22,130.39 188.69,124.36 202.16,117.73 215.63,117.51 229.10,114.49 242.57,112.37 256.04,109.85 269.51,107.34 282.98,104.72 296.45,101.58 309.92,100.97 323.39,100.37 336.86,99.37 350.33,99.14 363.80,96.94 377.27,94.81 390.73,94.83 404.20,93.94 417.67,92.83 431.14,92.48 444.61,91.52 458.08,91.36 471.55,90.91 485.02,90.09 498.49,89.57 511.96,89.25 525.43,88.48 538.90,88.13 552.37,87.58 565.84,87.34 579.31,86.72 592.78,86.43 606.24,86.09 619.71,85.72 633.18,85.59 646.65,85.42 660.12,85.14 673.59,84.92 687.06,84.43 700.53,84.15 714.00,83.82" stroke="#006974" fill="none" stroke-width="2.7" stroke-dasharray="none" stroke-linejoin="round"/>
+<text x="382" y="306" text-anchor="middle">Epoch</text></g></svg>
