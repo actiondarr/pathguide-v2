@@ -1,0 +1,136 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pathguide/navigation/navigation_controller.dart';
+import 'package:pathguide/navigation/navigation_models.dart';
+import 'package:pathguide/navigation/navigation_page.dart';
+import 'package:pathguide/settings/app_settings.dart';
+import 'package:pathguide/vision/detection.dart';
+import 'package:pathguide/vision/vision_source.dart';
+
+import 'navigation_test.dart' as fixture;
+import 'recognition_session_test.dart' as vision;
+
+void main() {
+  for (final failure in [null, '未獲相機權限，請到設定允許後重試。', '模型未加載']) {
+    testWidgets('A1–A7 GPS and camera independence, first failure: $failure', (
+      tester,
+    ) async {
+      final services = fixture.Services();
+      final nav = NavigationController(
+        searchService: services,
+        routeService: services,
+        location: services,
+        store: fixture.MemoryStore(),
+        clock: () => services.now,
+      );
+      await nav.select(fixture.place());
+      await nav.start();
+      final speaker = fixture.RecordingNavigationSpeaker();
+      final settings = AppSettings.memory();
+      await settings.setObjectSpeech(false);
+      final cameras = <vision.Camera>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: NavigationPage(
+              settings: settings,
+              controller: nav,
+              speech: fixture.SilentSpeech(),
+              speaker: speaker,
+              mapBuilder: (_, _) => const SizedBox(height: 50),
+              visionFactory: () {
+                final camera = vision.Camera();
+                camera.ready.complete(
+                  cameras.isEmpty && failure != null
+                      ? VisionSourceStatus(ok: false, message: failure)
+                      : const VisionSourceStatus(ok: true, message: 'ready'),
+                );
+                cameras.add(camera);
+                return camera;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final toggle = find.byType(SwitchListTile);
+      expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+      if (failure != null) {
+        expect(cameras.single.disposed, 1);
+        expect(nav.hasDirection, isTrue);
+        expect(find.text(failure), findsOneWidget);
+        await tester.ensureVisible(find.text('重試物件辨識'));
+        await tester.tap(find.text('重試物件辨識'));
+        // Drain cancellation of the previous broadcast subscription before retry.
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pumpAndSettle();
+      }
+      final starts = failure == null ? 1 : 2;
+      expect(cameras.length, starts);
+      const frame = VisionFrame(
+        detections: [
+          Detection(id: 7, score: .95, cx: .5, cy: .5, w: .2, h: .2),
+        ],
+        inferenceMs: 2,
+        frameWidth: 100,
+        frameHeight: 100,
+      );
+      await settings.setObjectSpeech(true);
+      for (final accuracy in [26.0, 5.0, 26.0, 5.0]) {
+        services.now += const Duration(seconds: 1);
+        services.emit(0, accuracy: accuracy);
+        await tester.pumpAndSettle();
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pumpAndSettle();
+        expect(
+          nav.state,
+          accuracy == 26
+              ? NavigationState.locationPoor
+              : NavigationState.navigating,
+        );
+        expect(nav.nextInstruction().contains('距離下一步'), accuracy == 5);
+        expect(cameras.length, starts);
+        expect(cameras.last.disposed, 0);
+        expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+        cameras.last.events.add(frame);
+        await tester.pumpAndSettle();
+        expect(speaker.words, contains('畫面中央，垃圾桶'));
+      }
+      expect(speaker.words.where((word) => word == '畫面中央，垃圾桶'), hasLength(1));
+      await tester.ensureVisible(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(cameras.last.disposed, 1);
+      services.emit(0, accuracy: 26);
+      services.emit(0);
+      await tester.runAsync(() async {
+        await nav.pause();
+        await nav.start();
+      });
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+      expect(cameras, hasLength(starts));
+      expect(nav.hasDirection, isTrue);
+      await tester.ensureVisible(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pumpAndSettle();
+      expect(cameras, hasLength(starts + 1));
+      await tester.runAsync(nav.end);
+      await tester.pumpAndSettle();
+      final count = speaker.words.length;
+      cameras.last.events.add(frame);
+      await tester.pumpAndSettle();
+      expect(speaker.words, hasLength(count));
+      expect(cameras.last.disposed, 1);
+      await tester.pumpWidget(const SizedBox());
+      for (final camera in cameras) {
+        await camera.events.close();
+      }
+      await tester.runAsync(services.stream.close);
+    });
+  }
+}
