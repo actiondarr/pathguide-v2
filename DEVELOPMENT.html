@@ -101,7 +101,7 @@ summary:after{grid-area:1/4/3/5}.code{grid-row:span 2}.name{grid-column:2/4;font
 <body>
 <header>
 <div class="brand"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="10" fill="#006d5c"/><path d="M9 23V12Q9 8 13 8H20A4 4 0 0 1 20 16H16" stroke="#fff" stroke-width="3" fill="none"/><circle cx="9" cy="23" r="3" fill="#a5f1d5"/><circle cx="16" cy="16" r="3" fill="#a5f1d5"/></svg>PathGuide <span>V2</span></div>
-<nav><a href="https://github.com/actiondarr/pathguide-v2/blob/main/PRODUCT.md">產品定義 ↗</a><a href="https://github.com/actiondarr/pathguide-v2/blob/main/ARCHITECTURE.md">技術架構 ↗</a></nav>
+<nav><a href="RESEARCH.html">研究證據</a><a href="https://github.com/actiondarr/pathguide-v2/blob/main/PRODUCT.md">產品定義 ↗</a><a href="https://github.com/actiondarr/pathguide-v2/blob/main/ARCHITECTURE.md">技術架構 ↗</a></nav>
 </header>
 <main>
 <section class="hero" aria-label="四星期開發依賴圖">
@@ -122,7 +122,7 @@ summary:after{grid-area:1/4/3/5}.code{grid-row:span 2}.name{grid-column:2/4;font
 <button id="all">全部展開</button></div></div>
 <div id="list"></div>
 <p id="none" hidden>沒有符合的階段。<button id="clear">重設篩選</button></p>
-<p class="hint">排期為估算。前置按「已實作且未受阻」判斷，真機驗收另計。舊版 A／B 的測試不計入 V2。</p>
+<p class="hint">排期為估算。前置按「已實作且未受阻」判斷，真機驗收另計。A／B 已有本機改動。此處只記錄整合及重測進度。</p>
 </section>
 <footer><div class="row"><div><b>進度只儲存在目前瀏覽器</b><br>不會同步至 GitHub。換裝置、改檔名或移動檔案前，請先匯出。</div>
 <div class="row"><button id="save">匯出進度</button><button id="load">匯入進度</button><input type="file" id="file" accept=".json" hidden></div></div>
@@ -133,17 +133,17 @@ summary:after{grid-area:1/4/3/5}.code{grid-row:span 2}.name{grid-column:2/4;font
 'use strict';
 // 順序、前置、工作及驗收項目共用同一份資料。
 const phases=[
-['0',1,'相機','單一相機與無障礙介面','','建立 Flutter iOS 工程，以 Swift / AVFoundation 提供直向預覽。','Flutter、Xcode、iPhone 15 Pro Max，胸前直向正放。',[
-'靜態分析、自動測試及 iOS 建置通過，記錄版本。',
+['0',1,'基線','現有 App 基線與相機重構','','核對現有 Flutter／iOS 程式、A／B 未提交變更及測試。以獨立副本逐步整理相機和無障礙介面，保留既有功能與資料。','本庫若缺 App 原碼，先核對來源，切勿另建空白工程。iPhone 15 Pro Max，胸前直向正放。',[
+'記錄基線提交及差異，核對 A／B 有否整合。比較重構前後的分析、測試、建置及已錄路線讀取結果。',
 '拒絕權限有提示。開放權限、背景返回及中斷後均能重試。',
 '切換面板不重開相機，退出最後一項工作才釋放。',
 '繁中及英文介面均可用 VoiceOver 操作，焦點及狀態正確。']],
-['A',1,'辨識','2D 物件辨識與 GPS','0','將辨識開關、行程及方向有效性分開。用 LiteRT 接入 YOLO，統一語音排程。','需模型、類別表及輸出格式。可重用 A 的狀態規則。',[
+['A',1,'辨識','2D 物件辨識與 GPS','0','回歸 A 的辨識開關、行程與方向狀態，核對既有 YOLO 推理及語音排程。','保留可用實作，核對模型、類別及輸出格式後才補缺。',[
 '以相同目標及空畫面核對左、中、右，逐類記錄誤報、漏報和重複播報。',
 '模擬 GPS 誤差 26、5、26、5 米。相機只開一次，弱定位停方向，辨識繼續。',
 '手動關閉後不因 GPS 恢復而重開，暫停及退出後不讀舊結果。',
 '系統 TTS 粵語及英文可用，物件提示不蓋過導航或失位提示。']],
-['B',1,'共用','室內導航與辨識共用鏡頭','A','以測試路網讓地標比對與 2D 辨識分別取用最新影格。','一個起點、一個分叉、一間店。可抽取 B 的工作 ID、排程及序號檢查。',[
+['B',1,'共用','室內導航與辨識共用鏡頭','A','用測試路網回歸 B 的地標比對與物件辨識共用影格。','一個起點、一個分叉、一間店。核對已有的工作 ID、排程及序號檢查。',[
 '切換辨識 10 次，定位和鏡頭不重啟，目的地不變。',
 '放慢推理，仍可取得地標影格，舊工作、亂序及過期結果均丟棄。',
 '比較只定位及同步辨識的延遲與掉幀，轉向不被普通物件打斷。',
