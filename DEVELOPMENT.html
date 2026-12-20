@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="zh-HK">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PathGuide V2 · 首月開發與驗收</title>
+<style>
+:root{color-scheme:light;--ink:#162f3a;--muted:#526a73;--bg:#f3f6f5;--line:#d9e3e2;--green:#006d5c;--mint:#a5f1d5;--red:#a33e21;--dark:#102f3a}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--bg);font:16px/1.55 system-ui,"PingFang TC",sans-serif}
+main,header{width:min(1120px,94%);margin:auto}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(24px,4vw,32px);letter-spacing:.02em}h2{font-size:20px}h3{font-size:16px}
+small,.hint{font-size:14px;color:var(--muted)}a{color:var(--green);text-underline-offset:4px}
+header,.row,.brand,nav,.tools,.metrics,.status,.marks,.flags{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+header,.row,.metrics{justify-content:space-between}
+header{padding:19px 0;font-size:14px}
+.brand{font-weight:760;font-size:19px;gap:8px}.brand span{color:var(--green);font:700 13px monospace}
+nav a{text-decoration:none}nav a:hover{text-decoration:underline}
+button,input,select,textarea{font:inherit;color:inherit;accent-color:var(--green)}
+button,select,input[type=search],textarea{border:1px solid #becfcc;border-radius:9px;background:white;padding:8px 12px;min-height:42px}
+button,select,summary,input[type=checkbox],label:has(input[type=checkbox]){cursor:pointer}
+button:hover,select:hover{background:#e8f7f1;border-color:var(--green)}
+:focus-visible{outline:3px solid #d67a00;outline-offset:3px}
+.hero{background:var(--dark);color:white;border-radius:20px;padding:23px 28px 19px}
+.hero p,.hero small{color:#c0d7dc}.hero p{font-size:14px}
+.kicker{color:var(--mint);font:700 12px/1.65 monospace;letter-spacing:.15em}
+.next{border:0;background:var(--mint);color:#073d37;font-weight:680;max-width:100%}
+.flow{position:relative;margin:20px auto 6px;border-block:1px solid #365662;padding:14px 0}
+.weeks,.track{display:grid;grid-template-columns:3fr 2fr 1.25fr 1fr;text-align:center}
+.weeks{color:#cfe5e6;font-size:14px}
+.weeks span+span{border-left:1px solid #68818a}
+.track{position:relative;margin:8px 0 0}
+.group{display:flex;align-items:center;justify-content:space-around;gap:4px;min-width:0}
+.group:nth-child(3){flex-direction:column;gap:15px}
+.node{position:relative;z-index:1;display:grid;place-items:center;min-height:55px;width:clamp(70px,8.2vw,92px);padding:4px;border:1px solid #708990;border-radius:10px;background:#1c4351;color:#fff;font-size:13px}
+.node strong{font:700 18px monospace}
+.node:hover,.node.current{background:var(--mint);color:#123a36;border-color:var(--mint)}
+.node.done{background:#006354;border-color:var(--mint)}
+.node.block{background:#713929;border-color:#ffc1aa}
+.wires{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
+.hero .legend{display:flex;gap:6px 16px;flex-wrap:wrap;justify-content:space-between;margin-top:10px;font-size:13px}
+.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:0;padding:20px 0 22px}
+.metric{padding:0 20px;border-left:1px solid var(--line)}
+.metric:first-child{border:0;padding-left:0}.metric:last-child{padding-right:0}
+.metric b{font-size:24px;font-variant-numeric:tabular-nums}
+progress{width:100%;height:7px;border:0;border-radius:8px;overflow:hidden;display:block;background:#dfe8e6;margin-top:7px}
+progress::-webkit-progress-bar{background:#dfe8e6}progress::-webkit-progress-value{background:var(--green)}progress::-moz-progress-bar{background:var(--green)}
+.tools{gap:7px;font-size:14px}.tools input{max-width:100%;width:185px}
+section{margin-bottom:16px}
+#list{margin:12px 0}
+details{background:white;border:1px solid var(--line);margin-bottom:8px;border-radius:13px}
+details[open]{border-color:#7aaea2;box-shadow:0 3px 12px #0c393709}
+summary{display:grid;grid-template-columns:38px minmax(180px,1.6fr) 1fr 105px 110px 20px;gap:14px;align-items:center;list-style:none;padding:14px 18px;border-radius:13px}
+summary::-webkit-details-marker{display:none}
+summary:hover{background:#f7fcfa}
+summary:after{content:"＋";font-weight:bold;font-size:19px;text-align:center;color:var(--green)}
+details[open]>summary:after{content:"−"}
+.code{background:#e6f2ee;color:var(--green);font:700 18px/38px monospace;text-align:center;border-radius:10px}
+.name{font-weight:680}.name small{font-weight:400;display:block;font-size:13px}
+.status{justify-self:start;padding:4px 10px;border-radius:20px;background:#edf1f3;color:#48606a;font-size:13px;font-weight:630;gap:5px}
+.status.live{background:#e0f0ff;color:#215885}.status.done{background:#def5eb;color:#05604d}
+.status.block,.error{background:#fff0e9;color:var(--red)}
+.bar{display:flex;align-items:center;gap:8px;font:14px monospace;white-space:nowrap}
+.bar progress{width:58px;margin:0}
+.body{border-top:1px solid var(--line);padding:18px 22px}
+.goal{font-weight:600;margin-bottom:6px}
+.columns{display:grid;grid-template-columns:1.35fr 1fr;gap:25px;margin-top:16px}
+label:has(input[type=checkbox]){display:flex;gap:8px;align-items:flex-start;padding:7px 0}
+input[type=checkbox]{flex:none;width:19px;height:19px;margin:3px 0 0}
+label:has(input:checked){color:var(--green)}
+.log{background:var(--bg);border-radius:12px;padding:15px;font-size:14px}
+.log textarea{display:block;width:100%;min-height:76px;resize:vertical;margin:6px 0}
+.log label:has(input:disabled){opacity:.72;cursor:default}
+.flags{gap:0 12px}
+.flags label{white-space:nowrap}
+.dep{font-size:14px;color:var(--muted)}
+footer{margin:20px 0 40px;border-top:1px solid var(--line);padding:16px 0;font-size:14px;color:var(--muted)}
+#msg{min-height:20px;margin:5px 0}
+[hidden]{display:none!important}
+@media(max-width:870px){
+summary{grid-template-columns:38px 1fr 93px 92px 16px;gap:8px}.dep{display:none}
+.columns{grid-template-columns:1fr;gap:12px}
+.metric{padding:0 9px}.metric b{font-size:20px}.metric .row{gap:3px}
+.hero{padding:18px}.node{width:59px;font-size:12px}
+}
+@media(max-width:650px){
+header{padding:12px 0}nav{gap:10px}.metrics{grid-template-columns:1fr 1fr;gap:15px 18px}
+.metric{padding:0;border:0}.hero{padding:16px}
+.flow{display:grid;grid-template-columns:50px 1fr;gap:4px}
+.weeks,.track{display:grid;grid-template-columns:1fr;grid-template-rows:repeat(4,55px);gap:24px;margin:0}
+.weeks{font-size:13px;align-items:center}.weeks span+span{border:0}
+.group:nth-child(3){flex-direction:row;gap:4px}.node{width:min(68px,18vw)}
+summary{grid-template-columns:34px 1fr auto 15px;padding:12px 10px;gap:5px 8px}
+summary:after{grid-area:1/4/3/5}.code{grid-row:span 2}.name{grid-column:2/4;font-size:15px}.name small{display:inline;margin-left:8px}
+.bar{grid-column:3;grid-row:2}.status{grid-column:2;grid-row:2;font-size:12px}
+.body{padding:12px;font-size:15px}.tools{width:100%}.tools input{flex:auto;width:100%}.tools select{flex:1;min-width:0}
+}
+@media(prefers-reduced-motion:no-preference){button,summary{transition:background .15s}}
+</style>
+</head>
+<body>
+<header>
+<div class="brand"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="10" fill="#006d5c"/><path d="M9 23V12Q9 8 13 8H20A4 4 0 0 1 20 16H16" stroke="#fff" stroke-width="3" fill="none"/><circle cx="9" cy="23" r="3" fill="#a5f1d5"/><circle cx="16" cy="16" r="3" fill="#a5f1d5"/></svg>PathGuide <span>V2</span></div>
+<nav><a href="https://github.com/actiondarr/pathguide-v2/blob/main/PRODUCT.md">產品定義 ↗</a><a href="https://github.com/actiondarr/pathguide-v2/blob/main/ARCHITECTURE.md">技術架構 ↗</a></nav>
+</header>
+<main>
+<section class="hero" aria-label="四星期開發依賴圖">
+<div class="row"><div><div class="kicker">DEVELOPMENT　/　4 WEEKS</div><h1>首月開發與驗收</h1>
+<p>戶外到店　·　兩層一組升降機　·　沿途 2D 辨識</p></div><button class="next" id="next"></button></div>
+<div class="flow"><div class="weeks" aria-hidden="true"><span>第 1 週</span><span>第 2 週</span><span>第 3 週</span><span>第 4 週</span></div>
+<div class="track" id="track">
+<div class="group"></div><div class="group"></div><div class="group"></div><div class="group"></div>
+<svg class="wires" aria-hidden="true"><defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#a2ceca"/></marker></defs><g id="lines" stroke="#a2ceca" stroke-width="1.6" fill="none"></g></svg>
+</div></div>
+<div class="legend"><span>點階段查看清單　·　箭嘴表示前置工作</span><span>E 需 A、D　／　F 只需 B，可與 E 並行　／　G 整合 A 至 F</span></div>
+</section>
+<div class="metrics" id="metrics" aria-label="進度統計"></div>
+<section aria-labelledby="tasks"><div class="row"><h2 id="tasks">階段清單 <small id="count"></small></h2>
+<div class="tools"><input type="search" id="query" aria-label="搜尋功能及驗收項目" placeholder="搜尋功能、驗收項目">
+<select id="week" aria-label="星期"><option value="">全部星期</option><option value="1">第 1 週</option><option value="2">第 2 週</option><option value="3">第 3 週</option><option value="4">第 4 週</option></select>
+<select id="filter" aria-label="篩選進度"><option value="">全部進度</option><option>未開始</option><option>開發中</option><option>已實作</option><option>自動測試通過</option><option>已裝機</option><option>已驗收</option><option>受阻</option><option>前置已實作</option></select>
+<button id="all">全部展開</button></div></div>
+<div id="list"></div>
+<p id="none" hidden>沒有符合的階段。<button id="clear">重設篩選</button></p>
+<p class="hint">排期為估算。前置按「已實作且未受阻」判斷，真機驗收另計。舊版 A／B 的測試不計入 V2。</p>
+</section>
+<footer><div class="row"><div><b>進度只儲存在目前瀏覽器</b><br>不會同步至 GitHub。換裝置、改檔名或移動檔案前，請先匯出。</div>
+<div class="row"><button id="save">匯出進度</button><button id="load">匯入進度</button><input type="file" id="file" accept=".json" hidden></div></div>
+<p id="msg" role="status"></p></footer>
+<noscript>請使用支援 JavaScript 的瀏覽器開啟這份離線看板。</noscript>
+</main>
+<script>
+'use strict';
+// 順序、前置、工作及驗收項目共用同一份資料。
+const phases=[
+['0',1,'相機','單一相機與無障礙介面','','建立 Flutter iOS 工程，以 Swift / AVFoundation 提供直向預覽。','Flutter、Xcode、iPhone 15 Pro Max，胸前直向正放。',[
+'靜態分析、自動測試及 iOS 建置通過，記錄版本。',
+'拒絕權限有提示。開放權限、背景返回及中斷後均能重試。',
+'切換面板不重開相機，退出最後一項工作才釋放。',
+'繁中及英文介面均可用 VoiceOver 操作，焦點及狀態正確。']],
+['A',1,'辨識','2D 物件辨識與 GPS','0','將辨識開關、行程及方向有效性分開。用 LiteRT 接入 YOLO，統一語音排程。','需模型、類別表及輸出格式。可重用 A 的狀態規則。',[
+'以相同目標及空畫面核對左、中、右，逐類記錄誤報、漏報和重複播報。',
+'模擬 GPS 誤差 26、5、26、5 米。相機只開一次，弱定位停方向，辨識繼續。',
+'手動關閉後不因 GPS 恢復而重開，暫停及退出後不讀舊結果。',
+'系統 TTS 粵語及英文可用，物件提示不蓋過導航或失位提示。']],
+['B',1,'共用','室內導航與辨識共用鏡頭','A','以測試路網讓地標比對與 2D 辨識分別取用最新影格。','一個起點、一個分叉、一間店。可抽取 B 的工作 ID、排程及序號檢查。',[
+'切換辨識 10 次，定位和鏡頭不重啟，目的地不變。',
+'放慢推理，仍可取得地標影格，舊工作、亂序及過期結果均丟棄。',
+'比較只定位及同步辨識的延遲與掉幀，轉向不被普通物件打斷。',
+'關閉辨識後仍可通過分叉並核對目的地。']],
+['C',2,'錄路','室內錄路與同層定位','B','同行者建立本機有向路網。以 Vision Feature Print 核對地標，OCR 輔助讀取文字。','選定可重訪場地，涵蓋長走廊、分叉及兩間店。',[
+'錄下起點面向、中途地標、分叉及店門，同行者錄路不執行 YOLO。',
+'儲存並重開後可直接選店，第二間店可共用已核對路段。',
+'慢行、停 6 秒及 9 秒、遮鏡、步數遲到時不借舊證據報方向。',
+'分叉前有預告。失位後可重試或退出，重新核對才續行，到店可結束。']],
+['D',2,'跨層','兩層與一組升降機','C','連接入口至候梯點及目的層出口至店門的兩段路。','需兩層出口、樓層標示及不同面向的對照資料。',[
+'缺任一端只存草稿，配對後重開可直接選跨層店舖。',
+'候梯時提示目的樓層，乘梯期間不播步行方向。',
+'錯層、錯出口、面向不符及遮擋時零轉向，重試或結束均可用。',
+'核對樓層、位置及面向後續行，不重選店。未核對回程不作反向引導。']],
+['E',3,'接續','戶外導航、錄路重行與接續','AD','以 Core Location 定位，連接步行規劃、戶外已錄路線及商場入口。','步行規劃服務待選定。需可重走的戶外路線及已核對入口。',[
+'步行導航可達指定入口。偏離時撤銷舊指令，重獲有效路線後才續行。',
+'另錄一條多點路線，儲存後重行，偏離或弱 GPS 不誤報到達。',
+'全程只選一次店。入口及面向核對後才交接，取消可返回，保留辨識偏好。',
+'GPS 轉弱不會自動切換室內。交接完成後不殘留戶外方向。']],
+['F',3,'模型','YOLO26s 與 YOLO11s 對照','B','同一部手機、同一路段及相同誤報預算，比較兩個候選模型。','兩份權重、標籤及測試樣本。缺少必要檔案請標記受阻。',[
+'先測 YOLO26s，再測 YOLO11s。核對輸入、輸出格式、類別及框座標。',
+'重播相同正反樣本，核對左中右及逐類漏報、誤報。',
+'實走相同路段，比較提示延遲、掉幀和定位干擾。',
+'記錄選型理由、模型版本及限制。未達可用水平時列出阻礙。']],
+['G',4,'驗收','全程回歸與真機驗收','ABCDEF','固定測試版本及模型，在同行者陪同下完成受控實地回歸。','記錄機型、iOS、版本、場地和協助次數。無視障人士參與時只列工程測試。',[
+'同層、戶外重行及室內外辨識開關均通過回歸。',
+'同一跨層路線完成三次，至少一次由戶外接續，途中毋須重選店。',
+'錯層、錯出口、反向、失位及遮鏡均不發錯誤方向，能重試或結束。',
+'粵語及英文、VoiceOver 開關均驗證重聽、暫停、恢復及結束。',
+'記錄各次成敗、提示時機與人工介入。仍有錯轉或錯層引導時不可驗收。']]
+].map(([id,week,short,title,pre,goal,needs,checks])=>({id,week,short,title,deps:[...pre],goal,needs,checks}));
+const $=id=>document.getElementById(id),key='pathguide-v2.development.1';
+const fields={started:'開發中',built:'已實作',tested:'自動測試通過',phone:'已裝機',blocked:'受阻',pass:'真機驗收通過'};
+function blank(){return Object.fromEntries(phases.map(p=>[p.id,{...Object.fromEntries(Object.keys(fields).map(k=>[k,false])),checks:p.checks.map(()=>false),note:''}]))}
+let data=blank();
+function ready(p){return p.deps.every(id=>data[id].built&&!data[id].blocked&&ready(phases.find(x=>x.id===id)))}
+function eligible(p){
+ const s=data[p.id];
+ return s.built&&s.phone&&s.tested&&!s.blocked&&s.checks.every(Boolean)&&s.note.trim()!==''&&ready(p)&&(p.id!=='G'||phases.slice(0,-1).every(v=>data[v.id].pass))
+}
+function state(s){return s.blocked?'受阻':s.pass?'已驗收':s.phone?'已裝機':s.tested?'自動測試通過':s.built?'已實作':s.started||s.checks.some(Boolean)?'開發中':'未開始'}
+function report(t,fail=false){$('msg').textContent=t;$('msg').className=fail?'error':''}
+function persist(){
+ try{localStorage.setItem(key,JSON.stringify(data));report('已儲存在此瀏覽器。')}
+ catch{report('未能儲存，請離開前匯出進度。',true)}
+}
+function validate(obj){
+ if(!obj||Object.keys(obj).length!==phases.length)throw Error();
+ const result=blank();
+ for(const p of phases){
+  const v=obj[p.id],s=result[p.id];
+  if(typeof v.note!=='string'||v.note.length>1500||!Array.isArray(v.checks)||v.checks.length!==p.checks.length||v.checks.some(c=>typeof c!=='boolean'))throw Error();
+  for(const f in fields){if(typeof v[f]!=='boolean')throw Error();s[f]=v[f]}
+  s.note=v.note;s.checks=v.checks;
+ }
+ return result;
+}
+try{const saved=localStorage.getItem(key);if(saved)data=validate(JSON.parse(saved))}
+catch{report('無法讀取本機紀錄。可以匯入之前的備份。',true)}
+function tick(p,field,text){
+ return '<label><input type="checkbox" id="'+p.id+'-'+field+'" data-field="'+field+'"><span>'+text+'</span></label>'
+}
+for(const p of phases){
+ const i=p.id,el=document.createElement('details');el.id='card'+i;
+ el.innerHTML=`<summary id="head${i}"><span class="code">${i}</span><span class="name">${p.title}<small>第 ${p.week} 週</small></span>
+ <span class="dep" id="dep${i}"></span><span class="status" id="status${i}"></span>
+ <span class="bar"><progress aria-label="階段 ${i} 清單" max="${p.checks.length}" id="prog${i}"></progress><span id="n${i}"></span></span></summary>
+ <div class="body"><p class="goal">${p.goal}</p><p class="hint">${p.needs}</p><p class="hint" id="pre${i}"></p>
+ <div class="columns"><div><h3>驗收清單</h3>${p.checks.map((v,j)=>tick(p,j,v)).join('')}</div>
+ <div class="log"><h3>開發紀錄</h3><div class="flags">${['started','built','tested','phone','blocked'].map(f=>tick(p,f,fields[f])).join('')}</div>
+ <label for="note${i}">驗收證據或阻礙</label><textarea id="note${i}" maxlength="1500" placeholder="版本、測試日期、結果或待修問題"></textarea>
+ ${tick(p,'pass',fields.pass)}<p class="hint" id="why${i}"></p></div></div></div>`;
+ $('list').append(el);
+ const b=document.createElement('button');b.className='node';b.id='node'+i;
+ b.innerHTML='<strong>'+i+'</strong>'+p.short;
+ b.onclick=()=>jump(i);$('track').children[p.week-1].append(b);
+ el.onchange=e=>{
+  const f=e.target.dataset.field;if(f===undefined)return;
+  const s=data[i],v=e.target.checked;
+  if(f in fields)s[f]=v;else s.checks[Number(f)]=v;
+  refresh();persist();
+ };
+ $('note'+i).oninput=e=>{data[i].note=e.target.value;refresh();persist()};
+ el.ontoggle=toggleText;
+}
+function refresh(){
+ let complete=0,total=0;
+ for(const p of phases){
+  const i=p.id,s=data[i],n=s.checks.filter(Boolean).length;
+  if(!eligible(p))s.pass=false;
+  const text=state(s),prev=p.deps.length?'前置 '+p.deps.join('、'):'無前置';
+  const pending=p.deps.filter(d=>!data[d].built||data[d].blocked||!ready(phases.find(x=>x.id===d)));
+  $('dep'+i).textContent=prev;
+  $('pre'+i).textContent=prev+'　·　'+(pending.length?'仍待 '+pending.join('、')+' 實作或解除阻礙':'可進行開發');
+  $('status'+i).textContent=text;
+  $('status'+i).className='status '+(s.blocked?'block':s.pass?'done':text==='未開始'?'':'live');
+  $('n'+i).textContent=n+'/'+p.checks.length;$('prog'+i).value=n;
+  const b=$('node'+i);
+  b.className='node'+(s.blocked?' block':s.pass?' done':'');
+  b.setAttribute('aria-label','第 '+p.week+' 週，階段 '+i+' '+p.title+'，'+prev+'，'+text);
+  b.title=p.title+' · '+prev+' · '+text;
+  for(const f in fields)$(i+'-'+f).checked=s[f];
+  s.checks.forEach((v,j)=>$(i+'-'+j).checked=v);
+  if($('note'+i).value!==s.note)$('note'+i).value=s.note;
+  $(i+'-pass').disabled=!eligible(p);
+  $('why'+i).textContent=s.pass?'已記錄驗收。取消必要項目會撤回驗收。':eligible(p)?'請核對真機結果後手動確認。':'需完成前置、實作、自動測試、裝機及清單，解除阻礙並填寫證據。'+(i==='G'?'0 至 F 均須通過驗收。':'');
+  complete+=n;total+=p.checks.length;
+ }
+ const count=f=>phases.filter(p=>data[p.id][f]).length;
+ $('metrics').innerHTML=[['已實作',count('built'),8],['已裝機',count('phone'),8],['已勾清單',complete,total],['真機驗收',count('pass'),8]].map(([name,n,max])=>
+ `<div class="metric"><div class="row"><span>${name}</span><b>${n}<small> / ${max}</small></b></div><progress aria-label="${name}" max="${max}" value="${n}"></progress></div>`).join('');
+ const first=phases.find(p=>!data[p.id].blocked&&!data[p.id].built&&ready(p))
+   ||phases.find(p=>!data[p.id].pass);
+ $('next').textContent=first?(data[first.id].blocked?'查看阻礙':data[first.id].built?'待驗收':'下一步')+' · '+first.id+' '+first.short+' ↘':'全部已驗收 ✓';
+ if(first)$('node'+first.id).classList.add('current');
+ $('next').onclick=()=>jump(first?first.id:'G');
+ filterList(true);
+}
+function filterList(editing=false){
+ const q=$('query').value.trim().toLowerCase(),w=$('week').value,f=$('filter').value;
+ let n=0;
+ for(const p of phases){
+  const s=data[p.id],el=$('card'+p.id);
+  const match=(!w||+w===p.week)&&(!f||(f==='前置已實作'?ready(p):state(s)===f))
+    &&[p.id,p.title,p.short,p.goal,p.needs,...p.checks,s.note].join(' ').toLowerCase().includes(q);
+  el.hidden=!(match||(editing&&el.open&&el.contains(document.activeElement)));
+  if(!el.hidden)n++;
+ }
+ $('count').textContent=n+' / 8';$('none').hidden=!!n;toggleText();
+}
+function toggleText(){
+ const cards=[...document.querySelectorAll('details:not([hidden])')];
+ $('all').textContent=cards.length&&cards.every(e=>e.open)?'全部收合':'全部展開';
+}
+function resetFilters(){for(const k of ['query','week','filter'])$(k).value='';filterList()}
+function jump(i){
+ if($('card'+i).hidden)resetFilters();
+ $('card'+i).open=true;$('head'+i).focus({preventScroll:true});
+ $('head'+i).scrollIntoView({block:'start'});
+}
+$('all').onclick=()=>{const open=$('all').textContent==='全部展開';document.querySelectorAll('details:not([hidden])').forEach(el=>el.open=open);toggleText()};
+$('clear').onclick=resetFilters;
+for(const id of ['query','week','filter'])$(id).oninput=()=>filterList();
+$('save').onclick=()=>{
+ const url=URL.createObjectURL(new Blob([JSON.stringify({schema:key,data},null,2)],{type:'application/json'}));
+ const a=document.createElement('a');a.href=url;a.download='PathGuide-V2-progress.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),10000)
+};
+$('load').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+ const file=e.target.files[0];if(!file)return;e.target.value='';
+ try{
+  if(file.size>150000)throw Error();
+  const obj=JSON.parse(await file.text());if(obj.schema!==key)throw Error();
+  const incoming=validate(obj.data);
+  if(!confirm('匯入會取代此瀏覽器的八個階段紀錄。確定繼續？'))return;
+  data=incoming;resetFilters();refresh();persist();
+ }catch{report('檔案格式不符，請選擇本看板匯出的 JSON。',true)}
+};
+// 只畫必要路徑。跨階段前置在圖例及清單中完整列明。
+function wires(){
+ const area=$('track').getBoundingClientRect(),mobile=matchMedia('(max-width:650px)').matches;
+ const rect=i=>{
+  const r=$('node'+i).getBoundingClientRect(),x=r.left-area.left,y=r.top-area.top;
+  return {x,y,c:x+r.width/2,m:y+r.height/2,b:y+r.height,r:x+r.width}
+ };
+ let paths='';
+ for(const [a,b] of ['0A','AB','BC','CD','DE','BF','EG','FG']){
+  const u=rect(a),v=rect(b);let d;
+  if(!mobile){
+   if(a==='B'&&b==='F')d=`M${u.c} ${u.b} V${v.m} H${v.x-1}`;
+   else if(u.m!==v.m)d=`M${u.r} ${u.m} H${(u.r+v.x)/2} V${v.m} H${v.x-1}`;
+   else d=`M${u.r} ${u.m} H${v.x-1}`;
+  }else if(['0A','AB','CD'].includes(a+b))d=`M${u.r} ${u.m} H${v.x-1}`;
+  else if(a==='B'&&b==='F')d=`M${u.c} ${u.b} V${u.b+8} H${area.width-2} V${v.m} H${v.r+1}`;
+  else d=`M${u.c} ${u.b} V${v.y-10} H${v.c} V${v.y-1}`;
+  paths+='<path d="'+d+'" marker-end="url(#tip)"/>';
+ }
+ $('lines').innerHTML=paths;
+}
+refresh();wires();window.addEventListener('resize',wires);
+if(window.ResizeObserver)new ResizeObserver(wires).observe($('track'));
+</script>
+</body>
+</html>
