@@ -42,6 +42,7 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
   Future<bool>? _stopping;
 
   RouteObjectFeed objectFeed() => _source.objectFeed();
+  RouteSceneFeed? sceneFeed() => running ? _source.sceneFeed() : null;
 
   bool get running => status == RouteCaptureStatus.running;
   bool get supported => _source.supported;

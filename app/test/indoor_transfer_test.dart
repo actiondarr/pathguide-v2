@@ -231,7 +231,9 @@ void main() {
         expect(camera.events.hasListener, isTrue);
         expect(camera.disposed, 0);
         if (!enabled) {
+          await tapLabel(tester, '更多操作');
           await tapLabel(tester, '導航時辨識');
+          await tapLabel(tester, '關閉');
           expect(camera.disposed, 1);
         }
         await tapLabel(tester, '核對入口或結束');

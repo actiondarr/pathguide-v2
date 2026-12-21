@@ -38,6 +38,7 @@ class GuideRoundAction extends StatelessWidget {
     this.size = GuideActionSize.primary,
     this.tone = GuideTone.blue,
     this.selected,
+    this.focusNode,
   });
 
   final IconData icon;
@@ -46,6 +47,7 @@ class GuideRoundAction extends StatelessWidget {
   final GuideActionSize size;
   final GuideTone tone;
   final bool? selected;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -65,6 +67,7 @@ class GuideRoundAction extends StatelessWidget {
           children: [
             IconButton.filled(
               tooltip: label,
+              focusNode: focusNode,
               isSelected: selected,
               onPressed: onPressed,
               icon: Icon(icon, size: diameter * .39),
@@ -80,7 +83,9 @@ class GuideRoundAction extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 6),
-            ExcludeSemantics(
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onPressed,
               child: Text(
                 label,
                 textAlign: TextAlign.center,
@@ -216,6 +221,7 @@ class GuideCameraStage extends StatelessWidget {
           ],
         );
         final bottom = Row(
+          key: const ValueKey('guide-primary-controls'),
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             for (final control in [repeat, pause, more])
@@ -240,21 +246,33 @@ class GuideCameraStage extends StatelessWidget {
         );
         final largeText = MediaQuery.textScalerOf(context).scale(16) > 24;
         if (!limits.hasBoundedHeight || limits.maxHeight < 580 || largeText) {
-          return SingleChildScrollView(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                visibleTitle,
-                if (guidance != null) ...[const SizedBox(height: 8), guidance!],
-                const SizedBox(height: 8),
-                AspectRatio(aspectRatio: 1, child: preview),
-                const SizedBox(height: 8),
-                sides,
-                const SizedBox(height: 8),
-                bottom,
-              ],
-            ),
+          return Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: visibleTitle,
+              ),
+              Expanded(
+                child: SingleChildScrollView(
+                  key: const ValueKey('guide-camera-scroll'),
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (guidance != null) ...[
+                        const SizedBox(height: 8),
+                        guidance!,
+                      ],
+                      const SizedBox(height: 8),
+                      AspectRatio(aspectRatio: 1, child: preview),
+                      const SizedBox(height: 8),
+                      sides,
+                    ],
+                  ),
+                ),
+              ),
+              Padding(padding: const EdgeInsets.all(8), child: bottom),
+            ],
           );
         }
         return Stack(

@@ -84,6 +84,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       final semantics = tester.ensureSemantics();
+      await tester.tap(find.byTooltip('更多操作'));
+      await tester.pumpAndSettle();
       final toggle = find.byType(SwitchListTile);
       void checkSwitch(Tristate value) {
         // SwitchListTile merges the switch and its label for the platform.

@@ -346,6 +346,12 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
   private let objectQueue = DispatchQueue(label: "hk.pathguide.route.objects", qos: .utility)
   private let loadObjects: RouteObjectTask.Load
   private var objects: RouteObjectTask?
+  private let sceneQueue = DispatchQueue(label: "hk.pathguide.route.scene", qos: .utility)
+  private let sceneMotion = CMMotionManager()
+  private var sceneToken: UUID?
+  private var sceneEncoding = false
+  private var sceneSequence: Int64 = 0
+
   private var walkingRequested = false
   private var access: CameraLeaseClient?
   private var context: RouteCaptureContext?
@@ -448,6 +454,48 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
     case "stopObjects":
       if let token = args["objectId"] as? String, token == objects?.id { objects = nil }
       result(failure("stopped"))
+    case "setRouteSceneObservation":
+      stopScene()
+      if args["enabled"] as? Bool != true {
+        result(failure("scene_off")); return
+      }
+      guard state == "running", access?.isCurrent == true, sceneMotion.isDeviceMotionAvailable,
+        isActive(), authorization() == .authorized else { result(failure("scene_unavailable")); return }
+      let token = UUID()
+      sceneToken = token
+      sceneSequence = 0
+      sceneMotion.deviceMotionUpdateInterval = 0.1
+      sceneMotion.startDeviceMotionUpdates(using: .xArbitraryZVertical)
+      scheduleScene(token: token, epoch: context.epoch)
+      result(failure("scene_on"))
+    case "captureRouteSceneFrame":
+      guard let token = sceneToken, state == "running", access?.isCurrent == true,
+        isActive(), authorization() == .authorized, !sceneEncoding,
+        let frame = mailbox.snapshot(epoch: context.epoch), frame.rotation == 90,
+        valid(frame.header(requestID: "scene", now: now())) else {
+        result(failure("scene_unavailable")); return
+      }
+      sceneEncoding = true
+      let epoch = context.epoch
+      let reply = CameraOnceReply<Any?>(result)
+      DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+        reply.finish(["status": "scene_unavailable"])
+      }
+      sceneQueue.async { [weak self] in
+        let bytes = autoreleasepool { IOSSceneSignal.jpeg(frame.pixels, context: CIContext()) }
+        DispatchQueue.main.async {
+          guard let self else { reply.finish(nil); return }
+          self.sceneEncoding = false
+          guard self.sceneToken == token, self.context?.epoch == epoch,
+            self.access?.isCurrent == true, self.state == "running", self.isActive(),
+            self.authorization() == .authorized,
+            self.valid(frame.header(requestID: "scene", now: self.now())),
+            let bytes else { reply.finish(self.failure("scene_unavailable")); return }
+          var response = self.failure("scene_frame")
+          response["bytes"] = FlutterStandardTypedData(bytes: bytes)
+          reply.finish(response)
+        }
+      }
     case "status": result(failure(state))
     case "stop":
       let response = failure("stopped")
@@ -471,6 +519,54 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
       if call.method == "latestObservation" { result(["status": "available", "header": header]); return }
       capture(frame, requestID: requestID, result: result)
     default: result(FlutterMethodNotImplemented)
+    }
+  }
+
+  private func stopScene() {
+    sceneToken = nil
+    sceneMotion.stopDeviceMotionUpdates()
+  }
+
+  private func scheduleScene(token: UUID, epoch: UUID) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
+      guard let self, self.sceneToken == token, self.context?.epoch == epoch,
+        self.state == "running", self.access?.isCurrent == true else { return }
+      let reschedule = { self.scheduleScene(token: token, epoch: epoch) }
+      guard self.isActive(), self.authorization() == .authorized,
+        let frame = self.mailbox.snapshot(epoch: epoch), frame.rotation == 90,
+        frame.sequence > self.sceneSequence,
+        self.valid(frame.header(requestID: "signal", now: self.now())) else {
+        reschedule(); return
+      }
+      guard let motion = self.sceneMotion.deviceMotion, let host = frame.hostTime,
+        abs(host.seconds - motion.timestamp) <= 0.20 else {
+        var event = self.failure("route_scene_signal")
+        event["issue"] = "waiting-motion"
+        self.sink?(event)
+        reschedule(); return
+      }
+      self.sceneSequence = frame.sequence
+      let q = motion.attitude.quaternion
+      let attitude = [q.x, q.y, q.z, q.w]
+      let r = motion.rotationRate
+      let rate = sqrt(r.x*r.x + r.y*r.y + r.z*r.z)
+      self.sceneQueue.async { [weak self] in
+        let luma = IOSSceneSignal.luminance(frame.pixels)
+        DispatchQueue.main.async {
+          guard let self, self.sceneToken == token, self.context?.epoch == epoch,
+            self.access?.isCurrent == true, self.state == "running", self.isActive() else { return }
+          if let luma {
+            var event = self.failure("route_scene_signal")
+            event["sequence"] = frame.sequence
+            event["luma"] = luma
+            event["attitude"] = attitude
+            event["rotationRate"] = rate
+            event["motionFresh"] = true
+            self.sink?(event)
+          }
+          self.scheduleScene(token: token, epoch: epoch)
+        }
+      }
     }
   }
 
@@ -587,6 +683,7 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
     if let context, session == context.session, generation <= context.generation {
       result(failure("stale_request")); return
     }
+    stopScene()
     objects = nil
     walkingRequested = args["trackWalking"] as? Bool == true
     let previous = access
@@ -600,6 +697,7 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
     let client = CameraLeaseClient(owner: .route, coordinator: coordinator) { [weak self] in
       reply.finish(["status": "paused", "session": next.session, "generation": next.generation])
       guard let self, self.context?.epoch == next.epoch else { return }
+      self.stopScene()
       self.objects = nil
       self.walking?.stop()
       self.walking = nil
@@ -672,6 +770,7 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
   }
 
   private func stop(status: String, completion: @escaping (Bool) -> Void) {
+    stopScene()
     objects = nil
     let stopping = access, epoch = context?.epoch
     let interim = status == "stopped" ? "stopping" : status

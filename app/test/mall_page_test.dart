@@ -835,13 +835,17 @@ void main() {
       final original = native.current;
       for (var i = 0; i < 10; i++) {
         final old = detectors.last;
+        await tapLabel(tester, '更多操作');
         await tapLabel(tester, '導航時辨識');
+        await tapLabel(tester, '關閉');
         await tester.runAsync(() => Future<void>.delayed(Duration.zero));
         await tester.pumpAndSettle();
         expect(preferences.navigationRecognition, isFalse);
         expect(old.disposed, 1);
         expect(native.current, same(original));
+        await tapLabel(tester, '更多操作');
         await tapLabel(tester, '導航時辨識');
+        await tapLabel(tester, '關閉');
         await tester.runAsync(() => Future<void>.delayed(Duration.zero));
         await tester.pumpAndSettle();
         expect(preferences.navigationRecognition, isTrue);
@@ -863,12 +867,8 @@ void main() {
       detectors.last.events.add(bin);
       await tester.pumpAndSettle();
       expect(find.textContaining('垃圾桶'), findsOneWidget);
-      await tester.scrollUntilVisible(
-        find.text('重聽下一步'),
-        -150,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.pumpAndSettle();
+      // The repeat control now remains visible in the shared camera footer.
+      expect(find.text('重聽下一步').hitTestable(), findsOneWidget);
 
       Future<void> frame(int reference, int steps) async {
         final expected = compared + 1;
@@ -904,25 +904,24 @@ void main() {
       await frame(1, 0);
       expect(announcements.last, contains('開始去'));
       // Walk through the fork with detection off, then restore it in place.
+      await tapLabel(tester, '更多操作');
       await tapLabel(tester, '導航時辨識');
+      await tapLabel(tester, '關閉');
       expect(detectors.last.disposed, 1);
       await frame(2, 3);
       expect(announcements, contains('就到 KFC 分叉，準備右轉。'));
       expect(announcements, isNot(contains('到 KFC 分叉，喺呢度右轉。')));
       await frame(3, 6);
       expect(announcements, contains('到 KFC 分叉，喺呢度右轉。'));
+      await tapLabel(tester, '更多操作');
       await tapLabel(tester, '導航時辨識');
+      await tapLabel(tester, '關閉');
       await tester.runAsync(() => Future<void>.delayed(Duration.zero));
       await tester.pumpAndSettle();
       expect(detectors.last.disposed, 0);
       expect(native.current, same(original));
       expect(native.calls.where((m) => m == 'start'), hasLength(1));
-      await tester.scrollUntilVisible(
-        find.text('重聽下一步'),
-        -150,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.pumpAndSettle();
+      expect(find.text('重聽下一步').hitTestable(), findsOneWidget);
       final beforeRepeat = announcements.length;
       await tapLabel(tester, '重聽下一步');
       expect(announcements.length, beforeRepeat + 1);
@@ -958,7 +957,9 @@ void main() {
       await frame(3, 6);
       expect(announcements.last, isNot(contains('右轉')));
       await frame(3, 6);
+      await tapLabel(tester, '更多操作');
       await tapLabel(tester, '導航時辨識');
+      await tapLabel(tester, '關閉');
       expect(preferences.navigationRecognition, isFalse);
       await frame(4, 6);
       expect(find.text('再確認入口'), findsNothing);

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../scene/live_scene_signal.dart';
 import '../vision/vision_source.dart' show FrameFreshness;
 
 import 'dart:ui' as ui;
@@ -145,6 +146,53 @@ class RouteObjectFeed {
   }
 }
 
+/// Scene data is transient and limited to the same live route lease.
+class RouteSceneFeed {
+  RouteSceneFeed._(this._owner, this._session);
+  final RouteObservationSource _owner;
+  final _RouteSession _session;
+  String get identity => _session.startRequest;
+  bool get current => _owner._current == _session;
+
+  Stream<LiveSceneUpdate> get updates => RouteObservationSource._rawEvents
+      .where(
+        (value) =>
+            current &&
+            value is Map &&
+            value['status'] == 'route_scene_signal' &&
+            _session.matches(value),
+      )
+      .map((value) => LiveSceneUpdate.parse(value as Map));
+
+  Future<bool> configure(bool enabled) async {
+    if (!current) return false;
+    final value = await _owner._invoke('setRouteSceneObservation', {
+      ..._session.args(identity),
+      'enabled': enabled,
+    });
+    return current &&
+        _session.matches(value) &&
+        value['status'] == (enabled ? 'scene_on' : 'scene_off');
+  }
+
+  Future<Uint8List?> capture() async {
+    if (!current) return null;
+    final value = await _owner._invoke(
+      'captureRouteSceneFrame',
+      _session.args(identity),
+    );
+    if (!current ||
+        !_session.matches(value) ||
+        value['status'] != 'scene_frame') {
+      return null;
+    }
+    final bytes = value['bytes'];
+    return bytes is Uint8List && bytes.isNotEmpty && bytes.length <= 524288
+        ? bytes
+        : null;
+  }
+}
+
 /// Native channel is the system seam. No model, file store or cloud operation
 /// belongs to this source; captured bytes live only until the caller releases them.
 class RouteObservationSource {
@@ -168,6 +216,11 @@ class RouteObservationSource {
   Future<RouteCaptureStatus>? _stopping;
   ({String id, Completer<RouteCaptureResult> reply})? _pending;
 
+  RouteSceneFeed? sceneFeed() {
+    final session = _current;
+    return session == null ? null : RouteSceneFeed._(this, session);
+  }
+
   RouteObjectFeed objectFeed() {
     final session = _current;
     if (session == null) throw StateError('No active route camera');
@@ -182,6 +235,7 @@ class RouteObservationSource {
               return current != null &&
                   value is Map &&
                   value['status'] != 'objects' &&
+                  value['status'] != 'route_scene_signal' &&
                   current.matches(value);
             })
             .map((value) => RouteCaptureStatus.parse((value as Map)['status']));

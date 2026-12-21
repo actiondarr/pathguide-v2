@@ -68,23 +68,28 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final controls = find.byKey(const ValueKey('navigation-controls'));
+      final controls = find.byKey(const ValueKey('guide-primary-controls'));
       final before = tester.getRect(controls);
-      for (final name in ['重播下一步', '目前位置', '暫停導航', '結束導航']) {
-        expect(find.text(name).hitTestable(), findsOneWidget);
+      for (final name in ['重播下一步', '暫停導航', '更多操作', '結束導航']) {
+        expect(find.byTooltip(name).hitTestable(), findsOneWidget);
         expect(find.bySemanticsLabel(name), findsOneWidget);
         expect(
-          tester.getSize(find.widgetWithText(OutlinedButton, name)).height,
+          tester.getSize(find.byTooltip(name)).height,
           greaterThanOrEqualTo(48),
         );
       }
       expect(tester.takeException(), isNull);
       await tester.drag(
-        find.byKey(const ValueKey('navigation-home')),
+        find.byKey(const ValueKey('guide-camera-scroll')),
         const Offset(0, -400),
       );
       await tester.pumpAndSettle();
       expect(tester.getRect(controls), before);
+      await tester.tap(find.byTooltip('更多操作'));
+      await tester.pumpAndSettle();
+      expect(find.text('目前位置'), findsOneWidget);
+      await tester.tap(find.text('關閉'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('重播下一步'));
       await tester.pumpAndSettle();
       expect(speaker.words.last, contains('距離下一步'));

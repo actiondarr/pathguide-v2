@@ -1,4 +1,9 @@
 import 'dart:async';
+
+import '../ui/guide_live_question.dart';
+import '../ui/guide_scene_action.dart';
+import '../ui/guide_design.dart';
+
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -77,8 +82,33 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       speaker: _voice.channel(SpeechChannel.environment),
       minSpeakScore: settings.speakThreshold,
     ),
-    speakObjects: () => settings.objectSpeech && speechAllowed,
+    speakObjects: () =>
+        settings.objectSpeech && speechAllowed && _allowSceneObjectSpeech,
   );
+
+  bool _allowSceneObjectSpeech = true;
+  bool _guideQuestionOpen = false;
+  GuideQuestionAnswer? _guideAnswer;
+  Future<void> _askGuide() async {
+    if (_guideQuestionOpen) return;
+    _guideQuestionOpen = true;
+    try {
+      final answer = await askLiveGuideQuestion(
+        context,
+        session: _vision,
+        settings: settings,
+        voiceAvailable: Theme.of(context).platform == TargetPlatform.iOS,
+        taskCurrent: () => mounted && _camera.running && speechAllowed,
+      );
+      if (!mounted || answer == null || !answer.isCurrent()) return;
+      setState(() => _guideAnswer = answer);
+      await _voice
+          .channel(SpeechChannel.environment)
+          .trySpeak(answer.text, isCurrent: answer.isCurrent);
+    } finally {
+      _guideQuestionOpen = false;
+    }
+  }
 
   void _syncVision() {
     unawaited(
@@ -586,6 +616,172 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     Navigator.of(context).pop(_saved);
   }
 
+  Widget _activeCameraStage({
+    required bool recover,
+    required String? cameraStatus,
+  }) {
+    final feed = _camera.sceneFeed();
+    return GuideCameraStage(
+      preview: ListenableBuilder(
+        listenable: _vision,
+        child: MallPreview(
+          key: const ValueKey('mall-guidance-preview'),
+          builder: widget.previewBuilder,
+          height: double.infinity,
+        ),
+        builder: (_, preview) =>
+            NavigationCameraPreview(session: _vision, preview: preview),
+      ),
+      title: Text(t('室內導航', 'Indoor guidance')),
+      guidance: Column(
+        children: [
+          Text(shop.name),
+          GuideStatus(
+            message: _message(_displayCue),
+            icon: recover ? Icons.location_searching : Icons.directions_walk,
+            tone: recover ? GuideTone.yellow : GuideTone.blue,
+            announce: context.needsLiveRegion,
+          ),
+          if (cameraStatus != null) Text(cameraStatus),
+          ListenableBuilder(
+            listenable: _vision,
+            builder: (_, _) => switch (_vision.frame) {
+              final frame? => Text(
+                appText(
+                  resultSummary(
+                    frame.detections,
+                    minScore: settings.speakThreshold,
+                  ),
+                  settings.language,
+                ),
+              ),
+              null => const SizedBox.shrink(),
+            },
+          ),
+          if (_guideAnswer case final answer? when answer.isCurrent())
+            Semantics(liveRegion: true, child: Text(answer.text)),
+        ],
+      ),
+      end: GuideRoundAction(
+        icon: Icons.close,
+        label: t('結束導航並返回', 'End guidance and go back'),
+        size: GuideActionSize.compact,
+        tone: GuideTone.secondary,
+        onPressed: _back,
+      ),
+      help: NavigationHelpButton(
+        pause: _pauseForHelp,
+        onClose: _closeHelp,
+        resumeHint: '關閉求助後，按「重新定位並繼續」重新核對位置同面向。',
+      ),
+      question: GuideRoundAction(
+        icon: Icons.mic,
+        label: t('問一下', 'Ask'),
+        size: GuideActionSize.camera,
+        onPressed: _vision.ready && speechAllowed ? _askGuide : null,
+      ),
+      scene: GuideSceneAction(
+        input: feed == null ? null : guideRouteScene(feed),
+        settings: settings,
+        voice: _voice,
+        taskCurrent: () =>
+            mounted &&
+            _camera.running &&
+            speechAllowed &&
+            _displayCue.kind != MallCueKind.arrived &&
+            !_invalidRoute,
+        allowObjects: (allow) {
+          _allowSceneObjectSpeech = allow;
+          if (!allow && mounted) {
+            unawaited(_vision.announcer.cancel());
+          }
+        },
+      ),
+      repeat: GuideRoundAction(
+        icon: Icons.volume_up,
+        label: t('重聽下一步', 'Repeat next instruction'),
+        onPressed: _ending ? null : _repeatGuidance,
+      ),
+      pause: GuideRoundAction(
+        focusNode: recover ? _recoveryFocus : null,
+        icon: recover ? Icons.my_location : Icons.pause,
+        tone: recover ? GuideTone.yellow : GuideTone.blue,
+        label: recover
+            ? t('重新辨認位置', 'Recheck position')
+            : t('暫停室內導航', 'Pause indoor navigation'),
+        onPressed: recover
+            ? () {
+                _navigation.seekPosition(now: _camera.now);
+                _refresh(force: true);
+              }
+            : () => _camera.stop(reason: RouteCaptureStatus.paused),
+      ),
+      more: GuideRoundAction(
+        icon: Icons.more_horiz,
+        label: t('更多操作', 'More actions'),
+        tone: GuideTone.secondary,
+        onPressed: _showGuideOptions,
+      ),
+    );
+  }
+
+  Future<void> _showGuideOptions() async {
+    final report = _saved.map.segments[_navigation.passageToReport];
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheetContext) => SafeArea(
+        top: false,
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.all(16),
+          children: [
+            ListenableBuilder(
+              listenable: settings,
+              builder: (_, _) => WalkingRecognitionControls(
+                session: _vision,
+                settings: settings,
+                enabled: _recognize,
+                onChanged: (_) => _syncVision(),
+              ),
+            ),
+            OutlinedButton(
+              onPressed: () {
+                Navigator.pop(sheetContext);
+                _navigation.seekPosition(now: _camera.now);
+                _refresh(force: true);
+              },
+              child: Text(t('重新辨認位置', 'Recheck position')),
+            ),
+            if (_navigation.lastConfirmed case final last?)
+              OutlinedButton(
+                onPressed: () => say(
+                  t(
+                    '最近確認位置係 ${last.name}。',
+                    'Last confirmed position was ${last.name}.',
+                  ),
+                ),
+                child: Text(t('重聽上次確認位置', 'Repeat last confirmed position')),
+              ),
+            if (report != null && _unsavedClosure == null)
+              OutlinedButton(
+                onPressed: () {
+                  Navigator.pop(sheetContext);
+                  unawaited(_block(report.id));
+                },
+                child: Text(t('回報路段封閉', 'Report a passage closure')),
+              ),
+            TextButton(
+              onPressed: () => Navigator.pop(sheetContext),
+              child: Text(t('關閉', 'Close')),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final waitingForCamera = [
@@ -614,6 +810,20 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                 !waitingForCamera &&
                 _displayCue.kind != MallCueKind.ended &&
                 !arrived));
+    if (_camera.running && !arrived && !_ending && !_invalidRoute) {
+      return PopScope<MallSavedMap>(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) unawaited(_back());
+        },
+        child: Scaffold(
+          body: _activeCameraStage(
+            recover: recoverWithCamera,
+            cameraStatus: cameraStatus,
+          ),
+        ),
+      );
+    }
     return PopScope<MallSavedMap>(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -679,22 +889,35 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                 icon: const Icon(Icons.replay),
                 label: Text(t('重聽下一步', 'Repeat next instruction')),
               ),
-              if (_camera.running) ...[
-                ListenableBuilder(
-                  listenable: _vision,
-                  child: MallPreview(
-                    key: const ValueKey('mall-guidance-preview'),
-                    builder: widget.previewBuilder,
-                    height: 220,
-                  ),
-                  builder: (_, preview) => SizedBox(
-                    height: 220,
-                    child: NavigationCameraPreview(
-                      session: _vision,
-                      preview: preview,
-                    ),
-                  ),
+              TextButton(
+                onPressed:
+                    _vision.ready &&
+                        (mounted && _camera.running && speechAllowed)
+                    ? _askGuide
+                    : null,
+                child: Text(t('問一下', 'Ask')),
+              ),
+              if (_guideAnswer case final answer? when answer.isCurrent())
+                Semantics(liveRegion: true, child: Text(answer.text)),
+              if (_camera.sceneFeed() case final feed?)
+                GuideSceneAction(
+                  input: guideRouteScene(feed),
+                  settings: settings,
+                  voice: _voice,
+                  taskCurrent: () =>
+                      mounted &&
+                      _camera.running &&
+                      speechAllowed &&
+                      _displayCue.kind != MallCueKind.arrived &&
+                      !_invalidRoute,
+                  allowObjects: (allow) {
+                    _allowSceneObjectSpeech = allow;
+                    if (!allow && mounted) {
+                      unawaited(_vision.announcer.cancel());
+                    }
+                  },
                 ),
+              if (_camera.running) ...[
                 if (arrived)
                   OutlinedButton(
                     onPressed: () {

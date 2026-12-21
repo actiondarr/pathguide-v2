@@ -1,5 +1,9 @@
 import 'dart:async';
 
+import '../ui/guide_live_question.dart';
+import '../ui/app_theme.dart';
+import '../ui/guide_design.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -265,6 +269,29 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
           )
           .catchError((Object _) {}),
     );
+  }
+
+  bool _guideQuestionOpen = false;
+  GuideQuestionAnswer? _guideAnswer;
+  Future<void> _askGuide() async {
+    if (_guideQuestionOpen) return;
+    _guideQuestionOpen = true;
+    try {
+      final answer = await askLiveGuideQuestion(
+        context,
+        session: _vision,
+        settings: settings,
+        voiceAvailable: Theme.of(context).platform == TargetPlatform.iOS,
+        taskCurrent: () => mounted && _active && !_leaving,
+      );
+      if (!mounted || answer == null || !answer.isCurrent()) return;
+      setState(() => _guideAnswer = answer);
+      await _voice
+          .channel(SpeechChannel.environment)
+          .trySpeak(answer.text, isCurrent: answer.isCurrent);
+    } finally {
+      _guideQuestionOpen = false;
+    }
   }
 
   Future<void> _syncVision() async {
@@ -815,9 +842,190 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     super.dispose();
   }
 
+  Widget _activeReplayStage(OutdoorReplayState state) {
+    final replay = _replay!;
+    final turn = replay.nextTurn;
+    final recover = const {
+      OutdoorReplayState.wrongStart,
+      OutdoorReplayState.reverse,
+      OutdoorReplayState.offRoute,
+      OutdoorReplayState.ambiguous,
+      OutdoorReplayState.weak,
+      OutdoorReplayState.permission,
+    }.contains(state);
+    return GuideCameraStage(
+      preview: _vision.ready && _vision.source != null
+          ? ExcludeSemantics(
+              child: ListenableBuilder(
+                listenable: _vision,
+                builder: (_, _) => NavigationCameraPreview(
+                  session: _vision,
+                  preview: widget.preview,
+                ),
+              ),
+            )
+          : const ColoredBox(color: AppColors.background),
+      title: Text(tr('戶外重行', 'Recorded walk')),
+      guidance: Column(
+        children: [
+          Text(widget.snapshot.document.name),
+          GuideStatus(
+            message:
+                _headingMessage ??
+                (turn != null ? _turnText(turn) : _status(state)),
+            icon: Icons.directions_walk,
+            announce: false,
+          ),
+          if (state == OutdoorReplayState.checkingDirection &&
+              replay.hasDepartureBearing)
+            FilledButton(
+              onPressed: _checkingHeading ? null : _checkHeading,
+              child: Text(tr('核對起步方向', 'Check start direction')),
+            ),
+          if (replay.canConfirmEnd)
+            FilledButton(
+              onPressed: _confirmEnd,
+              child: Text(
+                tr(
+                  '我已核對終點，結束重行',
+                  'I have checked the endpoint. Finish replay.',
+                ),
+              ),
+            ),
+          if (replay.nearbyMarks.where((mark) => mark.text != null).firstOrNull
+              case final textMark?)
+            ..._markWidgets(textMark, nearby: replay),
+          if (replay.nearbyMarks.where((mark) => mark.audio != null).firstOrNull
+              case final audioMark? when RouteNoteAudio.supported)
+            _audioButton(audioMark),
+          ListenableBuilder(
+            listenable: _vision,
+            builder: (_, _) => switch (_vision.frame) {
+              final frame? => Text(
+                _localized(
+                  resultSummary(
+                    frame.detections,
+                    minScore: settings.speakThreshold,
+                  ),
+                ),
+              ),
+              null => const SizedBox.shrink(),
+            },
+          ),
+          if (_guideAnswer case final answer? when answer.isCurrent())
+            Semantics(liveRegion: true, child: Text(answer.text)),
+        ],
+      ),
+      end: GuideRoundAction(
+        icon: Icons.close,
+        label: tr('結束重行', 'End replay'),
+        size: GuideActionSize.compact,
+        tone: GuideTone.secondary,
+        onPressed: _back,
+      ),
+      help: NavigationHelpButton(
+        pause: () {
+          unawaited(_voice.suspend(true));
+          _pause();
+        },
+        onClose: () {
+          if (mounted && !_leaving) {
+            unawaited(_voice.suspend(false));
+            focusGuidanceRecovery(_recoveryFocus);
+          }
+        },
+        resumeHint: '關閉求助後，按「繼續重行」重新定位。',
+      ),
+      question: GuideRoundAction(
+        icon: Icons.mic,
+        label: tr('問一下', 'Ask'),
+        size: GuideActionSize.camera,
+        onPressed: _vision.ready ? _askGuide : null,
+      ),
+      scene: GuideRoundAction(
+        icon: _sceneRequested ? Icons.stop : Icons.center_focus_strong,
+        size: GuideActionSize.camera,
+        tone: _sceneRequested ? GuideTone.yellow : GuideTone.green,
+        label: _sceneRequested
+            ? tr('停止描述', 'Stop descriptions')
+            : tr('場景描述', 'Scene descriptions'),
+        onPressed:
+            _sceneRequested ||
+                _sceneSupported && _vision.ready && !_sceneStarting
+            ? () => _setScene(!_sceneRequested)
+            : null,
+      ),
+      repeat: GuideRoundAction(
+        icon: Icons.volume_up,
+        label: tr('重聽下一步', 'Repeat next step'),
+        onPressed: _repeat,
+      ),
+      pause: GuideRoundAction(
+        icon: recover ? Icons.location_searching : Icons.pause,
+        label: recover ? tr('再試定位', 'Retry location') : tr('暫停', 'Pause'),
+        onPressed: recover ? _begin : _pause,
+      ),
+      more: GuideRoundAction(
+        icon: Icons.more_horiz,
+        label: tr('更多操作', 'More actions'),
+        tone: GuideTone.secondary,
+        onPressed: _showReplayOptions,
+      ),
+    );
+  }
+
+  Future<void> _showReplayOptions() => showModalBottomSheet<void>(
+    context: context,
+    useSafeArea: true,
+    isScrollControlled: true,
+    builder: (sheetContext) => SafeArea(
+      top: false,
+      child: ListView(
+        shrinkWrap: true,
+        padding: const EdgeInsets.all(16),
+        children: [
+          if (_cameraSupported)
+            ListenableBuilder(
+              listenable: settings,
+              builder: (_, _) => WalkingRecognitionControls(
+                session: _vision,
+                settings: settings,
+                title: tr('即時物件辨識', 'Live object recognition'),
+                enabled: _recognize,
+                onChanged: (value) => unawaited(_syncVision()),
+              ),
+            ),
+          PromptSettingsButton(settings: settings),
+          if (_showStartNotes) _startClues(),
+          if (settings.feedbackEnabled) CaptureFeedbackButton(trace: _feedback),
+          if (_replay case final replay?)
+            for (final mark in replay.nearbyMarks)
+              ..._markWidgets(mark, nearby: replay),
+          if (_audioError != null) Text(_audioError!),
+          if (_sceneRequested || _scene.preparationCode != null)
+            Text(_localized(_scene.status)),
+          OutlinedButton(
+            onPressed: () => Navigator.pop(sheetContext),
+            child: Text(tr('關閉', 'Close')),
+          ),
+        ],
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final replay = _replay, state = _replay?.state;
+    if (state != null && _active) {
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) unawaited(_back());
+        },
+        child: Scaffold(body: _activeReplayStage(state)),
+      );
+    }
+
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -901,6 +1109,15 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                     ),
                   ),
                   if (_showStartNotes) _startClues(),
+                  TextButton(
+                    onPressed:
+                        _vision.ready && (mounted && _active && !_leaving)
+                        ? _askGuide
+                        : null,
+                    child: Text(tr('問一下', 'Ask')),
+                  ),
+                  if (_guideAnswer case final answer? when answer.isCurrent())
+                    Semantics(liveRegion: true, child: Text(answer.text)),
                   if (_sceneSupported) ...[
                     SwitchListTile(
                       title: Text(tr('場景描述', 'Scene descriptions')),

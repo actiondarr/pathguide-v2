@@ -4,6 +4,12 @@ import '../feedback/feedback_page.dart';
 import '../feedback/feedback_trace.dart';
 
 import 'dart:async';
+
+import '../ui/guide_live_question.dart';
+import '../ui/guide_scene_action.dart';
+import '../ui/app_theme.dart';
+import '../ui/guide_design.dart';
+
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
@@ -372,7 +378,8 @@ class _NavigationPageState extends State<NavigationPage>
     WidgetsBinding.instance.addObserver(this);
     _voiceOutput = SpeechCoordinator(_NavigationOutput(this));
     _recognition = RecognitionSession(
-      speakObjects: () => widget.settings.objectSpeech,
+      speakObjects: () =>
+          widget.settings.objectSpeech && _allowSceneObjectSpeech,
       createSource:
           widget.visionFactory ??
           () => PlatformVision(routeFeed: _walkingCamera?.objectFeed()),
@@ -982,105 +989,242 @@ class _NavigationPageState extends State<NavigationPage>
     if (mounted && _foreground) await _nav.start();
   }
 
-  Widget _taskPanel() {
+  bool _allowSceneObjectSpeech = true;
+  GuideSceneInput? get _guideSceneInput {
+    final camera = _walkingCamera;
+    if (camera != null) {
+      final feed = camera.sceneFeed();
+      return feed == null ? null : guideRouteScene(feed);
+    }
+    final source = _recognition.source;
+    return source is PlatformVision && _recognition.ready
+        ? guidePlatformScene(source)
+        : null;
+  }
+
+  bool _guideQuestionOpen = false;
+  GuideQuestionAnswer? _guideAnswer;
+  Future<void> _askGuide() async {
+    if (_guideQuestionOpen) return;
+    _guideQuestionOpen = true;
+    try {
+      final answer = await askLiveGuideQuestion(
+        context,
+        session: _recognition,
+        settings: widget.settings,
+        voiceAvailable: Theme.of(context).platform == TargetPlatform.iOS,
+        taskCurrent: () =>
+            mounted &&
+            _foreground &&
+            _nav.walkingTask &&
+            !_crossing &&
+            !_blocked,
+      );
+      if (!mounted || answer == null || !answer.isCurrent()) return;
+      setState(() => _guideAnswer = answer);
+      await _voiceOutput
+          .channel(SpeechChannel.environment)
+          .trySpeak(answer.text, isCurrent: answer.isCurrent);
+    } finally {
+      _guideQuestionOpen = false;
+    }
+  }
+
+  Widget _activeGuide() {
     final nav = _nav;
     final paused = nav.state == NavigationState.paused;
-    final failed = nav.state == NavigationState.failed;
-    final poor = nav.state == NavigationState.locationPoor;
+    final recovery =
+        paused ||
+        nav.state == NavigationState.failed ||
+        nav.state == NavigationState.locationPoor;
     final nearby = nav.state == NavigationState.nearby;
     final guiding = nav.state == NavigationState.navigating && nav.hasDirection;
     final instruction = guiding
         ? nav.progress!.turnPrompt ?? nav.progress!.instruction
         : nav.message;
-    return Material(
-      key: const ValueKey('navigation-controls'),
-      elevation: 8,
-      color: Theme.of(context).colorScheme.surface,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-        child: FocusTraversalGroup(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: AppText(
-                      instruction,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                  ),
-                  NavigationHelpButton(
-                    pause: _pauseForHelp,
-                    onClose: () {
-                      if (mounted && _foreground) {
-                        focusGuidanceRecovery(_recoveryFocus);
-                      }
-                    },
-                    resumeHint: '關閉求助後，按「繼續導航」重新定位。',
-                  ),
-                ],
-              ),
-              if (guiding)
-                AppText(
-                  '下一步約 ${nav.progress!.nextDistance.round()} 米，剩餘約 ${nav.progress!.remaining.round()} 米。',
+    final camera = _walkingCamera;
+    final revealCamera =
+        camera?.running == true || (camera == null && _recognition.ready);
+    return GuideCameraStage(
+      title: Text(_text('戶外導航', 'Outdoor guidance')),
+      preview: revealCamera
+          ? ExcludeSemantics(
+              child: ListenableBuilder(
+                listenable: _recognition,
+                builder: (_, _) => NavigationCameraPreview(
+                  session: _recognition,
+                  preview: camera != null
+                      ? MallPreview(
+                          builder: widget.routePreview,
+                          height: double.infinity,
+                        )
+                      : null,
                 ),
-              AppText(
-                nav.locationStatus,
-                key: const ValueKey('navigation-location-status'),
               ),
-              if (paused || failed || poor)
-                _button(
-                  paused ? '繼續導航' : '重新定位並繼續',
-                  nav.busy || _crossing ? null : _retryGuidance,
-                  focusNode: _recoveryFocus,
-                  primary: true,
-                )
-              else
-                Row(
-                  children: [
-                    Expanded(
-                      child: _button(
-                        nearby ? '重播到達提示' : '重播下一步',
-                        nav.busy ? null : () => _say(_repeatInstruction()),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _button('目前位置', nav.busy ? null : _position),
-                    ),
-                  ],
-                ),
-              Row(
-                children: [
-                  if (!paused && !failed) ...[
-                    Expanded(child: _button('暫停導航', _pause)),
-                    const SizedBox(width: 8),
-                  ],
-                  Expanded(
-                    child: _button(
-                      nearby
-                          ? (widget.onIndoor == null ? '確認入口並結束' : '核對入口或結束')
-                          : '結束導航',
-                      _end,
-                    ),
-                  ),
-                ],
-              ),
-            ],
+            )
+          : const ColoredBox(color: AppColors.background),
+      guidance: Column(
+        children: [
+          if (nav.destination case final place?) Text(place.name),
+          GuideStatus(
+            message: appText(instruction, widget.settings.language),
+            icon: recovery ? Icons.location_searching : Icons.directions_walk,
+            tone: recovery ? GuideTone.yellow : GuideTone.blue,
+            announce: context.needsLiveRegion,
           ),
+          AppText(
+            nav.locationStatus,
+            key: const ValueKey('navigation-location-status'),
+          ),
+          if (_guideAnswer case final answer? when answer.isCurrent())
+            Semantics(liveRegion: true, child: Text(answer.text)),
+          if (_recognition.ready && _recognition.frame != null)
+            AppText(
+              resultSummary(
+                _recognition.frame!.detections,
+                minScore: widget.settings.speakThreshold,
+              ),
+            ),
+        ],
+      ),
+      end: GuideRoundAction(
+        icon: Icons.close,
+        label: context.tr(
+          nearby ? (widget.onIndoor == null ? '確認入口並結束' : '核對入口或結束') : '結束導航',
         ),
+        size: GuideActionSize.compact,
+        tone: GuideTone.secondary,
+        onPressed: _end,
+      ),
+      help: NavigationHelpButton(
+        pause: _pauseForHelp,
+        onClose: () {
+          if (mounted && _foreground) {
+            focusGuidanceRecovery(_recoveryFocus);
+          }
+        },
+        resumeHint: '關閉求助後，按「繼續導航」重新定位。',
+      ),
+      question: GuideRoundAction(
+        icon: Icons.mic,
+        label: _text('問一下', 'Ask'),
+        size: GuideActionSize.camera,
+        onPressed:
+            _recognition.ready && _nav.walkingTask && !_crossing && !_blocked
+            ? _askGuide
+            : null,
+      ),
+      scene: GuideSceneAction(
+        input: _guideSceneInput,
+        settings: widget.settings,
+        voice: _voiceOutput,
+        taskCurrent: () =>
+            mounted &&
+            _foreground &&
+            _nav.walkingTask &&
+            !_crossing &&
+            !_blocked,
+        allowObjects: (allow) {
+          _allowSceneObjectSpeech = allow;
+          if (!allow && mounted) {
+            unawaited(_recognition.announcer.cancel());
+          }
+        },
+      ),
+      repeat: GuideRoundAction(
+        icon: Icons.volume_up,
+        label: context.tr(nearby ? '重播到達提示' : '重播下一步'),
+        onPressed: nav.busy || recovery
+            ? null
+            : () => _say(_repeatInstruction()),
+      ),
+      pause: GuideRoundAction(
+        focusNode: recovery ? _recoveryFocus : null,
+        icon: recovery ? Icons.my_location : Icons.pause,
+        label: context.tr(
+          paused
+              ? '繼續導航'
+              : recovery
+              ? '重新定位並繼續'
+              : '暫停導航',
+        ),
+        tone: recovery ? GuideTone.yellow : GuideTone.blue,
+        onPressed: nav.busy || _crossing
+            ? null
+            : recovery
+            ? _retryGuidance
+            : _pause,
+      ),
+      more: GuideRoundAction(
+        icon: Icons.more_horiz,
+        label: _text('更多操作', 'More actions'),
+        tone: GuideTone.secondary,
+        onPressed: _showActiveOptions,
       ),
     );
   }
+
+  Future<void> _showActiveOptions() => showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (sheetContext) => SafeArea(
+      top: false,
+      child: ListView(
+        shrinkWrap: true,
+        padding: const EdgeInsets.all(16),
+        children: [
+          ListenableBuilder(
+            listenable: widget.settings,
+            builder: (_, _) => WalkingRecognitionControls(
+              session: _recognition,
+              settings: widget.settings,
+              enabled: _recognize,
+              onChanged: (_) => _syncRecognition(),
+            ),
+          ),
+          if (widget.settings.feedbackEnabled)
+            CaptureFeedbackButton(trace: _feedback),
+          if (_walkingCamera case final camera? when !camera.running) ...[
+            if (mallCameraStatus(widget.settings, camera.status)
+                case final status?)
+              Text(status),
+            if (_target != null &&
+                !_blocked &&
+                camera.status != RouteCaptureStatus.starting &&
+                camera.status != RouteCaptureStatus.stopping)
+              _button(
+                camera.status == RouteCaptureStatus.stopUnconfirmed
+                    ? '重試停止相機'
+                    : '重試開相機',
+                camera.status == RouteCaptureStatus.stopUnconfirmed
+                    ? camera.stop
+                    : () {
+                        final target = _target;
+                        if (target != null) {
+                          unawaited(
+                            camera.start(
+                              target.map.id,
+                              target.version,
+                              walking: true,
+                            ),
+                          );
+                        }
+                      },
+              ),
+          ],
+          _button('目前位置', _nav.busy ? null : _position),
+          _button('關閉', () => Navigator.of(sheetContext).pop()),
+        ],
+      ),
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
     final nav = _nav, route = nav.route, place = nav.destination;
     final hasTask = nav.hasTask;
+    if (hasTask) return _activeGuide();
     final previewReady = nav.state == NavigationState.preview && route != null;
     return SafeArea(
       child: Column(
@@ -1124,63 +1268,8 @@ class _NavigationPageState extends State<NavigationPage>
                   ),
                 if (_target == null || !nav.canConfirmEntrance)
                   AppText(nav.message),
-                if (hasTask && widget.settings.feedbackEnabled)
-                  CaptureFeedbackButton(trace: _feedback),
                 if (_speechStatus != null) AppText(_speechStatus!),
                 if (nav.busy) const LinearProgressIndicator(),
-                if (hasTask) ...[
-                  WalkingRecognitionControls(
-                    session: _recognition,
-                    settings: widget.settings,
-                    enabled: _recognize,
-                    onChanged: (_) => _syncRecognition(),
-                  ),
-                  if (_recognize) ...[
-                    if (_walkingCamera case final camera?
-                        when !camera.running) ...[
-                      if (mallCameraStatus(widget.settings, camera.status)
-                          case final status?)
-                        Semantics(liveRegion: true, child: Text(status)),
-                      if (_target != null &&
-                          !_blocked &&
-                          camera.status != RouteCaptureStatus.starting &&
-                          camera.status != RouteCaptureStatus.stopping)
-                        OutlinedButton(
-                          onPressed:
-                              camera.status ==
-                                  RouteCaptureStatus.stopUnconfirmed
-                              ? camera.stop
-                              : () => camera.start(
-                                  _target!.map.id,
-                                  _target!.version,
-                                  walking: true,
-                                ),
-                          child: Text(
-                            camera.status == RouteCaptureStatus.stopUnconfirmed
-                                ? _text('重試停止相機', 'Retry stopping camera')
-                                : _text('重試開相機', 'Retry camera'),
-                          ),
-                        ),
-                    ],
-                    const AppText('辨識提供物件名稱及可確認的畫面方位。未量度距離，不提供避障指令。'),
-                    if (_recognition.ready)
-                      SizedBox(
-                        height: 220,
-                        child: NavigationCameraPreview(
-                          session: _recognition,
-                          preview: _walkingCamera != null
-                              ? MallPreview(builder: widget.routePreview)
-                              : null,
-                        ),
-                      ),
-                    AppText(
-                      resultSummary(
-                        _recognition.frame?.detections ?? [],
-                        minScore: widget.settings.speakThreshold,
-                      ),
-                    ),
-                  ],
-                ],
                 if (!hasTask) ...[
                   TextField(
                     controller: _query,
@@ -1393,7 +1482,6 @@ class _NavigationPageState extends State<NavigationPage>
               ],
             ),
           ),
-          if (hasTask) _taskPanel(),
         ],
       ),
     );

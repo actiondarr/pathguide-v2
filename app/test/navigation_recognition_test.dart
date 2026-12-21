@@ -49,10 +49,14 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('更多操作'));
+    await tester.pumpAndSettle();
     expect(
       tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
       isTrue,
     );
+    await tester.tap(find.text('關閉'));
+    await tester.pumpAndSettle();
     expect(cameras.length, 1);
     const frame = VisionFrame(
       detections: [Detection(id: 7, score: .95, cx: .5, cy: .5, w: .2, h: .2)],

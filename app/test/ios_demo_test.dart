@@ -13,6 +13,7 @@ import 'package:pathguide/main.dart';
 import 'package:pathguide/overlay/box_painter.dart';
 import 'package:pathguide/settings/app_settings.dart';
 import 'package:pathguide/ui/app_shell.dart';
+import 'package:pathguide/ui/guide_design.dart';
 import 'package:pathguide/ui/app_theme.dart';
 import 'package:pathguide/ui/demo_page.dart';
 import 'package:pathguide/vision/vision_preview.dart';
@@ -467,7 +468,7 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
-      await start(tester, initialSection: AppSection.explore);
+      await start(tester, initialSection: AppSection.visionDiagnostics);
       speechCalls.clear();
       final panel = find.byKey(const ValueKey('live-scene-diagnostics'));
       await tester.ensureVisible(panel);
@@ -500,7 +501,7 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
-      await start(tester, initialSection: AppSection.explore);
+      await start(tester, initialSection: AppSection.visionDiagnostics);
       String? copied;
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -544,10 +545,10 @@ void main() {
       await start(tester, initialSection: AppSection.explore);
       expect(
         tester
-            .widget<SwitchListTile>(
+            .widget<GuideRoundAction>(
               find.byKey(const ValueKey('live-scene-auto')),
             )
-            .onChanged,
+            .onPressed,
         isNull,
       );
       await tester.ensureVisible(
@@ -564,10 +565,10 @@ void main() {
       expect(visionCalls.where((v) => v == 'captureSceneFrame'), isEmpty);
       expect(
         tester
-            .widget<SwitchListTile>(
+            .widget<GuideRoundAction>(
               find.byKey(const ValueKey('live-scene-auto')),
             )
-            .onChanged,
+            .onPressed,
         isNotNull,
       );
       expect(find.byKey(const ValueKey('live-scene-prepare')), findsNothing);
@@ -612,10 +613,10 @@ void main() {
       }
       expect(
         tester
-            .widget<SwitchListTile>(
+            .widget<GuideRoundAction>(
               find.byKey(const ValueKey('live-scene-auto')),
             )
-            .value,
+            .selected,
         isTrue,
       );
       expect(visionCalls.where((v) => v == 'captureSceneFrame'), isEmpty);
@@ -690,10 +691,10 @@ void main() {
       }
       expect(
         tester
-            .widget<SwitchListTile>(
+            .widget<GuideRoundAction>(
               find.byKey(const ValueKey('live-scene-auto')),
             )
-            .onChanged,
+            .onPressed,
         isNotNull,
       );
       expect(visionCalls.where((x) => x == 'captureSceneFrame'), isEmpty);
@@ -705,10 +706,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         tester
-            .widget<SwitchListTile>(
+            .widget<GuideRoundAction>(
               find.byKey(const ValueKey('live-scene-auto')),
             )
-            .value,
+            .selected,
         isFalse,
       );
       for (var i = 0; i < 9; i++) {
@@ -744,10 +745,10 @@ void main() {
       await tester.pump();
       expect(
         tester
-            .widget<SwitchListTile>(
+            .widget<GuideRoundAction>(
               find.byKey(const ValueKey('live-scene-auto')),
             )
-            .value,
+            .selected,
         isFalse,
       );
       expect(tester.takeException(), isNull);
@@ -761,7 +762,7 @@ void main() {
   ) async {
     await start(tester, initialSection: AppSection.explore);
     expect(visionCalls, contains('startPreview'));
-    await tester.tap(find.byTooltip('返回首頁'));
+    await tester.tap(find.byTooltip('結束'));
     await tester.pumpAndSettle();
     expect(find.byType(VisionPreview), findsNothing);
     await tester.tap(find.text('路線導航'));

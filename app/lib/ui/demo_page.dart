@@ -39,6 +39,7 @@ import '../vision/vision_preview.dart';
 import '../vision/vision_source.dart';
 import '../vision/result_summary.dart';
 import 'app_theme.dart';
+import 'guide_design.dart';
 import '../account/account_ui.dart';
 import '../photos/photo_ui.dart';
 import '../photos/photo_controller.dart';
@@ -1148,8 +1149,123 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     return _hasStarted ? '已暫停' : '尚未開始';
   }
 
+  Widget _sharedGuideCamera(BuildContext context) {
+    final english = widget.settings.language == AppLanguage.english;
+    return Scaffold(
+      body: GuideCameraStage(
+        preview: ExcludeSemantics(child: _previewArea()),
+        title: const AppText('即時物件辨識'),
+        guidance: Column(
+          children: [
+            GuideStatus(
+              key: const ValueKey<String>('vision-status-pill'),
+              message: context.tr(_statusLabel),
+              icon: Icons.visibility,
+              announce: !_sourceReady && _statusError == null,
+            ),
+            Semantics(
+              liveRegion:
+                  _screenReader &&
+                  _speakEnabled &&
+                  !_controlsOpen &&
+                  !MediaQuery.supportsAnnounceOf(context),
+              child: AppText(
+                _answer ?? _readback,
+                key: const ValueKey('current-result'),
+              ),
+            ),
+            if (_ttsError != null) AppText(_ttsError!),
+            if (_sceneFeature && _scene.objectFallback)
+              AppText(_fallbackMessage),
+            if (_sceneFeature &&
+                !_scene.available &&
+                _sourceReady &&
+                _requestedRunning)
+              OutlinedButton(
+                key: const ValueKey('live-scene-prepare'),
+                onPressed: _preparingScene ? null : _prepareScene,
+                child: const AppText('重試場景準備'),
+              ),
+            if (_sceneFeature && _scene.automatic)
+              Text(
+                _scene.text ?? _scene.status,
+                key: const ValueKey('live-scene-status'),
+              ),
+          ],
+        ),
+        end: GuideRoundAction(
+          icon: Icons.close,
+          label: english ? 'End' : '結束',
+          size: GuideActionSize.compact,
+          tone: GuideTone.secondary,
+          onPressed: widget.onBack,
+        ),
+        question: GuideRoundAction(
+          key: const ValueKey('ask-recognition'),
+          icon: Icons.mic,
+          label: english ? 'Ask' : '問一下',
+          size: GuideActionSize.camera,
+          onPressed: _recognizing ? _ask : null,
+        ),
+        scene: GuideRoundAction(
+          key: const ValueKey('live-scene-auto'),
+          selected: _scene.automatic,
+          icon: _scene.automatic ? Icons.stop : Icons.center_focus_strong,
+          label: _scene.automatic
+              ? (english ? 'Stop descriptions' : '停止描述')
+              : (english ? 'Scene descriptions' : '場景描述'),
+          size: GuideActionSize.camera,
+          tone: _scene.automatic ? GuideTone.yellow : GuideTone.green,
+          onPressed:
+              !_controlsOpen &&
+                  _sceneFeature &&
+                  (_scene.automatic ||
+                      (_scene.available &&
+                          !_scene.restricted &&
+                          _scene.attempts < _scene.maxSessionAttempts))
+              ? () {
+                  if (_scene.automatic) {
+                    _scene.setAutomatic(false);
+                  } else {
+                    unawaited(_startScene());
+                  }
+                }
+              : null,
+        ),
+        repeat: GuideRoundAction(
+          icon: Icons.volume_up,
+          label: english ? 'Repeat' : '重聽',
+          onPressed: _sourceReady ? _readCurrentResult : null,
+        ),
+        pause: GuideRoundAction(
+          key: const ValueKey('recognition-start-pause'),
+          icon: _requestedRunning ? Icons.pause : Icons.play_arrow,
+          label: context.tr(
+            _requestedRunning
+                ? '暫停辨識'
+                : _statusError != null
+                ? '重新嘗試'
+                : '繼續辨識',
+          ),
+          onPressed: _requestedRunning ? _pauseRecognition : _startRecognition,
+        ),
+        more: GuideRoundAction(
+          key: const ValueKey<String>('vision-settings-button'),
+          focusNode: _settingsFocus,
+          icon: Icons.more_horiz,
+          label: context.tr('更多操作'),
+          tone: GuideTone.secondary,
+          onPressed: _showControls,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (!widget.developerControls && _mode == SourceMode.camera) {
+      return _sharedGuideCamera(context);
+    }
     return Scaffold(
       backgroundColor: AppColors.background,
       body: SafeArea(
@@ -1463,6 +1579,12 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
                           ),
                         ],
                         const SizedBox(height: 12),
+                        if (!widget.developerControls &&
+                            _mode == SourceMode.camera) ...[
+                          PromptSettingsButton(settings: widget.settings),
+                          if (widget.settings.feedbackEnabled)
+                            CaptureFeedbackButton(trace: _feedback),
+                        ],
                         const AppText('後置相機朝向要辨識的環境，保持手機穩定。沒有結果不代表前方安全。'),
                       ],
                     ),
