@@ -57,6 +57,7 @@ class _AppShellState extends State<AppShell> {
   bool _accountVisible = false;
   bool _menuVisible = false;
   bool _graphVisible = false;
+  bool _openReadingLibrary = false;
   bool _depthVisible = false;
   bool _routeMemoryVisible = false;
   final _routeMemory = RouteMemoryController();
@@ -195,7 +196,16 @@ class _AppShellState extends State<AppShell> {
       onNavigation: () =>
           _openTask(AppTask.navigation, () => _select(AppSection.navigation)),
       onSettings: () => _select(AppSection.settings),
-      onMenu: () => setState(() => _menuVisible = true),
+      onMenu: () => setState(() {
+        _openReadingLibrary = false;
+        _menuVisible = true;
+      }),
+      onPhotoLibrary: defaultTargetPlatform == TargetPlatform.iOS
+          ? () => setState(() {
+              _openReadingLibrary = true;
+              _menuVisible = true;
+            })
+          : null,
     ),
     AppSection.explore => DemoPage(
       initialMode: widget.initialVisionMode,
@@ -298,7 +308,8 @@ class _AppShellState extends State<AppShell> {
             : _menuVisible
             ? MenuPage(
                 generalReading: true,
-                openCameraOnEntry: true,
+                openCameraOnEntry: !_openReadingLibrary,
+                openLibraryOnEntry: _openReadingLibrary,
                 settings: widget.settings,
                 onBack: () => setState(() => _menuVisible = false),
               )

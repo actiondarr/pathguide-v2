@@ -23,6 +23,7 @@ class MenuPage extends StatefulWidget {
     required this.onBack,
     this.generalReading = false,
     this.openCameraOnEntry = false,
+    this.openLibraryOnEntry = false,
     this.photoOnly = photoOnlyReadingTrial,
     this.reader,
     this.speaker,
@@ -33,7 +34,7 @@ class MenuPage extends StatefulWidget {
   });
   final AppSettings settings;
   final VoidCallback onBack;
-  final bool generalReading, openCameraOnEntry, photoOnly;
+  final bool generalReading, openCameraOnEntry, openLibraryOnEntry, photoOnly;
   final MenuReader? reader;
   final Speaker? speaker;
   final MenuAnalyzer? analyzer;
@@ -98,7 +99,11 @@ class _MenuPageState extends State<MenuPage> with WidgetsBindingObserver {
         !_menu.busy &&
         _menu.document == null &&
         ModalRoute.of(context)?.isCurrent == true) {
-      await _read(active ? MenuImageSource.guided : MenuImageSource.camera);
+      await _read(
+        widget.openLibraryOnEntry
+            ? MenuImageSource.library
+            : (active ? MenuImageSource.guided : MenuImageSource.camera),
+      );
     }
   }
 
@@ -113,7 +118,11 @@ class _MenuPageState extends State<MenuPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _menu.addListener(_changed);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_refreshCaptureMode(open: widget.openCameraOnEntry));
+      unawaited(
+        _refreshCaptureMode(
+          open: widget.openCameraOnEntry || widget.openLibraryOnEntry,
+        ),
+      );
     });
   }
 
@@ -886,11 +895,11 @@ class _MenuPageState extends State<MenuPage> with WidgetsBindingObserver {
                 ),
                 const SizedBox(height: 8),
               ],
-              if (!widget.generalReading)
+              if (_menu.reader.supported)
                 OutlinedButton.icon(
                   onPressed: _captureAction(MenuImageSource.library),
                   icon: const Icon(Icons.photo_library_outlined),
-                  label: const AppText('選取一張菜單照片'),
+                  label: AppText(widget.generalReading ? '從相簿選相' : '選取一張菜單照片'),
                 ),
               if (_showMenu)
                 TextButton(
@@ -935,10 +944,6 @@ class _MenuPageState extends State<MenuPage> with WidgetsBindingObserver {
                             : MenuImageSource.guided,
                       ),
                     ),
-                    ListTile(
-                      title: const AppText('選取照片'),
-                      onTap: _captureAction(MenuImageSource.library),
-                    ),
                     if (document != null && !_photoOnly)
                       ListTile(
                         title: AppText(_showMenu ? '返回文字結果' : '菜單查價'),
@@ -961,10 +966,7 @@ class _MenuPageState extends State<MenuPage> with WidgetsBindingObserver {
                             : () => _say(answer.spoken(english), literal: true),
                       ),
                     if (_photoOnly && hasLocalText && !offerOffline)
-                      ListTile(
-                        title: AppText(readLabel),
-                        onTap: readOriginal,
-                      ),
+                      ListTile(title: AppText(readLabel), onTap: readOriginal),
                     if (!_photoOnly && hasLocalText)
                       ListTile(
                         title: const AppText('找字詞'),

@@ -1162,7 +1162,7 @@ class _NavigationPageState extends State<NavigationPage>
                     enabled: _canChooseDestination,
                     decoration: InputDecoration(
                       labelText: context.tr('搜尋目的地'),
-                      hintText: context.tr('輸入香港地點或地址'),
+                      hintText: context.tr('輸入地點、地址或已錄店名'),
                     ),
                     textInputAction: TextInputAction.search,
                     onSubmitted: _search,
@@ -1263,8 +1263,18 @@ class _NavigationPageState extends State<NavigationPage>
                       AppText(
                         '全程約 ${route.distance.round()} 米，出發預估約 ${(route.duration / 60).ceil()} 分鐘。',
                       ),
-                    (widget.mapBuilder ?? _platform.map)(route, place),
                     for (final notice in route.notices) Text(notice),
+                    if (!hasTask)
+                      _button(
+                        previewReady ? '開始導航' : '重新取得路線',
+                        !_canChooseDestination
+                            ? null
+                            : previewReady
+                            ? nav.start
+                            : nav.retryPreview,
+                        primary: true,
+                      ),
+                    (widget.mapBuilder ?? _platform.map)(route, place),
                     if (nav.progress != null && hasTask) ...[
                       AppText(
                         nav.state == NavigationState.navigating
@@ -1273,27 +1283,32 @@ class _NavigationPageState extends State<NavigationPage>
                         style: Theme.of(context).textTheme.titleLarge,
                       ),
                     ],
-                    if (!hasTask) ...[
-                      for (final step in route.steps)
-                        if (step.instructions.trim().isNotEmpty)
-                          ListTile(
-                            title: Text(step.instructions),
-                            subtitle: step.notice.isEmpty
-                                ? null
-                                : Text(step.notice),
-                          ),
-                    ],
+                    if (!hasTask)
+                      ExpansionTile(
+                        title: const AppText('路線詳情'),
+                        children: [
+                          for (final step in route.steps)
+                            if (step.instructions.trim().isNotEmpty)
+                              ListTile(
+                                title: Text(step.instructions),
+                                subtitle: step.notice.isEmpty
+                                    ? null
+                                    : Text(step.notice),
+                              ),
+                        ],
+                      ),
+                  ] else ...[
+                    if (!hasTask)
+                      _button(
+                        previewReady ? '開始導航' : '重新取得路線',
+                        !_canChooseDestination
+                            ? null
+                            : previewReady
+                            ? nav.start
+                            : nav.retryPreview,
+                        primary: true,
+                      ),
                   ],
-                  if (!hasTask)
-                    _button(
-                      previewReady ? '開始導航' : '重新取得路線',
-                      !_canChooseDestination
-                          ? null
-                          : previewReady
-                          ? nav.start
-                          : nav.retryPreview,
-                      primary: true,
-                    ),
                   if (_via == null)
                     _button(
                       '收藏目的地',
@@ -1335,7 +1350,7 @@ class _NavigationPageState extends State<NavigationPage>
                       );
                       if (yes == true) await nav.clearSaved();
                     },
-                    child: const AppText('清除此手機地點'),
+                    child: const AppText('清除收藏及最近使用'),
                   ),
                 ],
               ],

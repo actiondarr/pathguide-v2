@@ -9,12 +9,14 @@ class TaskHomePage extends StatelessWidget {
     required this.onNavigation,
     required this.onSettings,
     required this.onMenu,
+    this.onPhotoLibrary,
   });
 
   final VoidCallback onExplore;
   final VoidCallback onNavigation;
   final VoidCallback onSettings;
   final VoidCallback onMenu;
+  final VoidCallback? onPhotoLibrary;
 
   @override
   Widget build(BuildContext context) => SafeArea(
@@ -53,12 +55,15 @@ class TaskHomePage extends StatelessWidget {
           Icons.navigation_outlined,
           onNavigation,
         ),
-        _task(
-          'AI 智能閱讀',
-          '開啟相機讀文字或問問題，亦可取消後選相。',
-          Icons.text_snippet_outlined,
-          onMenu,
-        ),
+        _task('AI 智能閱讀', '開啟相機讀文字或問問題。', Icons.text_snippet_outlined, onMenu),
+        if (onPhotoLibrary != null)
+          OutlinedButton.icon(
+            onPressed: onPhotoLibrary,
+            icon: const ExcludeSemantics(
+              child: Icon(Icons.photo_library_outlined),
+            ),
+            label: const AppText('智能閱讀：從相簿選相'),
+          ),
       ],
     ),
   );

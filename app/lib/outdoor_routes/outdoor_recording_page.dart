@@ -576,8 +576,8 @@ class _OutdoorRecordingPageState
         _recorder.atCapacity ? null : _pauseResume,
       ),
       (
-        tr('結束並保存', 'Finish and save'),
-        tr('結束並保存', 'Finish and save'),
+        tr('結束錄製並覆核', 'Finish and review recording'),
+        tr('結束錄製並覆核', 'Finish and review recording'),
         Icons.check,
         _finish,
       ),

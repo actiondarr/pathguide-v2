@@ -468,11 +468,15 @@ void main() {
       await tapLabel(tester, '書店 · 地下');
       expect(find.text('去書店嘅路線已計好。'), findsOneWidget);
       expect(find.text('地下 · 萬寧 · 拍攝方向右邊'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, '開始導航'), findsOneWidget);
+      await tapLabel(tester, '路線詳情');
       expect(find.text('經 KFC 分叉'), findsOneWidget);
       await fill(tester, '搜尋店名、別名或舖號', '咖啡店');
       await tester.pump();
       await tapLabel(tester, '咖啡店 · 地下');
       expect(find.text('去咖啡店嘅路線已計好。'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, '開始導航'), findsOneWidget);
+      await tapLabel(tester, '路線詳情');
       expect(find.text('經 KFC 分叉'), findsOneWidget);
       expect(find.text('經 書店'), findsOneWidget);
       expect(find.text('經 咖啡店'), findsOneWidget);
@@ -480,16 +484,22 @@ void main() {
       await tester.pump();
       await tapLabel(tester, '眼鏡舖 · 地下');
       expect(find.text('去眼鏡舖嘅路線已計好。'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, '開始導航'), findsOneWidget);
+      await tapLabel(tester, '路線詳情');
       expect(find.text('經 KFC 分叉'), findsOneWidget);
       expect(find.text('經 眼鏡舖'), findsOneWidget);
       await tapLabel(tester, '書店 · 地下');
       await openPositionMenu(tester);
       await tapLabel(tester, '地下 · 第二入口 · 沿拍攝方向');
       expect(find.text('去書店嘅路線已計好。'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, '開始導航'), findsOneWidget);
+      await tapLabel(tester, '路線詳情');
       expect(find.text('經 KFC 分叉'), findsOneWidget);
       await openPositionMenu(tester);
       await tapLabel(tester, '地下 · KFC 分叉 · 由 第二入口 行近嘅面向');
       expect(find.text('去書店嘅路線已計好。'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, '開始導航'), findsOneWidget);
+      await tapLabel(tester, '路線詳情');
       expect(find.text('經 KFC 分叉'), findsNothing);
       await tapLabel(tester, '補錄本商場');
       await tapLabel(tester, '繼續錄路');
@@ -806,12 +816,12 @@ void main() {
         ),
       );
       await tapLabel(tester, 'Enter guidance');
-      await waitFor(tester, find.text('暫停導航相機'));
+      await waitFor(tester, find.text('暫停室內導航'));
       expect(native.current?['trackWalking'], isTrue);
       expect(announcements.last, contains('地下 · 萬寧 · 向 KFC'));
       expect(detectors, hasLength(1));
       final semantics = tester.ensureSemantics();
-      for (final label in ['重聽下一步', '暫停導航相機']) {
+      for (final label in ['重聽下一步', '暫停室內導航']) {
         expect(find.bySemanticsLabel(label), findsOneWidget);
       }
       final original = native.current;
@@ -916,7 +926,7 @@ void main() {
       expect(announcements.length, beforeLostRepeat + 1);
       expect(announcements.last, contains('等候重新辨認'));
       expect(announcements.last, contains('重新辨認位置'));
-      expect(announcements.last, isNot(contains('開相機辨認位置')));
+      expect(announcements.last, isNot(contains('重新定位並繼續')));
       expect(announcements.last, contains('方向提示已暫停'));
       expect(announcements.last, isNot(contains('右轉')));
       await frame(3, 9);
@@ -924,17 +934,17 @@ void main() {
       await frame(3, 9);
       expect(announcements.last, '到 KFC 分叉，喺呢度右轉。');
       native.sendEvent('paused');
-      await waitFor(tester, find.text('開相機辨認位置'));
+      await waitFor(tester, find.text('重新定位並繼續'));
       expect(announcements.last, contains('方向提示已暫停'));
       await tapLabel(tester, '重聽下一步');
       expect(detectors.last.disposed, 1);
-      expect(find.bySemanticsLabel('開相機辨認位置'), findsOneWidget);
+      expect(find.bySemanticsLabel('重新定位並繼續'), findsOneWidget);
       expect(find.bySemanticsLabel('結束導航'), findsOneWidget);
       semantics.dispose();
       expect(announcements.last, contains('相機已暫停'));
-      expect(announcements.last, contains('按「開相機辨認位置」'));
-      await tapLabel(tester, '開相機辨認位置');
-      await waitFor(tester, find.text('暫停導航相機'));
+      expect(announcements.last, contains('按「重新定位並繼續」'));
+      await tapLabel(tester, '重新定位並繼續');
+      await waitFor(tester, find.text('暫停室內導航'));
       expect(announcements.last, isNot(contains('右轉')));
       expect(native.current?['generation'], isNot(original?['generation']));
       await frame(3, 6);
@@ -957,11 +967,11 @@ void main() {
       final beforeClosingHelp = announcements.length;
       final lastCamera = native.current;
       await tapLabel(tester, '關閉求助');
-      await waitFor(tester, find.text('開相機辨認位置'));
+      await waitFor(tester, find.text('重新定位並繼續'));
       expect(find.text('再確認入口'), findsNothing);
       expect(announcements.length, beforeClosingHelp + 1);
       final resume = announcements.last;
-      expect(resume, contains('按「開相機辨認位置」'));
+      expect(resume, contains('按「重新定位並繼續」'));
       expect(resume, isNot(contains('右轉')));
       await tapLabel(tester, '重聽下一步');
       await tester.pumpAndSettle();

@@ -608,7 +608,7 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                 initialValue: _start,
                 isExpanded: true,
                 decoration: InputDecoration(
-                  labelText: t('已錄起點同面向', 'Recorded start and facing'),
+                  labelText: t('你由邊度出發？', 'Where will you start?'),
                 ),
                 selectedItemBuilder: (_) => [
                   for (final start in _startsFor(shop))
@@ -648,13 +648,6 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                     'Take lift ${lift.group} to ${_map.floors[shop.floorId]!.label}. Floor and facing will be checked automatically.',
                   ),
                 ),
-              for (final segment in route)
-                Text(
-                  t(
-                    '經 ${_map.nodes[segment.toId]!.name}',
-                    'Via ${_map.nodes[segment.toId]!.name}',
-                  ),
-                ),
               FilledButton(
                 onPressed: () => _guide(shop),
                 child: Text(
@@ -662,6 +655,19 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                       ? t('選用這段室內路線', 'Use this indoor route')
                       : t('開始導航', 'Start guidance'),
                 ),
+              ),
+              ExpansionTile(
+                key: ValueKey((shop.id, _start)),
+                title: Text(t('路線詳情', 'Route details')),
+                children: [
+                  for (final segment in route)
+                    Text(
+                      t(
+                        '經 ${_map.nodes[segment.toId]!.name}',
+                        'Via ${_map.nodes[segment.toId]!.name}',
+                      ),
+                    ),
+                ],
               ),
             ],
             if (results.isEmpty)

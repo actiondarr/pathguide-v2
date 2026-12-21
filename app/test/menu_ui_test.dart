@@ -195,7 +195,7 @@ void main() {
       await open(tester, reader, MenuTestSpeaker(), generalReading: true);
       await tester.pumpAndSettle();
       expect(find.text('拍攝文字'), findsOneWidget);
-      expect(find.text('選取照片'), findsNothing);
+      expect(find.text('從相簿選相'), findsOneWidget);
       expect(find.text('語音取景拍攝'), findsNothing);
       await read(tester);
       expect(reader.lastSource, MenuImageSource.guided);
@@ -205,6 +205,26 @@ void main() {
       expect(reader.lastSource, MenuImageSource.camera);
     },
   );
+
+  testWidgets('direct library entry opens photos even with VoiceOver', (
+    tester,
+  ) async {
+    final reader = FakeMenuReader()..voiceOver = true;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MenuPage(
+          settings: AppSettings.memory(),
+          onBack: () {},
+          generalReading: true,
+          openLibraryOnEntry: true,
+          reader: reader,
+          speaker: MenuTestSpeaker(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(reader.lastSource, MenuImageSource.library);
+  });
 
   testWidgets('large text keeps guided capture reachable on a small phone', (
     tester,
@@ -242,7 +262,7 @@ void main() {
     await tester.tap(guided);
     await tester.pumpAndSettle();
     expect(reader.lastSource, MenuImageSource.guided);
-    expect(find.text('選取照片'), findsOneWidget);
+    expect(find.text('從相簿選相'), findsOneWidget);
     reader.readError = const MenuFailure('語音取景暫時未能使用，請改用一般拍攝或選取照片。');
     await tester.tap(guided);
     await tester.pumpAndSettle();
@@ -548,7 +568,10 @@ void main() {
       RegExp(r'段落\[(\d+)\]')
           .allMatches(speaker.utterances.join())
           .map((match) => int.parse(match[1]!)),
-      [for (var i = 1; i <= 18; i++) if (i != 9) i],
+      [
+        for (var i = 1; i <= 18; i++)
+          if (i != 9) i,
+      ],
     );
     expect(reader.reads, 1);
   });

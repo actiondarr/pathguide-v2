@@ -377,7 +377,7 @@ void main() {
       expect(announcements.last, '已撤銷上個路標，台階。');
       expect(find.bySemanticsLabel(RegExp('路標 1')), findsOneWidget);
       expect(find.bySemanticsLabel(RegExp('累計距離 0 米')), findsOneWidget);
-      await tap('結束並保存');
+      await tap('結束錄製並覆核');
       expect(location.stops, 1);
       expect(find.textContaining('起點一個軌跡點'), findsOneWidget);
       await t.enterText(find.byType(TextField), '原地驗收');
@@ -462,7 +462,7 @@ void main() {
       expect(t.takeAnnouncements().single.message, contains('已繼續錄製'));
       expect(find.text('台階'), findsOneWidget);
       expect(find.bySemanticsLabel(RegExp('錄製時間 0 分 16 秒')), findsOneWidget);
-      await tap('結束並保存');
+      await tap('結束錄製並覆核');
       expect(t.takeAnnouncements().single.message, contains('資料齊備可試行'));
       expect(speech.spoken, isEmpty);
     },
@@ -517,7 +517,7 @@ void main() {
       expect(speech.spoken.last, contains('Still paused'));
       expect(location.stops, 3);
       expect(location.awake.last, isFalse);
-      await tap('Finish and save');
+      await tap('Finish and review recording');
       expect(speech.spoken.last, contains('Ready to trial'));
       expect(t.takeException(), isNull);
     },
@@ -552,7 +552,7 @@ void main() {
       expect(find.bySemanticsLabel(RegExp('錄製時間 0 分 6 秒')), findsOneWidget);
       expect(location.stops, 1);
       expect(find.textContaining('繼續只可存草稿'), findsOneWidget);
-      expect(find.text('結束並保存'), findsOneWidget);
+      expect(find.text('結束錄製並覆核'), findsOneWidget);
       await t.tap(find.text('繼續錄草稿'));
       await t.pump();
       expect(location.starts, 2);
@@ -578,7 +578,7 @@ void main() {
       expect(find.bySemanticsLabel(RegExp('累計距離 0 米')), findsOneWidget);
       expect(find.bySemanticsLabel(RegExp('軌跡點 3')), findsOneWidget);
       expect(find.textContaining('未能重行'), findsOneWidget);
-      await t.tap(find.text('結束並保存'));
+      await t.tap(find.text('結束錄製並覆核'));
       await t.pump();
       expect(find.textContaining('軌跡有缺口'), findsOneWidget);
       expect(find.textContaining('未能重行'), findsOneWidget);
@@ -1147,7 +1147,7 @@ void main() {
       expect(find.bySemanticsLabel(RegExp('路標 2')), findsOneWidget);
       expect(find.bySemanticsLabel(RegExp('軌跡點 1')), findsOneWidget);
       expect(find.bySemanticsLabel(RegExp('累計距離 0 米')), findsOneWidget);
-      await tap('結束並保存');
+      await tap('結束錄製並覆核');
       await t.enterText(find.byType(TextField), '備註路線');
       await tap('保存路線');
       final marks = store.snapshot!.document.outdoor!.marks;

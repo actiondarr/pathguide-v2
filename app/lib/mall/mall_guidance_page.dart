@@ -358,8 +358,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   }
 
   String get _pausedHint => t(
-    '相機已暫停。請停低，按「開相機辨認位置」重新核對位置同面向。',
-    'Camera paused. Stop and tap “Start camera to check position” to verify your position and facing.',
+    '相機已暫停。請停低，按「重新定位並繼續」重新核對位置同面向。',
+    'Camera paused. Stop and tap “Recheck position and resume” to verify your position and facing.',
   );
 
   void _closeHelp() {
@@ -428,8 +428,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         'Exit and facing on ${_saved.map.floors[shop.floorId]!.label} unconfirmed. Face the floor sign. Directions paused.',
       ),
       MallCueKind.cameraPaused => t(
-        '方向提示已暫停，相機已中斷。請停低，按「開相機辨認位置」重新開始核對。',
-        'Directions paused. The camera was interrupted. Stop and tap “Start camera to check position”.',
+        '方向提示已暫停，相機已中斷。請停低，按「重新定位並繼續」重新開始核對。',
+        'Directions paused. The camera was interrupted. Stop and tap “Recheck position and resume”.',
       ),
       MallCueKind.seeking =>
         point == null
@@ -592,6 +592,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     final reportId = _navigation.passageToReport;
     final report = _saved.map.segments[reportId];
     final last = _navigation.lastConfirmed;
+    final arrived = _displayCue.kind == MallCueKind.arrived;
     return PopScope<MallSavedMap>(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -605,7 +606,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
               NavigationHelpButton(
                 pause: _pauseForHelp,
                 onClose: _closeHelp,
-                resumeHint: '關閉求助後，按「開相機辨認位置」重新核對位置同面向。',
+                resumeHint: '關閉求助後，按「重新定位並繼續」重新核對位置同面向。',
               ),
           ],
           leading: IconButton(
@@ -626,6 +627,11 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
               ),
+              if (arrived)
+                FilledButton(
+                  onPressed: _ending || _saving ? null : _end,
+                  child: Text(t('完成導航', 'Finish guidance')),
+                ),
               OutlinedButton.icon(
                 onPressed: _ending ? null : _repeatGuidance,
                 icon: const Icon(Icons.replay),
@@ -647,8 +653,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                     ),
                   ),
                 ),
-                if (_displayCue.kind == MallCueKind.arrived)
-                  FilledButton(
+                if (arrived)
+                  OutlinedButton(
                     onPressed: () {
                       _navigation.recheckEntrance(_camera.now);
                       _refresh();
@@ -677,7 +683,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                 OutlinedButton(
                   onPressed: () =>
                       _camera.stop(reason: RouteCaptureStatus.paused),
-                  child: Text(t('暫停導航相機', 'Pause guidance camera')),
+                  child: Text(t('暫停室內導航', 'Pause indoor navigation')),
                 ),
               ] else if (_camera.status == RouteCaptureStatus.stopUnconfirmed)
                 OutlinedButton(
@@ -690,7 +696,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                   _displayCue.kind != MallCueKind.ended)
                 OutlinedButton(
                   onPressed: _camera.supported ? _start : null,
-                  child: Text(t('開相機辨認位置', 'Start camera to check position')),
+                  child: Text(t('重新定位並繼續', 'Recheck position and resume')),
                 ),
               OutlinedButton(
                 onPressed: () => say(
@@ -706,7 +712,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                       t('鏡頭見到店招 $sign。', 'The camera sees the sign $sign.'),
                   ].join(' '),
                 ),
-                child: Text(t('我喺邊', 'Where am I?')),
+                child: Text(t('重聽上次確認位置', 'Repeat last confirmed position')),
               ),
               if (_camera.running)
                 ListenableBuilder(
@@ -745,14 +751,15 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                   child: Text(t('重試儲存封路', 'Retry saving closure')),
                 ),
               ],
-              FilledButton(
-                onPressed: _ending || _saving ? null : _end,
-                child: Text(
-                  !_entered && widget.onEntranceVerified != null
-                      ? t('返回戶外行程', 'Return to outdoor trip')
-                      : t('結束導航', 'End guidance'),
+              if (!arrived)
+                FilledButton(
+                  onPressed: _ending || _saving ? null : _end,
+                  child: Text(
+                    !_entered && widget.onEntranceVerified != null
+                        ? t('返回戶外行程', 'Return to outdoor trip')
+                        : t('結束導航', 'End guidance'),
+                  ),
                 ),
-              ),
             ],
           ),
         ),

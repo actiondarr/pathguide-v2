@@ -249,7 +249,7 @@ void main() {
         expect(find.byType(MallGuidancePage), findsNothing);
         approach(service);
         await waitFor(t, find.byType(MallGuidancePage));
-        await waitFor(t, find.text('暫停導航相機'));
+        await waitFor(t, find.text('暫停室內導航'));
         expect(nav.state, NavigationState.paused);
         expect(nav.destination?.name, label);
         expect(cameras.isNotEmpty, enabled);
@@ -294,11 +294,11 @@ void main() {
             next = (1, 0);
             await t.pump(const Duration(milliseconds: 801));
             expect(native.captureReply, isNotNull);
-            await tapLabel(t, '暫停導航相機');
+            await tapLabel(t, '暫停室內導航');
             native.captureReply!.complete(native.capturedResponse);
             await t.pumpAndSettle();
             await t.pump(const Duration(seconds: 15));
-            expect(find.text('開相機辨認位置'), findsOneWidget);
+            expect(find.text('重新定位並繼續'), findsOneWidget);
           }
           await tapLabel(t, '返回戶外行程');
           await waitFor(t, find.text('繼續導航'));
@@ -337,7 +337,8 @@ void main() {
           expect(native.calls.where((c) => c == 'start'), hasLength(1));
           expect(native.calls, isNot(contains('stop')));
           expect(settings.navigationRecognition, enabled);
-          expect(find.text('再確認入口'), findsOneWidget);
+          expect(find.widgetWithText(FilledButton, '完成導航'), findsOneWidget);
+          expect(find.widgetWithText(OutlinedButton, '再確認入口'), findsOneWidget);
         }
         await t.pumpWidget(const SizedBox());
         await t.pumpAndSettle();

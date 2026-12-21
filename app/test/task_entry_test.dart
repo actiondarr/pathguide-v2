@@ -17,7 +17,7 @@ void main() {
       }
       expect(find.text('用相機辨識支援的物件，聽取簡短結果。'), findsOneWidget);
       expect(find.text('戶外步行、室內導航、錄路同重行。'), findsOneWidget);
-      expect(find.text('開啟相機讀文字或問問題，亦可取消後選相。'), findsOneWidget);
+      expect(find.text('開啟相機讀文字或問問題。'), findsOneWidget);
       expect(find.text('室內路線工具（試驗）'), findsNothing);
       expect(find.text('首頁'), findsNothing);
       expect(find.text('描述前方'), findsNothing);
