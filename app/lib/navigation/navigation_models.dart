@@ -164,6 +164,7 @@ class LocationFix {
       accuracy <= rules.maxAccuracy &&
       ageSeconds.isFinite &&
       ageSeconds >= 0 &&
+      now >= receivedAt &&
       ageSeconds + (now - receivedAt).inMilliseconds / 1000 <=
           rules.maxAge.inSeconds;
 }

@@ -166,6 +166,27 @@ void main() {
       expect(g.along, closeTo(a.along, .01));
       expect(a.nextDistance, closeTo(40, 1));
     });
+    test(
+      'a separate parallel pavement and a future fix cannot advance guidance',
+      () {
+        final p = RouteProgress(route(), point(200));
+        expect(
+          fix(0, seconds: 2).usable(Duration.zero, const NavigationRules()),
+          isFalse,
+        );
+        for (var i = 1; i <= 10; i++) {
+          final update = p.update(
+            fix(i * 18.0, north: 12, seconds: i * 10),
+            Duration(seconds: i * 10),
+          );
+          expect(update.uncertain, isTrue);
+          expect(update.nearby, isFalse);
+          expect(update.message, isNull);
+          expect(p.along, 0);
+        }
+      },
+    );
+
     test('single GPS jump does not advance a step', () {
       final p = RouteProgress(route(), point(200));
       expect(

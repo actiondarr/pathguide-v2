@@ -340,21 +340,24 @@ void main() {
 
     setUp(() => replay = OutdoorReplay(cornerRoute()));
 
-    test('a queued fix is ignored for recording but withdraws replay guidance', () {
-      record(0, 0, 0);
-      walk(0, 0, 0, speed: 0);
-      expect(replay.canCheckFacing(elapsed(0)), isTrue);
-      final delayed = fix(1, 5, 0, received: 7);
-      recorder.fix(delayed, elapsed(7), at(7));
-      replay.fix(delayed, elapsed(7), at(7));
-      expect(recorder.currentPosition?.time, at(0));
-      expect(recorder.state, OutdoorRecordingState.recording);
-      expect(recorder.hasGap, isFalse);
-      expect(replay.state, OutdoorReplayState.weak);
-      expect(replay.canCheckFacing(elapsed(7)), isFalse);
-      walk(8, 0, 0, speed: 0);
-      expect(replay.canCheckFacing(elapsed(8)), isTrue);
-    });
+    test(
+      'a queued fix is ignored for recording but withdraws replay guidance',
+      () {
+        record(0, 0, 0);
+        walk(0, 0, 0, speed: 0);
+        expect(replay.canCheckFacing(elapsed(0)), isTrue);
+        final delayed = fix(1, 5, 0, received: 7);
+        recorder.fix(delayed, elapsed(7), at(7));
+        replay.fix(delayed, elapsed(7), at(7));
+        expect(recorder.currentPosition?.time, at(0));
+        expect(recorder.state, OutdoorRecordingState.recording);
+        expect(recorder.hasGap, isFalse);
+        expect(replay.state, OutdoorReplayState.weak);
+        expect(replay.canCheckFacing(elapsed(7)), isFalse);
+        walk(8, 0, 0, speed: 0);
+        expect(replay.canCheckFacing(elapsed(8)), isTrue);
+      },
+    );
 
     test('reacquiring the start replaces both position and accuracy', () {
       walk(0, -5, 0, speed: 0);
@@ -410,6 +413,20 @@ void main() {
       expect(replay.startFacing(0, elapsed(3)), OutdoorFacing.right);
       replay.suspend(OutdoorReplayState.paused);
       expect(replay.startFacing(0, elapsed(4)), isNull);
+    });
+
+    test('a parallel track outside the fix error is not a verified departure or turn', () {
+      walk(0, 0, 7);
+      expect(replay.state, OutdoorReplayState.wrongStart);
+      walk(1, 0, 0);
+      walk(5, 8, 0, course: 90);
+      walk(10, 16, 7, course: 90);
+      expect(replay.state, OutdoorReplayState.offRoute);
+      expect(replay.nextTurn, isNull);
+      expect(replay.canConfirmEnd, isFalse);
+      walk(13, 16, 0, course: 90);
+      expect(replay.state, OutdoorReplayState.following);
+      expect(replay.nextTurn?.left, isTrue);
     });
 
     test('wrong start and wrong direction cannot start progress', () {

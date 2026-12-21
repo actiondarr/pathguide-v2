@@ -367,6 +367,7 @@ class NavigationController extends ChangeNotifier {
   Future<void> _reroute() async {
     if (_lastRecalculation != null &&
         clock() - _lastRecalculation! < rules.recalculateCooldown) {
+      _poor(resetEvidence: false);
       return;
     }
     _lastRecalculation = clock();

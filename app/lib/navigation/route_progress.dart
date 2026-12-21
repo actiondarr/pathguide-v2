@@ -153,7 +153,11 @@ class RouteProgress {
     final selected = candidates
         .where((p) => p.along >= along - 20 && p.along <= along + 120)
         .firstOrNull;
-    if (selected == null) {
+    // A route can be close enough to avoid recalculation while still too
+    // far away to justify a turn, e.g. a separate parallel pavement.
+    if (selected == null ||
+        selected.distance > math.max(6, fix.accuracy.clamp(0, 12)) ||
+        fix.accuracy > rules.nearAccuracy) {
       resetEvidence();
       return const ProgressUpdate(uncertain: true);
     }

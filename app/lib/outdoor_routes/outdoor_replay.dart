@@ -202,7 +202,12 @@ class OutdoorReplay {
     final best = candidates.first;
     final uncertainty =
         fix.accuracy + math.max(_start.accuracy, _end.accuracy) * 0.4;
-    final nearTrack = math.max(8, uncertainty + 3);
+    // High uncertainty must not widen the usable corridor indefinitely.
+    final nearTrack = uncertainty.clamp(5.0, 8.0);
+    if (_started && fix.accuracy > 10) {
+      suspend(OutdoorReplayState.weak);
+      return;
+    }
     if (!_started) {
       final startDistance = fix.coordinate.distanceTo(_start.coordinate);
       if (_startObservation == null && startDistance > nearTrack) {
