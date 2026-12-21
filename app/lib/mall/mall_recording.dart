@@ -91,6 +91,7 @@ class MallRecording {
        _segments = {...?existing?.map.segments},
        _turns = {...?existing?.map.turns},
        _shops = {...?existing?.map.shops},
+       _gates = {...?existing?.map.gates},
        _lifts = {...?existing?.map.lifts},
        _unfinished = {...?existing?.map.unfinished},
        _signs = {...?existing?.map.signs},
@@ -114,6 +115,20 @@ class MallRecording {
   final Map<MallPassage, MallDirection> _turns;
   final Map<String, MallShop> _shops;
   final Map<String, MallSign> _signs;
+  final Map<String, MallGate> _gates;
+  void connectGate(MallGate gate) {
+    if (gate.startId != _incomingId ||
+        !atStart ||
+        _direction != null ||
+        !gate.coordinate.valid ||
+        !gate.accuracy.isFinite ||
+        gate.accuracy <= 0 ||
+        gate.accuracy > 10) {
+      throw const FormatException('Invalid outdoor entrance');
+    }
+    _gates[gate.startId] = gate;
+  }
+
   final Map<String, MallLift> _lifts;
   Iterable<MallLift> get lifts => _lifts.values;
   bool get atArrival => _segments.containsKey(incomingId);
@@ -487,6 +502,7 @@ class MallRecording {
       shops: _shops.values,
       signs: _signs.values,
       unfinished: unfinished,
+      gates: _gates.values,
       lifts: _lifts.values,
     );
   }

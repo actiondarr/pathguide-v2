@@ -1,5 +1,7 @@
 import 'dart:collection';
 
+import '../navigation/navigation_models.dart' show Coordinate;
+
 enum MallDirection { left, right, straight }
 
 enum MallSide { left, right, ahead }
@@ -176,6 +178,32 @@ typedef MallItinerary = ({
   List<MallSegment> after,
 });
 
+/// A companion-verified outdoor coordinate for one recorded inward pose.
+class MallGate {
+  const MallGate(
+    this.startId,
+    this.coordinate, {
+    required this.accuracy,
+    required this.stepFree,
+  });
+  final String startId;
+  final Coordinate coordinate;
+  final double accuracy;
+  final bool stepFree;
+  Map<String, Object> toMap() => {
+    'start': startId,
+    'coordinate': coordinate.toMap(),
+    'accuracy': accuracy,
+    'stepFree': stepFree,
+  };
+  factory MallGate.fromMap(Map m) => MallGate(
+    m['start'] as String,
+    Coordinate.fromMap(m['coordinate'] as Map),
+    accuracy: (m['accuracy'] as num).toDouble(),
+    stepFree: m['stepFree'] as bool,
+  );
+}
+
 class MallMap {
   MallMap({
     required this.id,
@@ -189,7 +217,9 @@ class MallMap {
     required Iterable<MallSign> signs,
     this.unfinished = const {},
     Iterable<MallLift> lifts = const [],
-  }) : lifts = _index(lifts, (l) => l.waitId),
+    Iterable<MallGate> gates = const [],
+  }) : gates = _index(gates, (g) => g.startId),
+       lifts = _index(lifts, (l) => l.waitId),
        floors = _index(floors, (floor) => floor.id),
        nodes = _index(nodes, (node) => node.id),
        starts = _index(starts, (start) => start.id),
@@ -201,6 +231,7 @@ class MallMap {
   }
 
   final String id, name;
+  final Map<String, MallGate> gates;
   final Map<String, MallLift> lifts;
   final Map<String, MallFloor> floors;
   final Map<String, MallNode> nodes;
@@ -315,6 +346,15 @@ class MallMap {
         )) {
       throw const FormatException('Invalid mall map');
     }
+    for (final gate in gates.values) {
+      if (!starts.containsKey(gate.startId) ||
+          !gate.coordinate.valid ||
+          !gate.accuracy.isFinite ||
+          gate.accuracy <= 0 ||
+          gate.accuracy > 10) {
+        throw const FormatException('Invalid outdoor entrance');
+      }
+    }
     for (final l in lifts.values) {
       final exit = l.exitId;
       if (!validLabel(l.group) ||
@@ -421,8 +461,9 @@ class MallMap {
       final exit = lift.exitId;
       if (exit == null ||
           anchorNode(lift.waitId)!.floorId != floor ||
-          anchorNode(exit)!.floorId != shop.floorId)
+          anchorNode(exit)!.floorId != shop.floorId) {
         continue;
+      }
       final before = _walk(incomingId, {lift.waitId}, includeBlocked);
       if (before == null) continue;
       final after = _walk(exit, shop.entrances.keys.toSet(), includeBlocked);
@@ -493,11 +534,13 @@ class MallMap {
       shops: shops.values,
       signs: signs.values,
       unfinished: unfinished,
+      gates: gates.values,
       lifts: lifts.values,
     );
   }
 
   Map<String, Object> toMap() => {
+    if (gates.isNotEmpty) 'gates': gates.values.map((g) => g.toMap()).toList(),
     if (lifts.isNotEmpty) 'lifts': lifts.values.map((l) => l.toMap()).toList(),
     if (unfinished.isNotEmpty)
       'unfinished': unfinished.map((key, value) => MapEntry(key, value.name)),
@@ -532,6 +575,7 @@ class MallMap {
     return MallMap(
       id: id,
       name: name,
+      gates: (value['gates'] as List? ?? []).cast<Map>().map(MallGate.fromMap),
       lifts: (value['lifts'] as List? ?? []).cast<Map>().map(MallLift.fromMap),
       unfinished: Map.unmodifiable({
         for (final e in (value['unfinished'] as Map? ?? {}).entries)

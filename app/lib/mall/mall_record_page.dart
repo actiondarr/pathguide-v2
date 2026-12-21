@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../navigation/platform_navigation.dart';
+import '../navigation/navigation_models.dart';
 import '../route_memory/route_observation_source.dart';
 import '../route_memory/route_package.dart';
 import '../settings/app_settings.dart';
@@ -338,6 +340,79 @@ class _MallRecordPageState extends State<MallRecordPage> {
     }
   });
 
+  Future<void> _connectGate() => _act(() async {
+    final id = draft.incomingId;
+    if (id == null || !draft.atStart) return;
+    LocationFix? fix;
+    try {
+      fix = await NativeNavigationServices(MapProvider.apple).current();
+    } catch (_) {
+      // A failed location request must leave an existing link untouched.
+    }
+    if (!mounted || id != draft.incomingId || !_camera.running) return;
+    if (fix == null ||
+        !fix.usable(navigationNow(), const NavigationRules()) ||
+        fix.accuracy > 10 ||
+        fix.accuracy <= 0) {
+      _notice = t(
+        '入口定位未夠準確。請核對精確定位權限，企喺入口再試。',
+        'Cannot verify this entrance. Check Precise Location and retry at the gate.',
+      );
+      return;
+    }
+    final point = fix.coordinate;
+    var accessible = false;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          scrollable: true,
+          title: Text(
+            t(
+              '核實入口 ${draft.node(id)!.name}',
+              'Verify entrance ${draft.node(id)!.name}',
+            ),
+          ),
+          content: Column(
+            children: [
+              Text(
+                '${point.latitude.toStringAsFixed(6)}, ${point.longitude.toStringAsFixed(6)} · ±${fix!.accuracy.ceil()} m',
+              ),
+              Text(
+                t(
+                  '請確認正站在已錄入口，面向商場內。儲存後會使用此座標規劃戶外步行。',
+                  'Confirm you are at the recorded entrance facing inside. This coordinate will be used for walking directions.',
+                ),
+              ),
+              CheckboxListTile(
+                value: accessible,
+                onChanged: (v) => update(() => accessible = v == true),
+                title: Text(t('已核實入口無梯級', 'Verified step-free entrance')),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(t('取消', 'Cancel')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(t('確認連接', 'Link entrance')),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true || !mounted || !_camera.running || draft.incomingId != id) {
+      return;
+    }
+    draft.connectGate(
+      MallGate(id, point, accuracy: fix.accuracy, stepFree: accessible),
+    );
+    _notice = t('已連接戶外入口，請儲存路網。', 'Entrance linked. Save the map.');
+  });
+
   Future<void> _lift([MallLift? waiting]) async {
     final arrival = draft.incomingId;
     String value = '';
@@ -390,8 +465,9 @@ class _MallRecordPageState extends State<MallRecordPage> {
     if (!mounted ||
         ok != true ||
         !_camera.running ||
-        arrival != draft.incomingId)
+        arrival != draft.incomingId) {
       return;
+    }
     await _act(() {
       if (waiting == null) {
         draft.recordLiftWait(value);
@@ -452,6 +528,31 @@ class _MallRecordPageState extends State<MallRecordPage> {
     });
   }
 
+  Future<void> _cancelPassage() async {
+    if (draft.hasApproach) {
+      final discard = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(
+            t('放棄呢段未儲存嘅相片？', 'Discard unsaved photos for this passage?'),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(t('繼續錄路', 'Keep recording')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(t('放棄改動', 'Discard changes')),
+            ),
+          ],
+        ),
+      );
+      if (discard != true || !mounted) return;
+    }
+    await _act(draft.cancelSegment);
+  }
+
   Future<void> _moreRecordingActions() async {
     final incoming = draft.incomingId;
     final direction = draft.direction;
@@ -459,11 +560,11 @@ class _MallRecordPageState extends State<MallRecordPage> {
       if (incoming != null) ('拍沿路店招', 'Photograph a sign', _photographSign),
       if (draft.hasApproach)
         ('重新記錄接近位置', 'Record approach again', _captureApproach),
-      if (direction != null)
-        ('取消呢段', 'Discard this passage', () => _act(draft.cancelSegment)),
+      if (direction != null) ('取消呢段', 'Discard this passage', _cancelPassage),
       if (direction == null) ...[
         if (incoming != null)
           ('由已錄位置繼續', 'Continue from a recorded position', _continueFrom),
+        if (draft.atStart) ('連接戶外入口', 'Link outdoor entrance', _connectGate),
         if (draft.atArrival && !draft.lifts.any((l) => l.waitId == incoming))
           ('記錄升降機候梯點', 'Record lift waiting point', () => _lift()),
         if (draft.atStart)

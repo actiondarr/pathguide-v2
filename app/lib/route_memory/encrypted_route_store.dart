@@ -482,6 +482,27 @@ class EncryptedRouteStore {
       (entry['versions'] as Map).keys.cast<String>().map(int.parse).toList()
         ..sort();
 
+  /// Search only published maps. Library management separately checks
+  /// historical versions and recovery options.
+  Future<List<String>> activeMallIds() => _locked((key) async {
+    if (!_mall) throw const RouteStoreFailure(RouteProblem.incompatible);
+    final catalog = await _catalog(key);
+    return [
+      for (final entry in (catalog['routes'] as Map).entries)
+        if (entry.value['active'] is int) entry.key as String,
+    ];
+  });
+
+  /// Recheck the catalog without decrypting every map and its history.
+  Future<bool> isActive(String id, int version, int revision) =>
+      _locked((key) async {
+        final catalog = await _catalog(key);
+        final entry = catalog['routes'][id] as Map?;
+        return entry != null &&
+            entry['active'] == version &&
+            entry['revision'] == revision;
+      });
+
   Future<RouteLibraryListing> list() => _locked((key) async {
     final cat = await _catalog(key);
     final routes = <RouteLibraryEntry>[];

@@ -114,8 +114,9 @@ class AppSettings extends ChangeNotifier {
       if (choice != _choice) return;
       try {
         if (await _preferences?.setBool(navigationRecognitionKey, value) !=
-            false)
+            false) {
           return;
+        }
       } catch (_) {
         // Keep the new choice in memory for this session.
       }

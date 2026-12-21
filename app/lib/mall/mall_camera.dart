@@ -37,6 +37,7 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
   StreamSubscription<RouteCaptureStatus>? _events;
   RouteCaptureStatus status = RouteCaptureStatus.idle;
   int _epoch = 0;
+  int get generation => _epoch;
   bool _capturing = false, _disposed = false;
   Future<bool>? _stopping;
 
@@ -102,6 +103,7 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
     Map<String, Uint8List> references, {
     required Map<String, Uint8List> entranceImages,
     required bool hasSigns,
+    bool verifyingFloor = false,
   }) {
     return _capture(
       (capture, at) async {
@@ -156,7 +158,8 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
           walkingStatus: fields['walkingStatus'] as String?,
         );
       },
-      includeText: hasSigns,
+      includeText: hasSigns || verifyingFloor,
+      verifyingFloor: verifyingFloor,
       navigation: true,
     );
   }
@@ -165,6 +168,7 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
     Future<T?> Function(MallCapture capture, Duration capturedAt) use, {
     bool includeText = false,
     bool navigation = false,
+    bool verifyingFloor = false,
   }) async {
     if (_disposed || !running || _capturing) return null;
     final epoch = _epoch;
@@ -190,6 +194,7 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
         // Only a usable frame sent for OCR consumes a scanning interval.
         final lastTextAt = _lastTextAt;
         readText =
+            verifyingFloor ||
             lastTextAt == null ||
             readyAt - lastTextAt >= const Duration(seconds: 2);
         if (readText) _lastTextAt = readyAt;

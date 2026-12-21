@@ -27,9 +27,14 @@ class MallStore {
 
   Future<List<RouteLibraryEntry>> list() async => (await _store.list()).routes;
 
-  Future<MallSavedMap> read(RouteLibraryEntry entry) => _read(entry.id);
+  Future<List<String>> activeIds() => _store.activeMallIds();
 
-  Future<MallSavedMap> _read(String id) async {
+  Future<bool> isCurrent(MallSavedMap saved) =>
+      _store.isActive(saved.map.id, saved.version, saved.revision);
+
+  Future<MallSavedMap> read(RouteLibraryEntry entry) => readCurrent(entry.id);
+
+  Future<MallSavedMap> readCurrent(String id) async {
     final state = await _store.readActiveMall(id);
     final snapshot = state.snapshot;
     var map = snapshot.document.mall!;
@@ -63,14 +68,14 @@ class MallStore {
       );
     } on RouteStoreFailure catch (error) {
       if (error.problem != RouteProblem.outcomeUnknown) rethrow;
-      final latest = await _read(saved.map.id);
+      final latest = await readCurrent(saved.map.id);
       if (latest.version != saved.version ||
           latest.map.segments[segmentId]?.blocked != blocked) {
         rethrow;
       }
       return latest;
     }
-    return _read(saved.map.id);
+    return readCurrent(saved.map.id);
   }
 
   Future<MallSavedMap> _save(

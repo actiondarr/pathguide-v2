@@ -127,6 +127,10 @@ flowchart TD
     Hold --> Retry["先自動重試，仍失敗才提供操作"]
 ```
 
+**入口連接**　同行者在已錄起點核對座標、面向及無梯級狀態。gates 以起點 ID 關聯，要求新鮮定位及回報誤差不大於 10 米，舊路網沒有連接時不猜座標。[本機搜尋](app/lib/mall/mall_destination.dart)逐一讀取已發佈版本，驗證媒體後只保留路網。按可達、入口無梯級、座標精度分級、已錄段數及 MapKit 步行距離排序。沒有量度室內米數，亦不能保證整條戶外路線無梯級。選店結果不以入口座標冒充已收藏店舖。
+
+**實作交接**　有連接的行程由 NavigationPage 使用 MallCamera。辨識開啟時由戶外沿用該相機至 MallGuidancePage，關閉時到入口才啟用定位。接近後暫停戶外方向，重讀路網和封路狀態，採用兩幀互相獨立、無競爭匹配、靜止及左右布局吻合的畫面。匹配時從加密目錄核對版本與修訂，避免每幀讀取所有歷史影像。核對成功一次才結束戶外工作，取消返回暫停行程。
+
 **自動接續條件**　行程保存最終店舖、途經入口及對應的已錄起點。接近預選入口只啟動核對。自動比對新鮮地標、面向及仍可到店的路段，吻合才一次性切換導航來源並播報室內下一步。毋須按確認、重選起點或重開辨識。GPS 精度下降或到達座標單獨不足以交接。
 
 **相機與失敗處理**　核對入口使用室內定位所需的影格，獨立於 YOLO 開關。沿用使用者偏好，必要的相機使用權交接由 App 處理。核對期間停播過期方向，保留可恢復的戶外行程。短暫失配自動重試，持續失敗才提供調整、改起點或返回戶外。取消、暫停或結束後丟棄舊回呼。乘梯時不發步行方向，錯層或錯出口留在當前核對步驟。
@@ -142,7 +146,7 @@ flowchart TD
 
 ## 已匯入的 A／B
 
-A 已在[戶外導航](app/lib/navigation/navigation_page.dart)分開行程與方向狀態。B 從[室內帶路](app/lib/mall/mall_guidance_page.dart)經 [RouteObjectFeed](app/lib/route_memory/route_observation_source.dart) 和 [RouteObjectTask](app/ios/Runner/RouteCameraPlugin.swift) 使用路線影格。保留這條路徑，先回歸，再按差異整理。所有入口是否已共用同一預覽仍待核對。
+A 已在[戶外導航](app/lib/navigation/navigation_page.dart)分開行程與方向狀態。B 從[室內帶路](app/lib/mall/mall_guidance_page.dart)經 [RouteObjectFeed](app/lib/route_memory/route_observation_source.dart) 和 [RouteObjectTask](app/ios/Runner/RouteCameraPlugin.swift) 使用路線影格。連接店舖的行程共用路線相機，介面重建預覽時保留相機會話。獨立辨識、一般戶外、重行沿用 vision，閱讀沿用 menu，原生 CameraCoordinator 管理互斥和交還。
 
 | 來源 | 重用決定 | V2 必須重跑的案例 |
 | --- | --- | --- |

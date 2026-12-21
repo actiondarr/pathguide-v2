@@ -449,7 +449,13 @@ class _MallSearchPageState extends State<_MallSearchPage> {
       _saved = saved;
       if (!_map.startingApproaches.contains(_start)) {
         _start = _map.starts.keys.first;
-        _shop = null;
+      }
+      final shop = _map.shops[_shop];
+      if (shop != null) {
+        final starts = _startsFor(shop);
+        if (starts.isNotEmpty && !starts.contains(_start)) {
+          _start = starts.first;
+        }
       }
     });
   }
@@ -596,7 +602,7 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                 _shop = null;
               }),
             ),
-            if (shop != null)
+            if (shop != null && route != null)
               DropdownButtonFormField<String>(
                 key: ValueKey((shop.id, _start)),
                 initialValue: _start,

@@ -57,8 +57,12 @@ typedef _Approach = ({
 /// Shared by live iPhone observations and deterministic replays. Only the
 /// recorded start pose and direction-specific sequences can establish position.
 class MallNavigation {
-  MallNavigation(MallMap map, {required this.startId, required this.shopId})
-    : _map = map {
+  MallNavigation(
+    MallMap map, {
+    required this.startId,
+    required this.shopId,
+    this.verifyEntrance = false,
+  }) : _map = map {
     final floor = map.anchorNode(startId)?.floorId;
     if (!map.startingApproaches.contains(startId) ||
         floor == null ||
@@ -79,6 +83,8 @@ class MallNavigation {
     _set(_plan == null ? MallCueKind.unmapped : MallCueKind.seeking);
   }
 
+  final bool verifyEntrance;
+  MallObservation? _entryCandidate;
   late String _floor;
   MallLift? _riding;
   MallObservation? _exitCandidate;
@@ -205,6 +211,25 @@ class MallNavigation {
     final (match, ambiguous) = matchViews(frame.distances, _poseViews);
     if (_riding case final lift?) {
       _observeExit(lift, frame);
+      return;
+    }
+    if (_incomingId == null && verifyEntrance) {
+      final view = _map.anchorView(startId)!;
+      final prior = _entryCandidate;
+      _entryCandidate = null;
+      if (matchViews(frame.distances, referenceIds).$1 != view ||
+          !_validDoorFrame(view, frame) ||
+          !_map.gates.containsKey(startId) ||
+          _plan == null) {
+        return;
+      }
+      _entryCandidate = frame;
+      if (prior != null &&
+          frame.capturedAt - prior.capturedAt <= maximumFrameAge &&
+          frame.stationarySample! > prior.stationarySample! &&
+          !_stepsChanged(prior.walkingSteps, frame.walkingSteps)) {
+        _accept(startId, frame, first: true);
+      }
       return;
     }
     final sign = _matchedSign(frame);
@@ -638,6 +663,7 @@ class MallNavigation {
   }
 
   void _requireNewAnchor() {
+    _entryCandidate = null;
     _exitCandidate = null;
     _lastSeenAt = _anchorCandidateAt = null;
     _lastMatchedView = null;

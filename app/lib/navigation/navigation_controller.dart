@@ -111,7 +111,7 @@ class NavigationController extends ChangeNotifier {
     session = null;
   }
 
-  Future<void> search(String text) async {
+  Future<void> search(String text, {Future<int>? localMatches}) async {
     final query = text.trim();
     if (query.isEmpty || hasTask) return;
     _lastQuery = query;
@@ -127,17 +127,23 @@ class NavigationController extends ChangeNotifier {
       await searchService.cancelSearch();
       if (!_valid(generation)) return;
       final found = await searchService.search(query);
+      final count = found.length + (await localMatches ?? 0);
       if (!_valid(generation)) return;
       results = found;
       state = NavigationState.idle;
-      message = found.isEmpty
-          ? '找不到目的地，請修改名稱或地址。'
-          : '找到 ${found.length} 個地點，請核對名稱及地址。';
+      message = count == 0 ? '找不到目的地，請修改名稱或地址。' : '找到 $count 個地點，請核對名稱及地址。';
       _say(message);
     } catch (e) {
+      final local = await localMatches ?? 0;
       if (_valid(generation)) {
-        state = NavigationState.failed;
-        _error(e);
+        if (local > 0) {
+          state = NavigationState.idle;
+          message = '找到 $local 個地點，請核對名稱及地址。';
+          _say(message);
+        } else {
+          state = NavigationState.failed;
+          _error(e);
+        }
       }
     }
     _changed();
@@ -205,6 +211,12 @@ class NavigationController extends ChangeNotifier {
       if (found.provider != place.provider) {
         throw const NavigationFailure('invalid_data', '路線來源不符，請重新搜尋。');
       }
+      if ((place.id.startsWith('mall/') || place.id.startsWith('entrance/')) &&
+          (found.polyline.isEmpty ||
+              found.polyline.last.distanceTo(place.coordinate) >
+                  rules.arrivalRadius)) {
+        throw const NavigationFailure('invalid_data', '步行路線未能到達已錄入口，請重新搜尋。');
+      }
       route = found;
       progress = RouteProgress(found, place.coordinate, rules: rules);
       if (begin) {
@@ -227,6 +239,11 @@ class NavigationController extends ChangeNotifier {
         _say(progress!.instruction);
         await _listen(generation);
         if (!_valid(generation)) return;
+        // A saved gate by itself is not the final shop. Do not replay it as
+        // an ordinary destination without verified local graph context.
+        if (place.id.startsWith('mall/') || place.id.startsWith('entrance/')) {
+          return;
+        }
         recent.removeWhere(
           (p) => p.provider == place.provider && p.id == place.id,
         );

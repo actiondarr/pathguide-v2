@@ -10,6 +10,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../route_memory/route_observation_source.dart' show RouteCaptureStatus;
+import '../mall/mall_camera.dart';
+import '../mall/mall_store.dart';
+import '../mall/mall_map.dart';
+import '../mall/mall_recording.dart';
+import '../mall/mall_destination.dart';
+import '../mall/mall_guidance_page.dart';
+import '../mall/mall_widgets.dart';
 import '../mall/mall_page.dart' show MallPlan;
 import '../menu/menu_reader.dart';
 import '../settings/app_settings.dart';
@@ -35,6 +43,8 @@ class NavigationPage extends StatefulWidget {
     super.key,
     required this.settings,
     this.controller,
+    this.openMallStore,
+    this.routePreview,
     this.speech,
     this.speaker,
     this.mapBuilder,
@@ -50,6 +60,8 @@ class NavigationPage extends StatefulWidget {
   final void Function(MallPlan?, bool recognize)? onIndoor;
   final AppSettings settings;
   final NavigationController? controller;
+  final Future<MallStore> Function()? openMallStore;
+  final WidgetBuilder? routePreview;
   final SpeechInputService? speech;
   final Speaker? speaker;
   final Widget Function(WalkingRoute?, Place?)? mapBuilder;
@@ -87,6 +99,245 @@ class _NavigationPageState extends State<NavigationPage>
   bool _confirmingEnd = false;
   MallPlan? _indoor;
   Place? _plannedFor;
+  List<MallDestination> _shops = const [];
+  MallDestination? _target;
+  MallGate? _gate;
+  Place? _via;
+  bool _crossing = false, _choosing = false;
+  int _searchTicket = 0;
+  String? _linkNotice;
+  MallCamera? _walkingCamera;
+  String _text(String zh, String en) =>
+      widget.settings.language == AppLanguage.english ? en : zh;
+  Future<MallStore> _openMall() =>
+      widget.openMallStore?.call() ?? MallStore.open();
+
+  Future<int> _findShops(String query, int ticket) async {
+    if (query.isEmpty || (widget.openMallStore == null && !Platform.isIOS)) {
+      return 0;
+    }
+    try {
+      final matches = await searchMallShops(await _openMall(), query);
+      if (!mounted || ticket != _searchTicket || _nav.destination != null) {
+        return 0;
+      }
+      setState(() => _shops = matches);
+      return matches.length;
+    } catch (_) {
+      if (mounted && ticket == _searchTicket) {
+        setState(
+          () => _linkNotice = _text(
+            '暫時未能讀取本機商場路網。',
+            'Local mall maps unavailable.',
+          ),
+        );
+      }
+      return 0;
+    }
+  }
+
+  Future<void> _chooseShop(MallDestination target) async {
+    if (_choosing || _nav.hasTask) return;
+    final ticket = ++_searchTicket;
+    setState(() {
+      _choosing = true;
+      _linkNotice = null;
+    });
+    bool valid() =>
+        mounted && _foreground && ticket == _searchTicket && !_nav.hasTask;
+    try {
+      final gates = target.map.gates.values;
+      if (gates.isEmpty) {
+        setState(
+          () => _linkNotice = _text(
+            '未有已核對嘅戶外入口。可揀地圖地點，只提供戶外導航。',
+            'No verified entrance. Map results offer outdoor guidance only.',
+          ),
+        );
+        return;
+      }
+      final distances = <String, double>{};
+      if (gates.length == 1) {
+        distances[gates.single.startId] = 0;
+      } else {
+        final origin = await _nav.location.current();
+        if (!valid()) return;
+        if (!origin.usable(_nav.clock(), _nav.rules)) {
+          throw const FormatException();
+        }
+        for (final g in gates) {
+          try {
+            final route = await _nav.routeService.calculate(
+              origin.coordinate,
+              target.place(g),
+            );
+            if (route.polyline.last.distanceTo(g.coordinate) <=
+                _nav.rules.arrivalRadius) {
+              distances[g.startId] = route.distance;
+            }
+          } on NavigationFailure {
+            // A failed walking route is not a usable entry candidate.
+          }
+          if (!valid()) return;
+        }
+      }
+      final gate = target.ranked(distances).first;
+      final complete = target.reachable(gate);
+      if (!mounted) return;
+      if (!complete) {
+        final answer = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text(_text('只可導航至商場入口', 'Guidance to entrance only')),
+            content: Text(
+              _text(
+                '未有已核對路線去 ${target.label}。只行到 ${target.place(gate).address}？',
+                'No verified indoor path to ${target.label}. Walk only to ${target.place(gate).address}?',
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: Text(_text('取消', 'Cancel')),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: Text(_text('只去入口', 'Entrance only')),
+              ),
+            ],
+          ),
+        );
+        if (answer != true || !valid()) return;
+      }
+      final place = target.place(gate);
+      _via = complete
+          ? place
+          : Place(
+              provider: place.provider,
+              id: 'entrance/${gate.startId}',
+              name: place.address,
+              address: _text(
+                '只到入口，未有室內路線。',
+                'Entrance only. Indoor route unavailable.',
+              ),
+              coordinate: place.coordinate,
+            );
+      _target = complete ? target : null;
+      _gate = complete ? gate : null;
+      _shops = const [];
+      await _nav.select(_via!);
+    } catch (_) {
+      if (valid()) {
+        setState(
+          () => _linkNotice = _text(
+            '未能核對入口步行路線，請重試。',
+            'Cannot verify walking routes to the entrances. Retry.',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _choosing = false);
+    }
+  }
+
+  void _releaseWalkingCamera() {
+    final camera = _walkingCamera;
+    _walkingCamera = null;
+    camera?.removeListener(_cameraState);
+    camera?.dispose();
+  }
+
+  void _cameraState() {
+    if (!mounted || _crossing) return;
+    final camera = _walkingCamera;
+    if (camera == null) return;
+    unawaited(
+      _recognition.setRunning(
+        camera.running && _recognize && !_blocked && _nav.walkingTask,
+      ),
+    );
+    setState(() {});
+  }
+
+  Future<void> _checkGate(MallDestination target, MallGate gate) async {
+    if (_crossing || _blocked || !_nav.canConfirmEntrance) return;
+    _crossing = true;
+    final destination = _nav.destination;
+    final ticket = ++_searchTicket;
+    bool valid() =>
+        mounted &&
+        _foreground &&
+        ticket == _searchTicket &&
+        identical(destination, _nav.destination) &&
+        _nav.state == NavigationState.paused;
+    try {
+      await Future.wait([
+        _nav.pause(),
+        _stop(),
+        _recognition.setRunning(false),
+      ]);
+      if (!valid()) return;
+      final store = await _openMall();
+      final saved = await target.reload(store, gate);
+      if (!valid()) return;
+      if (!mounted) return;
+      if (saved == null) throw const FormatException();
+      final camera = _walkingCamera;
+      camera?.removeListener(_cameraState);
+      _walkingCamera = null;
+      var entered = false;
+      await Navigator.of(context).push<MallSavedMap>(
+        MaterialPageRoute(
+          builder: (_) => MallGuidancePage(
+            settings: widget.settings,
+            store: store,
+            saved: saved,
+            startId: gate.startId,
+            shopId: target.shop.id,
+            sharedCamera: camera,
+            previewBuilder: widget.routePreview,
+            visionFactory: widget.visionFactory == null
+                ? null
+                : (_) => widget.visionFactory!(),
+            onEntranceVerified: () {
+              if (!mounted ||
+                  entered ||
+                  !identical(_nav.destination, destination)) {
+                return;
+              }
+              entered = true;
+              unawaited(_nav.end());
+            },
+          ),
+        ),
+      );
+      if (mounted && !entered && identical(destination, _nav.destination)) {
+        setState(
+          () => _linkNotice = _text(
+            '保留目的地。按繼續導航重新核對戶外位置。',
+            'Destination retained. Resume to recheck your outdoor position.',
+          ),
+        );
+      }
+    } catch (_) {
+      if (valid()) {
+        setState(
+          () => _linkNotice = _text(
+            '入口路線已改變或無法讀取，已暫停。請重新規劃。',
+            'Entrance route changed or unavailable. Guidance paused. Replan.',
+          ),
+        );
+      }
+    } finally {
+      _crossing = false;
+      if (mounted) {
+        _releaseWalkingCamera();
+        _syncRecognition();
+        setState(() {});
+      }
+    }
+  }
+
   bool get _recognize => widget.settings.navigationRecognition;
   late final SpeechCoordinator _voiceOutput;
   late final RecognitionSession _recognition;
@@ -98,7 +349,9 @@ class _NavigationPageState extends State<NavigationPage>
     _voiceOutput = SpeechCoordinator(_NavigationOutput(this));
     _recognition = RecognitionSession(
       speakObjects: () => widget.settings.objectSpeech,
-      createSource: widget.visionFactory ?? () => PlatformVision(),
+      createSource:
+          widget.visionFactory ??
+          () => PlatformVision(routeFeed: _walkingCamera?.objectFeed()),
       announcer: Announcer(
         speaker: _voiceOutput.channel(SpeechChannel.environment),
         minSpeakScore: widget.settings.speakThreshold,
@@ -136,7 +389,11 @@ class _NavigationPageState extends State<NavigationPage>
   }
 
   bool get _blocked =>
-      !_foreground || _listening || _confirmingEnd || widget.speechSuspended;
+      _crossing ||
+      !_foreground ||
+      _listening ||
+      _confirmingEnd ||
+      widget.speechSuspended;
   void _syncRecognition() {
     unawaited(_voiceOutput.suspend(_blocked));
     final running =
@@ -145,7 +402,22 @@ class _NavigationPageState extends State<NavigationPage>
         _nav.walkingTask &&
         (widget.visionFactory != null ||
             (!kIsWeb && (Platform.isIOS || Platform.isAndroid)));
+    final target = _target;
+    if (target != null && _nav.walkingTask && !_blocked) {
+      if (running && _walkingCamera == null) {
+        final camera = MallCamera()..addListener(_cameraState);
+        _walkingCamera = camera;
+        unawaited(camera.start(target.map.id, target.version, walking: true));
+      }
+      unawaited(
+        _recognition.setRunning(running && _walkingCamera?.running == true),
+      );
+      return;
+    }
     unawaited(_recognition.setRunning(running));
+    if (!_crossing && (!_nav.walkingTask || target == null)) {
+      _releaseWalkingCamera();
+    }
   }
 
   @override
@@ -168,6 +440,12 @@ class _NavigationPageState extends State<NavigationPage>
 
   void _changed() {
     if (!mounted) return;
+    if (!identical(_nav.destination, _via)) {
+      _target = null;
+      _gate = null;
+      _via = null;
+    }
+    if (_nav.destination != null) _shops = const [];
     if (!identical(_nav.destination, _plannedFor)) {
       _plannedFor = null;
       _indoor = null;
@@ -188,6 +466,12 @@ class _NavigationPageState extends State<NavigationPage>
       _feedback.event('navigation');
     }
     widget.onTaskChanged?.call(_nav.hasTask);
+    if (!_blocked &&
+        _nav.canConfirmEntrance &&
+        _target != null &&
+        _gate != null) {
+      unawaited(_checkGate(_target!, _gate!));
+    }
     _syncRecognition();
     if (_lastAnnouncement != _nav.announcementId) {
       _lastAnnouncement = _nav.announcementId;
@@ -260,6 +544,7 @@ class _NavigationPageState extends State<NavigationPage>
     // A system permission sheet also makes the app inactive.
     if (state == AppLifecycleState.inactive) return;
     _foreground = state == AppLifecycleState.resumed;
+    if (!_foreground) ++_searchTicket;
     if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused) {
       _feedback.clear();
@@ -393,6 +678,12 @@ class _NavigationPageState extends State<NavigationPage>
   }
 
   String _entrancePrompt(String fallback) {
+    if (_target != null) {
+      return _text(
+        '接近入口，正核對位置同面向。',
+        'Approaching entrance. Checking position and facing.',
+      );
+    }
     if (widget.onIndoor == null) return fallback;
     return [
       context.tr('已接近目的地，請自行確認入口。'),
@@ -419,12 +710,13 @@ class _NavigationPageState extends State<NavigationPage>
   }
 
   Future<void> _end() async {
-    if (_confirmingEnd) return;
+    if (_confirmingEnd || _crossing) return;
     _confirmingEnd = true;
     _syncRecognition();
     unawaited(_stop());
     final session = _nav.session;
-    final offerIndoor = widget.onIndoor != null && _nav.canConfirmEntrance;
+    final offerIndoor =
+        _target == null && widget.onIndoor != null && _nav.canConfirmEntrance;
     bool validEntrance() =>
         offerIndoor &&
         identical(session, _nav.session) &&
@@ -562,6 +854,7 @@ class _NavigationPageState extends State<NavigationPage>
     _nav.removeListener(_changed);
     _recognition.removeListener(_visionChanged);
     _recognition.dispose();
+    _releaseWalkingCamera();
     _nav.dispose();
     unawaited(_stop());
     unawaited(_speech.cancel());
@@ -590,7 +883,8 @@ class _NavigationPageState extends State<NavigationPage>
               ),
       );
 
-  bool get _canChooseDestination => !_nav.busy && !_listening;
+  bool get _canChooseDestination =>
+      !_nav.busy && !_listening && !_choosing && !_crossing;
 
   VoidCallback? _destinationTap(VoidCallback select) {
     if (!_canChooseDestination) return null;
@@ -624,7 +918,15 @@ class _NavigationPageState extends State<NavigationPage>
 
   Future<void> _search(String text) {
     FocusManager.instance.primaryFocus?.unfocus();
-    return _nav.search(text);
+    if (_choosing || _nav.hasTask) return Future.value();
+    setState(() {
+      _shops = const [];
+      _linkNotice = null;
+    });
+    return _nav.search(
+      text,
+      localMatches: _findShops(text.trim(), ++_searchTicket),
+    );
   }
 
   Future<void> _position() async {
@@ -781,7 +1083,17 @@ class _NavigationPageState extends State<NavigationPage>
                   onPressed: _privacy,
                   child: const AppText('導航服務及私隱說明'),
                 ),
-                AppText(nav.message),
+                if (_linkNotice != null)
+                  Semantics(liveRegion: true, child: Text(_linkNotice!)),
+                if (_choosing)
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      _text('正核對入口路線。', 'Checking routes to entrances.'),
+                    ),
+                  ),
+                if (_target == null || !nav.canConfirmEntrance)
+                  AppText(nav.message),
                 if (hasTask && widget.settings.feedbackEnabled)
                   CaptureFeedbackButton(trace: _feedback),
                 if (_speechStatus != null) AppText(_speechStatus!),
@@ -794,11 +1106,42 @@ class _NavigationPageState extends State<NavigationPage>
                     onChanged: (_) => _syncRecognition(),
                   ),
                   if (_recognize) ...[
+                    if (_walkingCamera case final camera?
+                        when !camera.running) ...[
+                      if (mallCameraStatus(widget.settings, camera.status)
+                          case final status?)
+                        Semantics(liveRegion: true, child: Text(status)),
+                      if (_target != null &&
+                          !_blocked &&
+                          camera.status != RouteCaptureStatus.starting &&
+                          camera.status != RouteCaptureStatus.stopping)
+                        OutlinedButton(
+                          onPressed:
+                              camera.status ==
+                                  RouteCaptureStatus.stopUnconfirmed
+                              ? camera.stop
+                              : () => camera.start(
+                                  _target!.map.id,
+                                  _target!.version,
+                                  walking: true,
+                                ),
+                          child: Text(
+                            camera.status == RouteCaptureStatus.stopUnconfirmed
+                                ? _text('重試停止相機', 'Retry stopping camera')
+                                : _text('重試開相機', 'Retry camera'),
+                          ),
+                        ),
+                    ],
                     const AppText('辨識提供物件名稱及可確認的畫面方位。未量度距離，不提供避障指令。'),
                     if (_recognition.ready)
                       SizedBox(
                         height: 220,
-                        child: NavigationCameraPreview(session: _recognition),
+                        child: NavigationCameraPreview(
+                          session: _recognition,
+                          preview: _walkingCamera != null
+                              ? MallPreview(builder: widget.routePreview)
+                              : null,
+                        ),
                       ),
                     AppText(
                       resultSummary(
@@ -840,6 +1183,16 @@ class _NavigationPageState extends State<NavigationPage>
                   ),
                   if (nav.searchService.provider == MapProvider.google)
                     const AppText('搜尋資料：Google Maps'),
+                  for (final target in _shops)
+                    ListTile(
+                      title: Text(target.label),
+                      subtitle: Text(
+                        target.map.gates.isEmpty
+                            ? _text('未有已連接入口', 'No linked entrance')
+                            : _text('已錄商場', 'Recorded mall'),
+                      ),
+                      onTap: _destinationTap(() => _chooseShop(target)),
+                    ),
                   for (final result in nav.results)
                     ListTile(
                       title: Text(result.name),
@@ -856,6 +1209,24 @@ class _NavigationPageState extends State<NavigationPage>
                     ),
                   ),
                   Text(place.address),
+                  if (_target case final target?)
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        target.map
+                                    .itinerary(_gate!.startId, target.shop.id)
+                                    ?.lift ==
+                                null
+                            ? _text(
+                                '到入口會自動核對面向，再接續室內導航。',
+                                'Your facing will be checked automatically at the entrance.',
+                              )
+                            : _text(
+                                '到入口自動接續，需乘搭升降機到 ${target.map.floors[target.shop.floorId]!.label}。',
+                                'Automatic indoor transfer, then take the lift to ${target.map.floors[target.shop.floorId]!.label}.',
+                              ),
+                      ),
+                    ),
                   if (_indoor case final plan?) ...[
                     Semantics(liveRegion: true, child: Text(plan.summary)),
                     const AppText('室內路線由你選擇，請核對戶外目的地是否對應商場入口。'),
@@ -868,7 +1239,8 @@ class _NavigationPageState extends State<NavigationPage>
                         }),
                       ),
                   ],
-                  if (widget.chooseIndoor != null &&
+                  if (_via == null &&
+                      widget.chooseIndoor != null &&
                       nav.state == NavigationState.preview)
                     _button(
                       _indoor == null ? '預選室內路線' : '更改室內路線',
@@ -909,19 +1281,20 @@ class _NavigationPageState extends State<NavigationPage>
                           : nav.retryPreview,
                       primary: true,
                     ),
-                  _button(
-                    '收藏目的地',
-                    nav.busy
-                        ? null
-                        : () async {
-                            final label = await _name(
-                              nav.searchService.provider == MapProvider.google
-                                  ? ''
-                                  : place.name,
-                            );
-                            if (label != null) await nav.favorite(label);
-                          },
-                  ),
+                  if (_via == null)
+                    _button(
+                      '收藏目的地',
+                      nav.busy
+                          ? null
+                          : () async {
+                              final label = await _name(
+                                nav.searchService.provider == MapProvider.google
+                                    ? ''
+                                    : place.name,
+                              );
+                              if (label != null) await nav.favorite(label);
+                            },
+                    ),
                   if (!hasTask) _button('修改目的地', () => nav.end()),
                 ],
                 if (!hasTask) ...[

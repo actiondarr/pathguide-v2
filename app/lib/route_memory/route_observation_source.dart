@@ -124,8 +124,9 @@ class RouteObjectFeed {
         final age =
             DateTime.now().millisecondsSinceEpoch -
             (value['observedAtMs'] as int);
-        if (age < 0 || age >= FrameFreshness.lifetime.inMilliseconds)
+        if (age < 0 || age >= FrameFreshness.lifetime.inMilliseconds) {
           return false;
+        }
         _sequence = sequence;
         return true;
       });

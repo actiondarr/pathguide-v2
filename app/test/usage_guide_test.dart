@@ -76,6 +76,7 @@ void main() {
     expect(text, contains(direct ? '按問題框旁的箭嘴' : '可讀原文同找字詞'));
     if (direct) expect(text, isNot(contains('朗讀會另行確認')));
     expect(text, contains('暫停導航並求助'));
+    expect(text, contains('核對成功會自動接續'));
     expect(text, contains('預選室內路線'));
     expect(text, contains('自行開啟「室內導航」'));
     expect(text, contains('原地繼續'));
@@ -107,6 +108,7 @@ void main() {
     );
     if (direct) expect(text, isNot(contains('asks for confirmation')));
     expect(text, contains('Pause guidance and get help'));
+    expect(text, contains('continues automatically after verification'));
     expect(text, contains('Check entrance or finish'));
     expect(text, contains('open Indoor navigation yourself'));
     expect(text, contains('Resume in place'));

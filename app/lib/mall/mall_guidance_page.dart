@@ -35,6 +35,8 @@ class MallGuidancePage extends StatefulWidget {
     this.previewBuilder,
     this.recognize = true,
     this.visionFactory,
+    this.sharedCamera,
+    this.onEntranceVerified,
   });
 
   final AppSettings settings;
@@ -43,6 +45,8 @@ class MallGuidancePage extends StatefulWidget {
   final String startId, shopId;
   final WidgetBuilder? previewBuilder;
   final bool recognize;
+  final MallCamera? sharedCamera;
+  final VoidCallback? onEntranceVerified;
   final VisionSource Function(RouteObjectFeed)? visionFactory;
 
   @override
@@ -55,9 +59,11 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   late final _navigation = MallNavigation(
     _saved.map,
     startId: widget.startId,
+    verifyEntrance: widget.onEntranceVerified != null,
     shopId: widget.shopId,
   );
-  late final _camera = MallCamera();
+  late final _camera = widget.sharedCamera ?? MallCamera();
+  bool _entered = false, _invalidRoute = false;
   bool get _recognize => settings.recognitionForTrip(widget.recognize);
   bool _foreground = true;
   late final SpeechCoordinator _voice = SpeechCoordinator(_IndoorOutput(this));
@@ -158,6 +164,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         id: _saved.media[features[id]]!,
     };
     final doorViews = {
+      if (widget.onEntranceVerified != null)
+        _saved.map.anchorView(widget.startId)!,
       for (final lift in _saved.map.lifts.values)
         if (lift.exitId != null) _saved.map.anchorView(lift.exitId!)!,
       for (final edgeId in shop.entrances.keys)
@@ -203,6 +211,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       if (status != null) await say(status);
       return;
     }
+    _wasRunning = true;
+    _syncVision();
     _navigation.seekPosition(restartCamera: true, now: _camera.now);
     _walkingStatus = null;
     _refresh(force: true);
@@ -251,7 +261,13 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   };
 
   Future<void> _poll() async {
-    if (!mounted || !_camera.running || _ending) return;
+    if (!mounted ||
+        !_foreground ||
+        !_camera.running ||
+        _ending ||
+        _invalidRoute) {
+      return;
+    }
     if (_walkingWarning == null) {
       _navigation.tick(_camera.now);
       _refresh();
@@ -262,7 +278,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       final result = await _camera.observe(
         _references,
         entranceImages: _entranceImages,
-        hasSigns: _navigation.hasSigns || _navigation.checkingLift,
+        hasSigns: _navigation.hasSigns,
+        verifyingFloor: _navigation.checkingLift,
       );
       if (!mounted || _ending || !_camera.running || result == null) return;
       final previousWarning = _walkingWarning;
@@ -279,7 +296,36 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         return;
       }
       if (_walkingWarning != null) return;
+      if (!_entered &&
+          widget.onEntranceVerified != null &&
+          result.observation.alignedEntranceView ==
+              _saved.map.anchorView(widget.startId)) {
+        final generation = _camera.generation;
+        bool current;
+        try {
+          current = await widget.store.isCurrent(_saved);
+        } catch (_) {
+          current = false;
+        }
+        if (!mounted ||
+            !speechAllowed ||
+            !_camera.running ||
+            generation != _camera.generation) {
+          return;
+        }
+        if (!current) {
+          setState(() => _invalidRoute = true);
+          _navigation.cameraPaused();
+          await _camera.stop();
+          if (mounted) unawaited(say(_invalidMessage));
+          return;
+        }
+      }
       _navigation.observe(result.observation, now: _camera.now);
+      if (!_entered && _navigation.confirmedStart) {
+        _entered = true;
+        widget.onEntranceVerified?.call();
+      }
       _refresh();
     } finally {
       _polling = false;
@@ -357,7 +403,13 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     }
   }
 
+  String get _invalidMessage => t(
+    '路網已改變或無法讀取，已停方向。請返回戶外行程重新規劃。',
+    'Map changed or unavailable. Directions stopped. Return to the outdoor trip and replan.',
+  );
+
   String _message(MallCue cue) {
+    if (_invalidRoute) return _invalidMessage;
     if (cue.kind == MallCueKind.seeking && _walkingWarning != null) {
       return _walkingWarning!;
     }
@@ -634,6 +686,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                 )
               else if (!waitingForCamera &&
                   !_ending &&
+                  !_invalidRoute &&
                   _displayCue.kind != MallCueKind.ended)
                 OutlinedButton(
                   onPressed: _camera.supported ? _start : null,
@@ -694,7 +747,11 @@ class _MallGuidancePageState extends State<MallGuidancePage>
               ],
               FilledButton(
                 onPressed: _ending || _saving ? null : _end,
-                child: Text(t('結束導航', 'End guidance')),
+                child: Text(
+                  !_entered && widget.onEntranceVerified != null
+                      ? t('返回戶外行程', 'Return to outdoor trip')
+                      : t('結束導航', 'End guidance'),
+                ),
               ),
             ],
           ),
