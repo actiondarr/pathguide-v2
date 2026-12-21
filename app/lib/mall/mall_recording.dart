@@ -91,6 +91,7 @@ class MallRecording {
        _segments = {...?existing?.map.segments},
        _turns = {...?existing?.map.turns},
        _shops = {...?existing?.map.shops},
+       _unfinished = {...?existing?.map.unfinished},
        _signs = {...?existing?.map.signs},
        _views = [...?existing?.views],
        _media = {...?existing?.media} {
@@ -112,6 +113,45 @@ class MallRecording {
   final Map<MallPassage, MallDirection> _turns;
   final Map<String, MallShop> _shops;
   final Map<String, MallSign> _signs;
+  final Map<String, MallDirection> _unfinished;
+  Map<String, MallDirection> get unfinished => Map.unmodifiable(_unfinished);
+  int get remainingViews =>
+      RouteMediaBounds.viewsPerRoute - _views.length - _pendingSigns.length;
+  int get segmentCount => _segments.length;
+  int get shopCount => _shops.length;
+  Iterable<String> get references =>
+      _views.map((v) => v.viewId).where((id) => referenceLabel(id) != null);
+  (String, String)? referenceLabel(String id) {
+    for (final start in _starts.values) {
+      if (start.viewId == id && node(start.id)?.floorId == floor.id) {
+        return (node(start.id)!.name, 'start');
+      }
+    }
+    for (final edge in _segments.values) {
+      if (node(edge.id)?.floorId != floor.id) continue;
+      final label = '${_nodes[edge.fromId]!.name} → ${node(edge.id)!.name}';
+      if (edge.approachViewId == id) return (label, 'approach');
+      if (edge.endViewId == id) return (label, 'end');
+    }
+    return null;
+  }
+
+  void replaceReference(String viewId, MallCapture capture) {
+    if (_direction != null || referenceLabel(viewId) == null) {
+      throw const FormatException('Invalid reference');
+    }
+    final i = _views.indexWhere((v) => v.viewId == viewId);
+    final old = _views[i];
+    final next = capture.reference(old.nodeId, viewId);
+    _ensureDistinct(next);
+    _views.removeAt(i);
+    _attach(next, capture);
+    _media.removeWhere(
+      (key, _) => !_views.any((v) => v.imageSha == key || v.featureSha == key),
+    );
+    _incomingId = null;
+  }
+
   final List<CapturedRouteView> _views;
   final Map<String, Uint8List> _media;
   final _pendingSigns = <String, MallSignDraft>{};
@@ -235,6 +275,9 @@ class MallRecording {
   }
 
   void interruptCapture() {
+    if (_direction != null && _incomingId != null) {
+      _unfinished[_incomingId!] = _direction!;
+    }
     cancelSegment();
     _incomingId = null;
   }
@@ -336,6 +379,7 @@ class MallRecording {
       _segmentSigns[i]._segmentId = edge.id;
       _segmentSigns[i]._order = i;
     }
+    if (_unfinished[incoming] == direction) _unfinished.remove(incoming);
     _incomingId = edge.id;
     cancelSegment();
     return edge;
@@ -408,6 +452,7 @@ class MallRecording {
       turns: _turns,
       shops: _shops.values,
       signs: _signs.values,
+      unfinished: unfinished,
     );
   }
 }

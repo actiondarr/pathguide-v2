@@ -18,6 +18,50 @@ void main() {
   });
   tearDown(() => root.delete(recursive: true));
 
+  test('interrupted work is a hint only, retake changes one view and the 65th cannot damage storage', () async {
+    final f = MallFork();
+    final d = f.recording;
+    final store = await MallStore.open(root: root, vault: vault);
+    final original = await store.saveRecording(d);
+    final draft = MallRecording(
+      id: d.id,
+      name: d.name,
+      floor: d.floor,
+      existing: original,
+    );
+    final id = f.corridor.approachViewId;
+    draft.replaceReference(id, mallCapture(d.id, 22));
+    draft.continueFrom(f.corridor.id);
+    draft.beginSegment(MallDirection.left);
+    draft.interruptCapture();
+    for (var i = 30; draft.remainingViews > 0; i++) {
+      draft.recordStart(
+        name: 'point $i',
+        facing: 'north',
+        capture: mallCapture(d.id, i),
+      );
+    }
+    await store.saveRecording(draft);
+    expect(
+      () => draft.recordStart(
+        name: 'extra',
+        facing: 'south',
+        capture: mallCapture(d.id, 101),
+      ),
+      throwsFormatException,
+    );
+    final reopened = await MallStore.open(root: root, vault: vault);
+    final saved = await reopened.read((await reopened.list()).single);
+    expect(saved.views, hasLength(64));
+    expect(saved.map.unfinished[f.corridor.id], MallDirection.left);
+    expect(saved.map.segments.length, f.map.segments.length);
+    for (final v in original.views) {
+      final current = saved.views.singleWhere((w) => w.viewId == v.viewId);
+      expect(current.imageSha == v.imageSha, v.viewId != id);
+    }
+    expect(saved.map.route(f.start.id, f.bookShop.id), hasLength(2));
+  });
+
   test(
     'a recorded fork survives reopen and serves two doors in one direction',
     () async {

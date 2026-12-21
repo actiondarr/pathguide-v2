@@ -462,11 +462,12 @@ void main() {
       await waitFor(tester, find.text('測試商場'));
       await tapLabel(tester, '測試商場');
       await waitFor(tester, find.text('搜尋店名、別名或舖號'));
-      expect(find.text('地下 · 萬寧 · 拍攝方向右邊'), findsOneWidget);
+      expect(find.text('地下 · 萬寧 · 拍攝方向右邊'), findsNothing);
       await fill(tester, '搜尋店名、別名或舖號', '書局');
       await tester.pump();
       await tapLabel(tester, '書店 · 地下');
       expect(find.text('去書店嘅路線已計好。'), findsOneWidget);
+      expect(find.text('地下 · 萬寧 · 拍攝方向右邊'), findsOneWidget);
       expect(find.text('經 KFC 分叉'), findsOneWidget);
       await fill(tester, '搜尋店名、別名或舖號', '咖啡店');
       await tester.pump();
@@ -481,14 +482,13 @@ void main() {
       expect(find.text('去眼鏡舖嘅路線已計好。'), findsOneWidget);
       expect(find.text('經 KFC 分叉'), findsOneWidget);
       expect(find.text('經 眼鏡舖'), findsOneWidget);
+      await tapLabel(tester, '書店 · 地下');
       await openPositionMenu(tester);
       await tapLabel(tester, '地下 · 第二入口 · 沿拍攝方向');
-      await tapLabel(tester, '書店 · 地下');
       expect(find.text('去書店嘅路線已計好。'), findsOneWidget);
       expect(find.text('經 KFC 分叉'), findsOneWidget);
       await openPositionMenu(tester);
       await tapLabel(tester, '地下 · KFC 分叉 · 由 第二入口 行近嘅面向');
-      await tapLabel(tester, '書店 · 地下');
       expect(find.text('去書店嘅路線已計好。'), findsOneWidget);
       expect(find.text('經 KFC 分叉'), findsNothing);
       await tapLabel(tester, '補錄本商場');
@@ -671,15 +671,16 @@ void main() {
     await waitFor(tester, find.text('搜尋店名、別名或舖號'));
     final upstairs = find.widgetWithText(ListTile, '書店 · 一樓 · 舖 102');
     expect(upstairs, findsOneWidget);
-    expect(
-      find.descendant(of: upstairs, matching: find.text('只提供同層路線。')),
-      findsOneWidget,
-    );
-    expect(tester.widget<ListTile>(upstairs).onTap, isNull);
+    expect(tester.widget<ListTile>(upstairs).onTap, isNotNull);
     expect(find.text('開始導航'), findsNothing);
     final spoken = tester.getSemantics(upstairs).label;
     expect(spoken, contains('書店 · 一樓 · 舖 102'));
-    expect(spoken, contains('只提供同層路線。'));
+    expect(spoken, contains('可達起點'));
+    await tapLabel(tester, '書店 · 一樓 · 舖 102');
+    expect(find.text('一樓 · 電梯外 · 向走廊'), findsOneWidget);
+    await openPositionMenu(tester);
+    expect(find.textContaining('地下 · 萬寧'), findsNothing);
+    expect(find.textContaining('地下 · KFC'), findsNothing);
     semantics.dispose();
   });
 

@@ -161,6 +161,7 @@ class MallMap {
     required Map<MallPassage, MallDirection> turns,
     required Iterable<MallShop> shops,
     required Iterable<MallSign> signs,
+    this.unfinished = const {},
   }) : floors = _index(floors, (floor) => floor.id),
        nodes = _index(nodes, (node) => node.id),
        starts = _index(starts, (start) => start.id),
@@ -179,6 +180,8 @@ class MallMap {
   final Map<MallPassage, MallDirection> turns;
   final Map<String, MallShop> shops;
   final Map<String, MallSign> signs;
+  // Resume hints only. Never supply edges or evidence to the localizer.
+  final Map<String, MallDirection> unfinished;
 
   static Map<String, T> _index<T>(Iterable<T> values, String Function(T) id) {
     final indexed = <String, T>{};
@@ -282,6 +285,9 @@ class MallMap {
                   shops[sign.shopId]?.floorId != nodes[sign.nodeId]?.floorId),
         )) {
       throw const FormatException('Invalid mall map');
+    }
+    if (unfinished.keys.any((id) => anchorNode(id) == null)) {
+      throw const FormatException('Invalid unfinished passage');
     }
     if (viewOwners.length > 64) {
       throw const FormatException('Too many mall references');
@@ -401,10 +407,13 @@ class MallMap {
       turns: turns,
       shops: shops.values,
       signs: signs.values,
+      unfinished: unfinished,
     );
   }
 
   Map<String, Object> toMap() => {
+    if (unfinished.isNotEmpty)
+      'unfinished': unfinished.map((key, value) => MapEntry(key, value.name)),
     'floors': floors.values.map((floor) => floor.toMap()).toList(),
     'nodes': nodes.values.map((node) => node.toMap()).toList(),
     'starts': starts.values.map((start) => start.toMap()).toList(),
@@ -436,6 +445,10 @@ class MallMap {
     return MallMap(
       id: id,
       name: name,
+      unfinished: Map.unmodifiable({
+        for (final e in (value['unfinished'] as Map? ?? {}).entries)
+          e.key as String: MallDirection.values.byName(e.value as String),
+      }),
       floors: (value['floors'] as List).cast<Map>().map(MallFloor.fromMap),
       nodes: (value['nodes'] as List).cast<Map>().map(MallNode.fromMap),
       starts: (value['starts'] as List).cast<Map>().map(MallStart.fromMap),

@@ -463,19 +463,29 @@ class _MallSearchPageState extends State<_MallSearchPage> {
     if (shop.detail.isNotEmpty) shop.detail,
   ].join(' · ');
 
+  List<String> _startsFor(MallShop shop) => [
+    for (final id in _map.startingApproaches)
+      if (_map.route(id, shop.id) != null) id,
+  ];
+
   Widget _result(MallShop shop) {
-    final differentFloor = _map.anchorNode(_start)!.floorId != shop.floorId;
-    final route = _map.route(_start, shop.id);
-    final coverage = differentFloor
-        ? t('只提供同層路線。', 'Routes are available on the same floor.')
-        : route == null
-        ? t('由所揀起點未有已核實開放路線。', 'No verified open route from this start.')
-        : t('${route.length} 段已核實路段', '${route.length} verified segments');
+    final available = _startsFor(shop);
+    final coverage = available.isEmpty
+        ? t('未有已核實開放路線。', 'No verified open route.')
+        : t(
+            '${available.length} 個可達起點',
+            '${available.length} available starts',
+          );
     return ListTile(
       title: Text(_shopLabel(shop)),
       subtitle: Text(coverage),
       selected: _shop == shop.id,
-      onTap: route == null ? null : () => setState(() => _shop = shop.id),
+      onTap: available.isEmpty
+          ? null
+          : () => setState(() {
+              _shop = shop.id;
+              if (!available.contains(_start)) _start = available.first;
+            }),
     );
   }
 
@@ -573,36 +583,6 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                   ),
                 ),
               ),
-            DropdownButtonFormField<String>(
-              initialValue: _start,
-              isExpanded: true,
-              decoration: InputDecoration(
-                labelText: t('已錄起點同面向', 'Recorded start and facing'),
-              ),
-              selectedItemBuilder: (_) => [
-                for (final start in _map.startingApproaches)
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      _startLabel(start),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-              ],
-              items: [
-                for (final start in _map.startingApproaches)
-                  DropdownMenuItem(
-                    value: start,
-                    child: Text(_startLabel(start)),
-                  ),
-              ],
-              onChanged: (value) => setState(() {
-                _start = value!;
-                _shop = null;
-              }),
-            ),
-            const SizedBox(height: 12),
             TextField(
               decoration: InputDecoration(
                 labelText: t(
@@ -616,6 +596,37 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                 _shop = null;
               }),
             ),
+            if (shop != null)
+              DropdownButtonFormField<String>(
+                key: ValueKey((shop.id, _start)),
+                initialValue: _start,
+                isExpanded: true,
+                decoration: InputDecoration(
+                  labelText: t('已錄起點同面向', 'Recorded start and facing'),
+                ),
+                selectedItemBuilder: (_) => [
+                  for (final start in _startsFor(shop))
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        _startLabel(start),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                ],
+                items: [
+                  for (final start in _startsFor(shop))
+                    DropdownMenuItem(
+                      value: start,
+                      child: Text(_startLabel(start)),
+                    ),
+                ],
+                onChanged: (value) => setState(() {
+                  _start = value!;
+                }),
+              ),
+            const SizedBox(height: 12),
             if (route != null && shop != null) ...[
               Semantics(
                 liveRegion: true,

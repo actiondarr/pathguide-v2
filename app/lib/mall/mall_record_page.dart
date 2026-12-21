@@ -52,8 +52,8 @@ class _MallRecordPageState extends State<MallRecordPage> {
       draft.interruptCapture();
       if (unfinished) {
         _notice = t(
-          '相機已停，未完成路段已取消。請返到已錄位置重新核實面向。',
-          'Camera stopped. The unfinished passage was discarded. Return to a recorded position and verify your facing.',
+          '相機已停，已保留未完成路段嘅起點及方向，要重拍呢段。請返到已錄位置重新核實面向。',
+          'Camera stopped. Start and direction retained. Recapture this passage. Return to a recorded position and verify your facing.',
         );
       }
     }
@@ -90,6 +90,15 @@ class _MallRecordPageState extends State<MallRecordPage> {
       };
     } on FormatException catch (failure) {
       _notice = switch (failure.message) {
+        'Same position' => t(
+          '起點同終點相同，請改揀實際終點。',
+          'Choose a different end position from the start.',
+        ),
+        'Repeated position image' ||
+        'Approach and arrival need different views' => t(
+          '畫面重複。請用另一個固定地標重拍。',
+          'Repeated view. Retake with a different fixed landmark.',
+        ),
         'Mall reference limit' => t(
           '呢個商場已達參考相片上限，可以儲存已錄路段。',
           'This mall has reached its reference limit. You can save the recorded passages.',
@@ -329,6 +338,51 @@ class _MallRecordPageState extends State<MallRecordPage> {
     }
   });
 
+  Future<void> _retake() async {
+    final id = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(
+          t(
+            '只替換所選參照。請返回原位，保持原來面向。',
+            'Replace only the selected view. Return to its original position and facing.',
+          ),
+        ),
+        children: [
+          for (final view in draft.references)
+            Builder(
+              builder: (context) {
+                final (label, kind) = draft.referenceLabel(view)!;
+                final role = switch (kind) {
+                  'start' => t('起點', 'Start'),
+                  'approach' => t('接近', 'Approach'),
+                  _ => t('停靠或分叉', 'Stop or junction'),
+                };
+                return SimpleDialogOption(
+                  onPressed: () => Navigator.pop(context, view),
+                  child: Text('$role · $label'),
+                );
+              },
+            ),
+        ],
+      ),
+    );
+    if (!mounted || id == null || !_camera.running) return;
+    await _act(() async {
+      final image = await _takePhoto();
+      if (image == null || !mounted || !_camera.running) return;
+      final layout = await MallEntranceAlignment.decode(image.frame.bytes);
+      if (!mounted || !_camera.running) return;
+      if (!layout.matches(layout)) {
+        _notice = t('未能分辨左右，原相保留。', 'Facing unclear. Original retained.');
+        return;
+      }
+      draft.replaceReference(id, image);
+      _recordedDoor = null;
+      _notice = t('已替換，請覆核後儲存。', 'View replaced. Review before saving.');
+    });
+  }
+
   Future<void> _moreRecordingActions() async {
     final incoming = draft.incomingId;
     final direction = draft.direction;
@@ -341,6 +395,8 @@ class _MallRecordPageState extends State<MallRecordPage> {
       if (direction == null) ...[
         if (incoming != null)
           ('由已錄位置繼續', 'Continue from a recorded position', _continueFrom),
+        if (draft.references.isNotEmpty)
+          ('重拍已錄參照', 'Retake a recorded view', _retake),
         ('加起點', 'Add starting point', () => _point(MallPointKind.start)),
       ],
     ];
@@ -517,6 +573,12 @@ class _MallRecordPageState extends State<MallRecordPage> {
             _captureApproach,
             filled: true,
           ),
+          Text(
+            t(
+              '長走廊可用固定地標分段。拍接近位置，再喺地標記錄分叉，下一段選直行。',
+              'For long corridors, record the approach and use a fixed landmark as a junction. Continue straight.',
+            ),
+          ),
         ],
       ],
     ];
@@ -532,6 +594,18 @@ class _MallRecordPageState extends State<MallRecordPage> {
         '${draft.name} · ${draft.floor.label}',
         style: Theme.of(context).textTheme.titleLarge,
       ),
+      for (final entry in draft.unfinished.entries)
+        if (draft.approaches.containsKey(entry.key) && draft.direction == null)
+          _button(
+            '核實並補錄草稿：${draft.node(entry.key)!.name} · ${mallDirection(settings, entry.value)}',
+            'Verify and resume draft: ${draft.node(entry.key)!.name} · ${mallDirection(settings, entry.value)}',
+            !_camera.running
+                ? null
+                : () => _act(() {
+                    draft.continueFrom(entry.key);
+                    draft.beginSegment(entry.value);
+                  }),
+          ),
       if (cameraStatus != null)
         Semantics(liveRegion: true, child: Text(cameraStatus)),
       if (_camera.running)
@@ -552,6 +626,12 @@ class _MallRecordPageState extends State<MallRecordPage> {
           draft.direction == null &&
           _recordedDoor == null)
         _button('完成錄路', 'Finish recording', _finishRecording),
+      if (draft.direction != null && !cameraBusy)
+        _button(
+          '保留起點及方向，結束並覆核',
+          'Keep start and direction, finish and review',
+          _finishRecording,
+        ),
       if (_camera.running && draft.approaches.isNotEmpty)
         TextButton.icon(
           onPressed: _busy ? null : _moreRecordingActions,
@@ -562,6 +642,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
   }
 
   Future<void> _finishRecording({bool saveIfReady = false}) => _act(() async {
+    if (draft.direction != null) draft.interruptCapture();
     if (!await _camera.stop() || !mounted) return;
     // Keep the review page available for recovery if the write fails.
     setState(() => _reviewing = true);
@@ -583,6 +664,19 @@ class _MallRecordPageState extends State<MallRecordPage> {
     final signs = draft.pendingSigns;
     final readyToSave = signs.every((sign) => sign.confirmedName != null);
     return [
+      Text(
+        t(
+          '已核對 ${draft.segmentCount} 段，${draft.shopCount} 個目的地。可再拍 ${draft.remainingViews} 張。',
+          '${draft.segmentCount} verified passages, ${draft.shopCount} destinations. Room for ${draft.remainingViews} more views.',
+        ),
+      ),
+      for (final key in draft.unfinished.keys)
+        Text(
+          t(
+            '${draft.node(key)!.name} 有未完成草稿，唔會用嚟帶路。',
+            'Unfinished passage at ${draft.node(key)!.name}. Excluded from guidance.',
+          ),
+        ),
       if (readyToSave)
         Text(t('店招已覆核，可以儲存路網。', 'Signs are ready. You can save the map.')),
       for (final sign in signs)
@@ -639,22 +733,32 @@ class _MallRecordPageState extends State<MallRecordPage> {
   }
 
   Widget _body() {
-    final controls = ListView(
-      padding: const EdgeInsets.all(16),
+    final controls = Column(
       children: [
         SizedBox(
           height: 4,
           child: _busy ? const LinearProgressIndicator() : null,
         ),
-        if (_notice != null) Semantics(liveRegion: true, child: Text(_notice!)),
-        if (_reviewing)
-          ..._review()
-        else
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: 8,
-            children: _recording(),
+        Expanded(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (_notice != null)
+                  Semantics(liveRegion: true, child: Text(_notice!)),
+                if (_reviewing)
+                  ..._review()
+                else
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: 8,
+                    children: _recording(),
+                  ),
+              ],
+            ),
           ),
+        ),
       ],
     );
     if (_reviewing || !_camera.running) return controls;
@@ -681,11 +785,35 @@ class _MallRecordPageState extends State<MallRecordPage> {
     );
   }
 
+  Future<void> _confirmDiscard() async {
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(t('放棄未儲存嘅錄路改動？', 'Discard unsaved recording changes?')),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(t('返回錄路', 'Keep recording')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(t('放棄改動', 'Discard changes')),
+          ),
+        ],
+      ),
+    );
+    if (discard == true && mounted) Navigator.pop(context);
+  }
+
   @override
   Widget build(BuildContext context) => PopScope<MallSavedMap>(
-    canPop: !_busy,
+    canPop: !_busy && !draft.hasStart,
     onPopInvokedWithResult: (didPop, _) {
-      if (didPop) unawaited(_camera.stop());
+      if (didPop) {
+        unawaited(_camera.stop());
+      } else if (!_busy) {
+        unawaited(_confirmDiscard());
+      }
     },
     child: Scaffold(
       appBar: AppBar(

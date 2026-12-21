@@ -466,6 +466,36 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     }
   }
 
+  Future<void> _back() async {
+    if (_ending || _saving) return;
+    if (_displayCue.kind == MallCueKind.arrived) return _end();
+    _pauseForHelp();
+    final end = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          t('結束去 ${shop.name} 嘅導航？', 'End guidance to ${shop.name}?'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(t('保留行程', 'Keep trip')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(t('結束導航', 'End guidance')),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (end == true) {
+      await _end();
+    } else {
+      _closeHelp();
+    }
+  }
+
   Future<void> _end() async {
     if (_ending || _saving) return;
     setState(() => _ending = true);
@@ -503,7 +533,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     return PopScope<MallSavedMap>(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) unawaited(_end());
+        if (!didPop) unawaited(_back());
       },
       child: Scaffold(
         appBar: AppBar(
@@ -518,7 +548,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
           ],
           leading: IconButton(
             tooltip: t('結束導航並返回', 'End guidance and go back'),
-            onPressed: _end,
+            onPressed: _back,
             icon: const Icon(Icons.arrow_back),
           ),
         ),

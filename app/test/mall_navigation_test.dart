@@ -66,6 +66,20 @@ class Replay {
 }
 
 void main() {
+  for (final delay in [6, 9]) {
+    test('stop for $delay seconds clears old movement and turn evidence', () {
+      final f = MallFork();
+      final r = Replay(f)..toApproach();
+      r.now += Duration(seconds: delay);
+      r.navigation.tick(r.now);
+      expect(r.navigation.cue.kind, MallCueKind.lost);
+      r.see(f.corridor.endViewId, 9);
+      expect(r.navigation.cue.direction, isNull);
+      r.see(f.corridor.approachViewId, 10);
+      r.see(f.corridor.endViewId, 13);
+      expect(r.navigation.cue.direction, MallDirection.right);
+    });
+  }
   test(
     'retry after a fork times out without repeating the old turn and recovers',
     () {
