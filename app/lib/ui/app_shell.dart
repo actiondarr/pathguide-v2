@@ -28,7 +28,6 @@ enum AppSection {
   home,
   explore,
   navigation,
-  outdoorMenu,
   outdoor,
   settings,
   developer,
@@ -205,16 +204,11 @@ class _AppShellState extends State<AppShell> {
     ),
     AppSection.navigation => NavigationHubPage(
       settings: widget.settings,
-      onOutdoor: () => _select(AppSection.outdoorMenu),
+      onOutdoor: () => _select(AppSection.outdoor),
       onIndoor: _outdoorTracksSupported ? _openIndoorNavigation : null,
-      onBack: () => _select(AppSection.home),
-    ),
-    AppSection.outdoorMenu => OutdoorNavigationHubPage(
-      settings: widget.settings,
-      onSearch: () => _select(AppSection.outdoor),
       onRecord: _outdoorTracksSupported ? _openOutdoorRecorder : null,
       onLibrary: _outdoorTracksSupported ? _openOutdoorLibrary : null,
-      onBack: () => _select(AppSection.navigation),
+      onBack: () => _select(AppSection.home),
     ),
     AppSection.outdoor => NavigationPage(
       settings: widget.settings,
@@ -222,7 +216,7 @@ class _AppShellState extends State<AppShell> {
       onIndoor: _outdoorTracksSupported ? _continueIndoor : null,
       onTaskChanged: (active) => _navigationTask = active,
       speechSuspended: _confirmingNavigationExit,
-      onBack: () => _select(AppSection.outdoorMenu),
+      onBack: () => _select(AppSection.navigation),
     ),
     AppSection.settings => SettingsPage(
       onAccount: _openAccount,

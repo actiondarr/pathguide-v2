@@ -1,3 +1,5 @@
+import 'dart:ui' show SemanticsAction, Tristate;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/navigation/navigation_controller.dart';
@@ -81,7 +83,18 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      final semantics = tester.ensureSemantics();
       final toggle = find.byType(SwitchListTile);
+      void checkSwitch(Tristate value) {
+        // SwitchListTile merges the switch and its label for the platform.
+        final data = tester.semantics
+            .simulatedAccessibilityTraversal()
+            .map((n) => n.getSemanticsData())
+            .singleWhere((d) => d.label.contains('導航時辨識'));
+        expect(data.flagsCollection.isToggled, value);
+        expect(data.hasAction(SemanticsAction.tap), isTrue);
+      }
+
       expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
       if (failure != null) {
         expect(cameras.single.disposed, 1);
@@ -127,8 +140,10 @@ void main() {
       expect(speaker.words.where((word) => word == '畫面中央，垃圾桶'), hasLength(1));
       await tester.ensureVisible(toggle);
       await tester.pumpAndSettle();
+      checkSwitch(Tristate.isTrue);
       await tester.tap(toggle);
       await tester.pumpAndSettle();
+      checkSwitch(Tristate.isFalse);
       expect(cameras.last.disposed, 1);
       final disk = await SharedPreferences.getInstance();
       await disk.reload();
@@ -153,6 +168,8 @@ void main() {
       expect(cameras, hasLength(starts + 1));
       await disk.reload();
       expect(disk.getBool('navigationRecognition'), isTrue);
+      checkSwitch(Tristate.isTrue);
+      semantics.dispose();
       await tester.runAsync(nav.end);
       await tester.pumpAndSettle();
       final count = speaker.words.length;

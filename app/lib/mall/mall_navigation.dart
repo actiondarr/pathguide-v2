@@ -73,7 +73,6 @@ class MallNavigation {
         'Mall routing needs a recorded start and a verified floor connection',
       );
     }
-    _floor = floor;
     // Keep both floors as negative controls even when only one is expected.
     referenceIds = List.unmodifiable([
       for (final id in map.floors.keys) ...map.localizationViews(id),
@@ -85,7 +84,6 @@ class MallNavigation {
 
   final bool verifyEntrance;
   MallObservation? _entryCandidate;
-  late String _floor;
   MallLift? _riding;
   MallObservation? _exitCandidate;
   bool get checkingLift => _riding != null;
@@ -368,8 +366,7 @@ class MallNavigation {
     }
     _riding = null;
     _exitCandidate = null;
-    _floor = _map.anchorNode(exit)!.floorId;
-    _indexFloor(_map, _floor);
+    _indexFloor(_map, _map.anchorNode(exit)!.floorId);
     _lastMatchedView = view;
     _accept(exit, frame, first: true);
   }

@@ -21,6 +21,34 @@ void main() {
       'Detected: Left of frame, bin, Right of frame, bin',
     );
   });
+  for (final language in AppLanguage.values) {
+    testWidgets('Home action order and labels in ${language.name}', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(430, 932);
+      addTearDown(t.view.reset);
+      final semantics = t.ensureSemantics();
+      await t.pumpWidget(
+        PathGuideApp(
+          settings: AppSettings.memory(language: language),
+          initialSection: AppSection.home,
+        ),
+      );
+      await t.pumpAndSettle();
+      final actions = t.semantics
+          .simulatedAccessibilityTraversal()
+          .map((node) => node.getSemanticsData())
+          .where((data) => data.hasAction(ui.SemanticsAction.tap))
+          .map((data) => [data.label, data.tooltip].join(' '))
+          .toList();
+      final labels = ['設定與使用教學', '即時物件辨識', '路線導航', 'AI 智能閱讀'];
+      expect(actions, hasLength(labels.length));
+      for (var i = 0; i < labels.length; i++) {
+        expect(actions[i], contains(appText(labels[i], language)));
+      }
+      await expectLater(t, meetsGuideline(labeledTapTargetGuideline));
+      semantics.dispose();
+    });
+  }
   test('language persists independently of thresholds and speed', () async {
     SharedPreferences.setMockInitialValues({});
     final settings = await AppSettings.load();

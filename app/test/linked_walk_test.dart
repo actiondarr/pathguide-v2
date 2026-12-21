@@ -47,11 +47,22 @@ void main() {
       d.connectGate(
         MallGate(other.id, gps.point(180), accuracy: 2, stepFree: true),
       );
+      final stairs = d.recordStart(
+        name: 'steps',
+        facing: 'hall',
+        capture: mallCapture(d.id, 21),
+        existingNodeId: f.start.nodeId,
+      );
+      d.connectGate(
+        MallGate(stairs.id, gps.point(170), accuracy: 2, stepFree: false),
+      );
+      d.verifyConnection(f.corridor.id, MallDirection.left);
       final store = await MallStore.open(root: root, vault: TestVault());
       final saved = await store.saveRecording(d);
       final match = (await searchMallShops(store, '書局')).single;
-      final gates = match.ranked({other.id: 1, f.start.id: 200});
-      expect(gates.first.startId, f.start.id);
+      final gates = match.ranked({other.id: 1, stairs.id: 2, f.start.id: 200});
+      expect(gates.map((g) => g.startId), [f.start.id, stairs.id, other.id]);
+      expect(match.reachable(gates[1]), isTrue);
       expect(match.reachable(gates.last), isFalse);
       await store.setPassageStatus(saved, f.corridor.id, blocked: true);
       expect(await match.reload(store, gates.first), isNull);
@@ -227,6 +238,7 @@ void main() {
           return;
         }
         await waitFor(t, find.text('開始導航'));
+        expect(find.textContaining('未計室內路程'), findsOneWidget);
         expect(native.current, isNull);
         await tapLabel(t, '開始導航');
         await t.pumpAndSettle();

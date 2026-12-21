@@ -768,7 +768,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('略過說明'));
     await tester.pumpAndSettle();
-    expect(find.text('戶外導航'), findsOneWidget);
+    expect(find.text('搜尋目的地'), findsOneWidget);
     expect(find.text('室內導航'), findsOneWidget);
     await tester.tap(find.byTooltip('返回首頁'));
     await tester.pumpAndSettle();

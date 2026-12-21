@@ -269,6 +269,9 @@ class _NavigationPageState extends State<NavigationPage>
         _foreground &&
         ticket == _searchTicket &&
         identical(destination, _nav.destination) &&
+        !widget.speechSuspended &&
+        !_confirmingEnd &&
+        ModalRoute.of(context)?.isCurrent == true &&
         _nav.state == NavigationState.paused;
     try {
       await Future.wait([
@@ -710,7 +713,8 @@ class _NavigationPageState extends State<NavigationPage>
   }
 
   Future<void> _end() async {
-    if (_confirmingEnd || _crossing) return;
+    if (_confirmingEnd) return;
+    if (_crossing) ++_searchTicket;
     _confirmingEnd = true;
     _syncRecognition();
     unawaited(_stop());
@@ -938,6 +942,7 @@ class _NavigationPageState extends State<NavigationPage>
   }
 
   void _pauseForHelp() {
+    ++_searchTicket;
     unawaited(_stop());
     unawaited(_nav.pause());
   }
@@ -998,7 +1003,7 @@ class _NavigationPageState extends State<NavigationPage>
               if (paused || failed)
                 _button(
                   paused ? '繼續導航' : '重新定位並繼續',
-                  nav.busy ? null : nav.start,
+                  nav.busy || _crossing ? null : nav.start,
                   primary: true,
                 )
               else
@@ -1066,7 +1071,7 @@ class _NavigationPageState extends State<NavigationPage>
                     child: TextButton.icon(
                       onPressed: widget.onBack,
                       icon: const Icon(Icons.arrow_back),
-                      label: const AppText('返回戶外導航'),
+                      label: const AppText('返回路線導航'),
                     ),
                   ),
                 Semantics(
@@ -1247,9 +1252,17 @@ class _NavigationPageState extends State<NavigationPage>
                       _listening ? null : _planIndoor,
                     ),
                   if (route != null) ...[
-                    AppText(
-                      '全程約 ${route.distance.round()} 米，出發預估約 ${(route.duration / 60).ceil()} 分鐘。',
-                    ),
+                    if (_target != null)
+                      Text(
+                        _text(
+                          '戶外到入口約 ${route.distance.round()} 米，預計 ${(route.duration / 60).ceil()} 分鐘。未計室內路程。',
+                          'About ${route.distance.round()} metres and ${(route.duration / 60).ceil()} minutes to the entrance, excluding the indoor walk.',
+                        ),
+                      )
+                    else
+                      AppText(
+                        '全程約 ${route.distance.round()} 米，出發預估約 ${(route.duration / 60).ceil()} 分鐘。',
+                      ),
                     (widget.mapBuilder ?? _platform.map)(route, place),
                     for (final notice in route.notices) Text(notice),
                     if (nav.progress != null && hasTask) ...[

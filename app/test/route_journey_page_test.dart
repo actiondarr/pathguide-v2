@@ -1127,7 +1127,9 @@ void main() {
           frame(
             NavigationHubPage(
               settings: settings,
-              onOutdoor: () => tapped.add('outdoor'),
+              onOutdoor: () => tapped.add('search'),
+              onRecord: () => tapped.add('record'),
+              onLibrary: () => tapped.add('library'),
               onIndoor: () => tapped.add('indoor'),
               onBack: () {},
             ),
@@ -1140,24 +1142,12 @@ void main() {
               .isHeader,
           isTrue,
         );
-        await tapAction('戶外導航', 'Outdoor navigation');
+        await tapAction('搜尋目的地', 'Search destination');
         await tapAction('室內導航', 'Indoor navigation');
 
-        await t.pumpWidget(
-          frame(
-            OutdoorNavigationHubPage(
-              settings: settings,
-              onSearch: () => tapped.add('search'),
-              onRecord: () => tapped.add('record'),
-              onLibrary: () => tapped.add('library'),
-              onBack: () {},
-            ),
-          ),
-        );
-        await tapAction('搜尋目的地', 'Search destination');
-        await tapAction('錄製戶外路線', 'Record outdoor route');
         await tapAction('已錄戶外路線', 'Recorded outdoor routes');
-        expect(tapped, ['outdoor', 'indoor', 'search', 'record', 'library']);
+        await tapAction('錄製戶外路線', 'Record outdoor route');
+        expect(tapped, ['search', 'indoor', 'library', 'record']);
         expect(t.takeException(), isNull);
         semantics.dispose();
         await t.pumpWidget(const SizedBox());

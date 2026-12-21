@@ -18,6 +18,36 @@ void main() {
   });
   tearDown(() => root.delete(recursive: true));
 
+  test('schema 10 without links round-trips without new fields or implicit lift access', () async {
+    final f = MallFork();
+    final data = f.map.toMap();
+    expect(
+      data.keys,
+      unorderedEquals([
+        'floors',
+        'nodes',
+        'starts',
+        'segments',
+        'turns',
+        'shops',
+        'signs',
+      ]),
+    );
+    final restored = MallMap.fromMap(f.map.id, f.map.name, data);
+    expect(restored.toMap(), data);
+    expect(restored.gates, isEmpty);
+    expect(restored.lifts, isEmpty);
+    expect(restored.unfinished, isEmpty);
+    expect(restored.route(f.start.id, f.bookShop.id)!.map((s) => s.id), [
+      f.corridor.id,
+      f.book.id,
+    ]);
+    final store = await MallStore.open(root: root, vault: vault);
+    final saved = await store.saveRecording(f.recording);
+    final reopened = await MallStore.open(root: root, vault: vault);
+    expect((await reopened.readCurrent(saved.map.id)).map.toMap(), data);
+  });
+
   test('interrupted work is a hint only, retake changes one view and the 65th cannot damage storage', () async {
     final f = MallFork();
     final d = f.recording;

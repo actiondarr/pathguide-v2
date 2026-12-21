@@ -197,15 +197,14 @@ void main() {
           ),
         ),
       );
-      expect(find.byType(FilledButton), findsNWidgets(2));
+      expect(find.byType(FilledButton), findsNWidgets(4));
       expect(find.text('我的路線'), findsNothing);
       expect(find.text('錄製新路線'), findsNothing);
-      await t.tap(find.widgetWithText(FilledButton, '戶外導航'));
-      await t.pumpAndSettle();
       await t.tap(find.widgetWithText(FilledButton, '搜尋目的地'));
       await t.pumpAndSettle();
+      expect(methods, isNot(contains('startLocation')));
       expect(find.byKey(const ValueKey('navigation-home')), findsOneWidget);
-      await t.tap(find.text('返回戶外導航'));
+      await t.tap(find.text('返回路線導航'));
       await t.pumpAndSettle();
 
       final outdoor = find.widgetWithText(FilledButton, '錄製戶外路線');
@@ -224,8 +223,7 @@ void main() {
       expect(find.byType(MallPage), findsNothing);
       await t.pageBack();
       await t.pumpAndSettle();
-      await t.tap(find.byTooltip('返回路線導航'));
-      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('navigation-hub')), findsOneWidget);
 
       await t.tap(find.widgetWithText(FilledButton, '室內導航'));
       // The mall library can still be loading during the page transition.
@@ -256,9 +254,10 @@ void main() {
     final indoor = find.widgetWithText(FilledButton, '室內導航');
     expect(t.widget<FilledButton>(indoor).onPressed, isNull);
     expect(find.text('室內導航目前先支援 iPhone。'), findsOneWidget);
-    await t.tap(find.widgetWithText(FilledButton, '戶外導航'));
+    await t.tap(find.widgetWithText(FilledButton, '搜尋目的地'));
     await t.pumpAndSettle();
-    expect(find.widgetWithText(FilledButton, '搜尋目的地'), findsOneWidget);
+    expect(find.byKey(const ValueKey('navigation-home')), findsOneWidget);
+    expect(find.text('搜尋目的地'), findsOneWidget);
     expect(find.text('錄製戶外路線'), findsNothing);
     expect(find.text('已錄戶外路線'), findsNothing);
   }, variant: TargetPlatformVariant({TargetPlatform.android}));
