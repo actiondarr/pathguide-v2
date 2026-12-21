@@ -109,7 +109,8 @@ class NativeMenuReader implements MenuReader {
         if (event == 'recognizing') onRecognizing();
       }),
       'source': source.name,
-      if (source == MenuImageSource.guided) ...{
+      if (source == MenuImageSource.guided ||
+          (includeGeneral && source == MenuImageSource.camera)) ...{
         'english': settings?.language == AppLanguage.english,
         'speechRate': (settings?.speechSpeed ?? SpeechSpeed.normal).rate,
       },

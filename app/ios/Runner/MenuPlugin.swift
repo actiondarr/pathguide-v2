@@ -77,6 +77,8 @@ final class MenuPlugin: NSObject, FlutterPlugin, VNDocumentCameraViewControllerD
     registrar.addMethodCallDelegate(plugin, channel: plugin.channel)
   }
   private var guided = false
+  private var inAppReadingCamera = false
+  private var returnToCameraFromAlbum = false
   private var prepareMenuImage = false
   private var photoOnly = false
   private var preferPhotoDetail = false
@@ -105,6 +107,8 @@ final class MenuPlugin: NSObject, FlutterPlugin, VNDocumentCameraViewControllerD
     guideEnglish = args["english"] as? Bool == true
     guideRate = (args["speechRate"] as? NSNumber)?.floatValue ?? 0.45
     includeGeneral = args["includeGeneral"] as? Bool == true
+    inAppReadingCamera = includeGeneral && (guided || args["source"] as? String == "camera")
+    returnToCameraFromAlbum = false
     if pickingFeedbackPhoto { openLibrary(); return }
     if isSpeechRequest { authorizeSpeech(id: id, allowNetwork: args["allowNetwork"] as? Bool == true); return }
     guard #available(iOS 16.0, *) else { fail("unsupported", "AI 智能閱讀支援 iOS 16 或以上的 iPhone。"); return }
@@ -218,13 +222,23 @@ final class MenuPlugin: NSObject, FlutterPlugin, VNDocumentCameraViewControllerD
       } else { fail("no_presenter", "相機未能開啟，請再試或選取照片。"); access.cancel() }
       return
     }
-    if guided {
-      let vc = GuidedMenuCamera(english: guideEnglish, rate: guideRate)
+    if guided || inAppReadingCamera {
+      let vc = GuidedMenuCamera(
+        english: guideEnglish,
+        rate: guideRate,
+        hintsEnabled: guided || UIAccessibility.isVoiceOverRunning,
+        albumEnabled: inAppReadingCamera)
       vc.onResult = { [weak self, weak vc] result in
         guard let self, let vc, self.picker === vc, self.requestId == id,
               self.cameraAccess?.isCurrent == true else { return }
         switch result {
         case .cancelled: self.cancel()
+        case .library:
+          self.finishCameraCapture {
+            self.cameraAccess = nil
+            self.returnToCameraFromAlbum = true
+            self.openLibrary()
+          }
         case .captured(let image):
           self.finishCameraCapture { self.recognize([image], truncated: false) }
         case .failed:
@@ -308,9 +322,19 @@ final class MenuPlugin: NSObject, FlutterPlugin, VNDocumentCameraViewControllerD
   }
   func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
     guard self.picker === picker else { return }
+    let id = requestId
+    if returnToCameraFromAlbum && results.isEmpty {
+      returnToCameraFromAlbum = false
+      let expected = operation
+      dismissPicker { [weak self] in
+        guard let self, self.pending != nil, self.operation == expected, self.requestId == id else { return }
+        self.openCamera(id: id)
+      }
+      return
+    }
+    returnToCameraFromAlbum = false
     picker.dismiss(animated: true); self.picker = nil
     guard let item = results.first else { complete(nil); return }
-    let id = requestId
     guard item.itemProvider.canLoadObject(ofClass: UIImage.self) else { fail("image_failed", "未能讀取這張照片，請選另一張。"); return }
     item.itemProvider.loadObject(ofClass: UIImage.self) { [weak self] value, _ in
       DispatchQueue.main.async {

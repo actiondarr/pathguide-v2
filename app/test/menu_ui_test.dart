@@ -251,6 +251,42 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+    'local OCR is primary and original is available without a cloud request',
+    (tester) async {
+      final reader = FakeMenuReader()
+        ..document = const MenuDocument(
+          entries: [],
+          original: '',
+          pages: 1,
+          truncated: false,
+          readingLines: [
+            MenuLine(
+              text: 'Exit A',
+              page: 1,
+              left: .1,
+              top: .2,
+              width: .24,
+              height: .03,
+              confidence: .9,
+            ),
+          ],
+        );
+      await open(tester, reader, MenuTestSpeaker(), generalReading: true);
+      await read(tester);
+      final local = find.byKey(const ValueKey('reading-local-primary'));
+      expect(local, findsOneWidget);
+      expect(find.text('讀手機原文'), findsOneWidget);
+      await openOptions(tester);
+      final original = find.text('查看本機 OCR 原文');
+      await tester.scrollUntilVisible(original, 120);
+      await tester.tap(original);
+      await tester.pumpAndSettle();
+      expect(find.text('本機 OCR 原文'), findsOneWidget);
+      expect(find.byType(SelectableText), findsOneWidget);
+    },
+  );
+
   testWidgets('guided capture can cancel, fail and fall back to the camera', (
     tester,
   ) async {
@@ -345,37 +381,41 @@ void main() {
     variant: const TargetPlatformVariant({TargetPlatform.iOS}),
   );
 
-  testWidgets('only guided capture sends voice settings to iOS', (
-    tester,
-  ) async {
-    const channel = MethodChannel('pathguide.test.guided');
-    final calls = <MethodCall>[];
-    final messenger = tester.binding.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      calls.add(call);
-      return null;
-    });
-    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-    final reader = NativeMenuReader(
-      channel: channel,
-      includeGeneral: true,
-      settings: AppSettings.memory(
-        language: AppLanguage.english,
-        speed: SpeechSpeed.fast,
-      ),
-    );
-    addTearDown(reader.dispose);
-    for (final source in MenuImageSource.values) {
-      await reader.read(source, onRecognizing: () {});
-      expect(calls.last.method, 'readMenu');
-      final args = calls.last.arguments as Map;
-      expect(args['source'], source.name);
-      expect(args['includeGeneral'], true);
-      final guided = source == MenuImageSource.guided;
-      expect(args['english'], guided ? true : null);
-      expect(args['speechRate'], guided ? SpeechSpeed.fast.rate : null);
-    }
-  }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));
+  testWidgets(
+    'reading and guided cameras send voice settings, library and scan do not',
+    (tester) async {
+      const channel = MethodChannel('pathguide.test.guided');
+      final calls = <MethodCall>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final reader = NativeMenuReader(
+        channel: channel,
+        includeGeneral: true,
+        settings: AppSettings.memory(
+          language: AppLanguage.english,
+          speed: SpeechSpeed.fast,
+        ),
+      );
+      addTearDown(reader.dispose);
+      for (final source in MenuImageSource.values) {
+        await reader.read(source, onRecognizing: () {});
+        expect(calls.last.method, 'readMenu');
+        final args = calls.last.arguments as Map;
+        expect(args['source'], source.name);
+        expect(args['includeGeneral'], true);
+        final camera =
+            source == MenuImageSource.guided ||
+            source == MenuImageSource.camera;
+        expect(args['english'], camera ? true : null);
+        expect(args['speechRate'], camera ? SpeechSpeed.fast.rate : null);
+      }
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+  );
 
   testWidgets(
     'general reading keeps partial regions and switches modes without retaking',

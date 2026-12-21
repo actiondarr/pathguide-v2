@@ -39,9 +39,13 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.byTooltip('設定與使用教學'));
       await t.pumpAndSettle();
-      await t.ensureVisible(find.text('開發測試'));
-      await t.tap(find.text('開發測試'));
+      final developer = find.text('開發測試');
+      await t.scrollUntilVisible(developer, 160);
+      await t.ensureVisible(developer);
       await t.pumpAndSettle();
+      await t.tap(developer);
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('settings-page')), findsNothing);
       final entry = find.text('室內路線工具（試驗）');
       await t.scrollUntilVisible(
         entry,

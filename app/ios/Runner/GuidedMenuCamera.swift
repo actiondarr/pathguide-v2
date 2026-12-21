@@ -11,6 +11,9 @@ private func framingTime() -> Double {
 /// queue. Rotate both Vision and the selected still to match the portrait preview.
 private final class MenuFrameSampler {
   private let lock = NSLock()
+  private let analyzesFraming: Bool
+
+  init(analyzesFraming: Bool) { self.analyzesFraming = analyzesFraming }
   private var shutter: Double?
   private var stopped = false
   private var lastAnalysis = -Double.infinity
@@ -47,7 +50,7 @@ private final class MenuFrameSampler {
       DispatchQueue.main.async { self.captured?(still) }
       return
     }
-    guard time - lastAnalysis >= 0.5, available.wait(timeout: .now()) == .success else { return }
+    guard analyzesFraming, time - lastAnalysis >= 0.5, available.wait(timeout: .now()) == .success else { return }
     lastAnalysis = time
     analysis.async { [self] in
       defer { available.signal() }
@@ -71,11 +74,16 @@ private final class MenuFrameSampler {
 }
 
 final class GuidedMenuCamera: UIViewController {
-  enum Outcome { case cancelled, failed, captured(UIImage) }
+  enum Outcome { case cancelled, failed, library, captured(UIImage) }
   var onResult: ((Outcome) -> Void)?
   private let driver = AVRouteCaptureDriver(preset: .hd1920x1080)
   private let sessionQueue = DispatchQueue(label: "hk.pathguide.menu.camera")
-  private let sampler = MenuFrameSampler()
+  private let sampler: MenuFrameSampler
+  private let hintsEnabled: Bool
+  private let albumEnabled: Bool
+  private var torchOn = false
+  private weak var shutterButton: UIButton?
+  private weak var torchButton: UIButton?
   private let english: Bool
   private let rate: Float
   private let speech = AVSpeechSynthesizer()
@@ -89,7 +97,10 @@ final class GuidedMenuCamera: UIViewController {
   private var closed = false
   private var hints = MenuHintSpeech()
 
-  init(english: Bool, rate: Float) {
+  init(english: Bool, rate: Float, hintsEnabled: Bool = true, albumEnabled: Bool = false) {
+    self.hintsEnabled = hintsEnabled
+    self.albumEnabled = albumEnabled
+    sampler = MenuFrameSampler(analyzesFraming: hintsEnabled)
     self.english = english
     self.rate = rate
     super.init(nibName: nil, bundle: nil)
@@ -109,12 +120,34 @@ final class GuidedMenuCamera: UIViewController {
     status.numberOfLines = 0
     status.font = .preferredFont(forTextStyle: .headline)
     status.adjustsFontForContentSizeCategory = true
-    status.text = framing.cue.message(english: english)
-    let capture = button(english ? "Capture" : "拍攝", action: #selector(take))
-    capture.backgroundColor = .yellow
-    let repeatCue = button(english ? "Repeat framing hint" : "重聽取景提示", action: #selector(repeatHint))
+    status.text = hintsEnabled
+      ? framing.cue.message(english: english)
+      : (english ? "Point the camera at the text." : "用相機對準要讀嘅文字。")
+    let capture = roundButton(
+      english ? "Take photo" : "拍攝", icon: "camera.fill", size: 88, action: #selector(take))
+    capture.backgroundColor = UIColor(red: 1, green: 0.80, blue: 0.33, alpha: 1)
+    capture.isEnabled = false
+    shutterButton = capture
     let cancel = button(english ? "Cancel" : "取消", action: #selector(cancelCamera))
-    let stack = UIStackView(arrangedSubviews: [preview, status, capture, repeatCue, cancel])
+    let repeatCue = button(english ? "Repeat framing hint" : "重聽取景提示", action: #selector(repeatHint))
+    let torch = roundButton(
+      english ? "Turn on torch" : "開啟補光", icon: "flashlight.off.fill", size: 52, action: #selector(toggleTorch))
+    torch.isEnabled = false
+    torchButton = torch
+    var actions: [UIView] = []
+    if albumEnabled {
+      actions.append(roundButton(
+        english ? "Choose from photos" : "從相簿選相", icon: "photo.on.rectangle", size: 52, action: #selector(selectLibrary)))
+    }
+    actions += [capture, torch]
+    let actionStrip = UIStackView(arrangedSubviews: actions)
+    actionStrip.axis = .horizontal
+    actionStrip.distribution = .equalCentering
+    actionStrip.alignment = .center
+    actionStrip.spacing = 12
+    var blocks: [UIView] = [cancel, preview, status, actionStrip]
+    if hintsEnabled { blocks.append(repeatCue) }
+    let stack = UIStackView(arrangedSubviews: blocks)
     stack.axis = .vertical
     stack.spacing = 10
     stack.translatesAutoresizingMaskIntoConstraints = false
@@ -156,6 +189,51 @@ final class GuidedMenuCamera: UIViewController {
     return button
   }
 
+  private func roundButton(_ title: String, icon: String, size: CGFloat, action: Selector) -> UIButton {
+    let button = UIButton(type: .system)
+    button.setImage(UIImage(systemName: icon,
+      withConfiguration: UIImage.SymbolConfiguration(pointSize: size * 0.40)), for: .normal)
+    button.accessibilityLabel = title
+    button.backgroundColor = .white
+    button.tintColor = .black
+    button.layer.cornerRadius = size / 2
+    button.widthAnchor.constraint(equalToConstant: size).isActive = true
+    button.heightAnchor.constraint(equalToConstant: size).isActive = true
+    button.addTarget(self, action: action, for: .touchUpInside)
+    return button
+  }
+
+  @objc private func selectLibrary() {
+    guard !closed, shutter == nil else { return }
+    finish(.library)
+  }
+
+  @objc private func toggleTorch() {
+    guard !closed, shutter == nil, torchButton?.isEnabled == true else { return }
+    torchButton?.isEnabled = false
+    let target = !torchOn
+    sessionQueue.async { [weak self, driver] in
+      let changed = driver.setTorch(target)
+      DispatchQueue.main.async {
+        guard let self, !self.closed else { return }
+        self.torchButton?.isEnabled = true
+        if changed {
+          self.torchOn = target
+          self.torchButton?.accessibilityLabel = self.english
+            ? (target ? "Turn off torch" : "Turn on torch")
+            : (target ? "關閉補光" : "開啟補光")
+          self.torchButton?.setImage(UIImage(systemName: target ? "flashlight.on.fill" : "flashlight.off.fill"), for: .normal)
+        } else {
+          let message = self.english ? "Torch unavailable." : "暫時未能補光。"
+          self.status.text = message
+          if UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification: .announcement, argument: message)
+          }
+        }
+      }
+    }
+  }
+
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
     layer.frame = preview.bounds
@@ -175,10 +253,13 @@ final class GuidedMenuCamera: UIViewController {
     }
     sessionQueue.async { [weak self, driver, sampler] in
       let running = try? driver.start { pixels, _, host in sampler.receive(pixels, host: host) }
+      let hasTorch = driver.hasTorch
       DispatchQueue.main.async {
         guard let self, !self.closed else { return }
         guard running == true else { self.finish(.failed); return }
         self.layer.connection?.videoOrientation = .portrait
+        self.shutterButton?.isEnabled = true
+        self.torchButton?.isEnabled = hasTorch
       }
     }
     timer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
@@ -194,6 +275,7 @@ final class GuidedMenuCamera: UIViewController {
       if now - shutter > 4 { finish(.failed) }
       return
     }
+    guard hintsEnabled else { return }
     framing.expire(now: now, started: started)
     let cue = framing.cue
     let text = cue.message(english: english)
@@ -217,9 +299,11 @@ final class GuidedMenuCamera: UIViewController {
 
   @objc private func repeatHint() { refresh(force: true) }
   @objc private func take() {
-    guard !closed, started != nil, shutter == nil else { return }
+    guard !closed, started != nil, shutterButton?.isEnabled == true, shutter == nil else { return }
     let time = framingTime()
     shutter = time
+    shutterButton?.isEnabled = false
+    torchButton?.isEnabled = false
     speech.stopSpeaking(at: .immediate)
     status.text = english ? "Capturing…" : "拍攝中…"
     sampler.request(at: time)

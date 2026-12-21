@@ -902,6 +902,29 @@ class RunnerTests: XCTestCase {
     unblock.signal()
   }
 
+  func testReadingCameraAlbumShutterAndTorchOrderAndAlbumAction() {
+    let camera = GuidedMenuCamera(english: true, rate: 0.45, hintsEnabled: true, albumEnabled: true)
+    var albumRequested = false
+    camera.onResult = { result in
+      if case .library = result { albumRequested = true }
+    }
+    camera.loadViewIfNeeded()
+    func buttons(_ view: UIView) -> [UIButton] {
+      ((view as? UIButton).map { [$0] } ?? []) + view.subviews.flatMap(buttons)
+    }
+    let actions = buttons(camera.view).filter {
+      ["Choose from photos", "Take photo", "Turn on torch"].contains($0.accessibilityLabel ?? "")
+    }
+    XCTAssertEqual(actions.compactMap(\.accessibilityLabel),
+      ["Choose from photos", "Take photo", "Turn on torch"])
+    XCTAssertEqual(actions.count, 3)
+    guard actions.count == 3 else { return }
+    XCTAssertFalse(actions[1].isEnabled, "Do not take a picture before the native session starts")
+    XCTAssertFalse(actions[2].isEnabled, "Torch remains disabled before capability verification")
+    actions[0].sendActions(for: .touchUpInside)
+    XCTAssertTrue(albumRequested, "Album opens directly from the camera instead of a cancel action")
+  }
+
   func testMenuCaptureFailureRepliesOnlyAfterDismissal() {
     let coordinator = CameraCoordinator()
     let controller = UIImagePickerController()

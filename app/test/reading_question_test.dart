@@ -297,7 +297,7 @@ void main() {
       expect(input, findsNothing);
       await tap('拍攝文字');
       expect(input, findsOneWidget);
-      expect(find.text('問呢張相'), findsNothing);
+      expect(find.byKey(const ValueKey('reading-question')), findsNothing);
       expect(find.text('用 AI 讀呢張相'), findsNothing);
       expect(calls, isEmpty);
       await primary('完整朗讀');
@@ -795,7 +795,7 @@ void main() {
       final capture = find.byKey(const ValueKey('capture-menu'));
       await tap(capture);
       for (final action in ['保留本機結果', '同意傳送今次問題同相片']) {
-        await tap(find.text('問呢張相'));
+        await tap(find.byKey(const ValueKey('reading-question')));
         await tester.enterText(find.byType(TextFormField), '幾時先再開返？');
         await tester.pumpAndSettle();
         expect(questions, isEmpty);

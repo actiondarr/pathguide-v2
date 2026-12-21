@@ -768,7 +768,7 @@ class _MenuPageState extends State<MenuPage> with WidgetsBindingObserver {
       if (reading) _readingStatus(document) else _menu.message,
       if (offerOffline && !_menu.busy)
         hasLocalText ? '可按「讀手機原文」離線朗讀。' : '手機未讀到文字。',
-      if (!_photoOnly && hasLocalText && document != null) ...[
+      if (hasLocalText && document != null) ...[
         if (document.readingLimited ||
             document.truncated ||
             document.warnings.isNotEmpty ||
@@ -857,18 +857,37 @@ class _MenuPageState extends State<MenuPage> with WidgetsBindingObserver {
                   },
                   child: const AppText('取消目前操作'),
                 ),
+              if (hasLocalText)
+                FilledButton.icon(
+                  key: const ValueKey('reading-local-primary'),
+                  onPressed: _outputBusy ? _stop : readOriginal,
+                  icon: Icon(
+                    _outputBusy
+                        ? Icons.stop_circle_outlined
+                        : Icons.volume_up_outlined,
+                  ),
+                  label: AppText(_outputBusy ? '停止 App 朗讀' : readLabel),
+                ),
               if (canReadPhoto && !_photoOnly)
                 OutlinedButton.icon(
                   key: const ValueKey('reading-question'),
                   onPressed: _menu.canSearch ? _askPhotoQuestion : null,
                   icon: const Icon(Icons.question_answer_outlined),
-                  label: const AppText('問呢張相'),
+                  label: const AppText('問一下'),
                 ),
-              if (hasLocalText && (!_photoOnly || offerOffline))
-                FilledButton.icon(
-                  onPressed: readOriginal,
-                  icon: const Icon(Icons.volume_up_outlined),
-                  label: AppText(readLabel),
+              if (sections != null && sections.lines.isNotEmpty)
+                ExcludeSemantics(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Text(
+                      sections.lines
+                          .take(4)
+                          .map((line) => line.text)
+                          .join('\n'),
+                      maxLines: 4,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                 ),
               const SizedBox(height: 12),
               FilledButton.icon(
@@ -923,7 +942,7 @@ class _MenuPageState extends State<MenuPage> with WidgetsBindingObserver {
                     child: const AppText('按以上兩項各一份讀出小計'),
                   ),
               ],
-              if (widget.generalReading && _outputBusy)
+              if (widget.generalReading && _outputBusy && !hasLocalText)
                 OutlinedButton(
                   onPressed: _stop,
                   child: const AppText('停止 App 朗讀'),
@@ -965,13 +984,35 @@ class _MenuPageState extends State<MenuPage> with WidgetsBindingObserver {
                             ? null
                             : () => _say(answer.spoken(english), literal: true),
                       ),
-                    if (_photoOnly && hasLocalText && !offerOffline)
-                      ListTile(title: AppText(readLabel), onTap: readOriginal),
-                    if (!_photoOnly && hasLocalText)
+                    if (reading && hasLocalText) ...[
                       ListTile(
                         title: const AppText('找字詞'),
                         onTap: _menu.busy ? null : () => _findWord(document!),
                       ),
+                      ListTile(
+                        title: const AppText('查看本機 OCR 原文'),
+                        onTap: _menu.busy
+                            ? null
+                            : () => showDialog<void>(
+                                context: context,
+                                builder: (dialog) => AlertDialog(
+                                  scrollable: true,
+                                  title: const AppText('本機 OCR 原文'),
+                                  content: SelectableText(
+                                    document!.readingLines
+                                        .map((line) => line.text)
+                                        .join('\n'),
+                                  ),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () => Navigator.pop(dialog),
+                                      child: const AppText('關閉'),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                      ),
+                    ],
                   ],
                 ),
               if (widget.generalReading &&

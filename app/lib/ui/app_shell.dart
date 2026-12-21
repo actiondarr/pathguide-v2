@@ -289,6 +289,7 @@ class _AppShellState extends State<AppShell> {
       onAccount: _openAccount,
       onBack: () => _select(AppSection.home),
       onDeveloperTesting: () => _select(AppSection.developer),
+      onLocalRoutes: _outdoorTracksSupported ? _openRouteManagement : null,
       settings: widget.settings,
     ),
     AppSection.developer => DeveloperTestingPage(
@@ -383,9 +384,11 @@ class SettingsPage extends StatefulWidget {
     super.key,
     this.onBack,
     this.onDeveloperTesting,
+    this.onLocalRoutes,
     required this.settings,
   });
 
+  final VoidCallback? onLocalRoutes;
   final VoidCallback? onBack;
   final VoidCallback? onDeveloperTesting;
   final AppSettings settings;
@@ -494,19 +497,15 @@ class _SettingsPageState extends State<SettingsPage> {
               '調整語言及語速，查看帳號、教學和私隱。',
               style: Theme.of(context).textTheme.bodyMedium,
             ),
-            if (widget.onAccount != null) ...[
-              const SizedBox(height: 16),
-              AccountEntry(onManage: widget.onAccount!),
-            ],
             const SizedBox(height: 16),
             OutlinedButton.icon(
               onPressed: () => showUsageGuide(context),
               icon: const Icon(Icons.help_outline),
               label: const AppText('使用教學'),
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 16),
             _NativeSettingsSection(
-              title: '語音',
+              title: '語音及辨識',
               children: <Widget>[
                 _NativeSettingsRow(
                   key: const ValueKey<String>('speech-speed-row'),
@@ -516,18 +515,68 @@ class _SettingsPageState extends State<SettingsPage> {
                   semanticLabel: '播報速度，目前為 ${settings.speechSpeed.label}',
                   onTap: () => _showSpeechSpeedPicker(context),
                 ),
+                SwitchListTile(
+                  key: const ValueKey('settings-object-speech'),
+                  title: const AppText('自動播報物件'),
+                  value: settings.objectSpeech,
+                  onChanged: settings.setObjectSpeech,
+                ),
+                SwitchListTile(
+                  key: const ValueKey('settings-walking-recognition'),
+                  title: const AppText('導航時辨識'),
+                  value: settings.navigationRecognition,
+                  onChanged: settings.setNavigationRecognition,
+                ),
+                ListTile(
+                  title: const AppText('場景描述詳略'),
+                  subtitle: DropdownButton<SceneDetail>(
+                    isExpanded: true,
+                    value: settings.sceneDetail,
+                    onChanged: (value) {
+                      if (value != null) {
+                        unawaited(settings.setSceneDetail(value));
+                      }
+                    },
+                    items: const [
+                      DropdownMenuItem(
+                        value: SceneDetail.quick,
+                        child: AppText('簡短'),
+                      ),
+                      DropdownMenuItem(
+                        value: SceneDetail.concise,
+                        child: AppText('一般'),
+                      ),
+                      DropdownMenuItem(
+                        value: SceneDetail.detailed,
+                        child: AppText('詳細'),
+                      ),
+                    ],
+                  ),
+                ),
               ],
             ),
-            const SizedBox(height: 24),
-            if (widget.onDeveloperTesting != null) ...[
-              OutlinedButton.icon(
-                onPressed: widget.onDeveloperTesting,
-                icon: const Icon(Icons.science_outlined),
-                label: const AppText('開發測試'),
+            if (widget.onAccount != null) ...[
+              const SizedBox(height: 16),
+              _NativeSettingsSection(
+                title: '帳戶及緊急聯絡人',
+                children: [AccountEntry(onManage: widget.onAccount!)],
               ),
-              const AppText('相機試驗、合成樣例及診斷工具；不提供室內導航。'),
-              const SizedBox(height: 24),
             ],
+            if (widget.onLocalRoutes != null) ...[
+              const SizedBox(height: 16),
+              _NativeSettingsSection(
+                title: '本機資料',
+                children: [
+                  ListTile(
+                    onTap: widget.onLocalRoutes,
+                    leading: const Icon(Icons.folder_outlined),
+                    title: const AppText('錄製路線及管理'),
+                  ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 12),
+            Semantics(header: true, child: const AppText('問題回饋')),
             SwitchListTile(
               title: Text(
                 settings.language == AppLanguage.english
@@ -567,6 +616,15 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ],
             ),
+            if (widget.onDeveloperTesting != null) ...[
+              const SizedBox(height: 24),
+              OutlinedButton.icon(
+                onPressed: widget.onDeveloperTesting,
+                icon: const Icon(Icons.science_outlined),
+                label: const AppText('開發測試'),
+              ),
+              const AppText('相機試驗、合成樣例及診斷工具；不提供室內導航。'),
+            ],
           ],
         ),
       ),
@@ -655,10 +713,10 @@ class _NativeSettingsSection extends StatelessWidget {
             ),
           ),
         ),
-        Container(
-          decoration: BoxDecoration(
-            color: AppColors.surface,
-            border: Border.all(color: AppColors.border),
+        Material(
+          color: AppColors.surface,
+          shape: RoundedRectangleBorder(
+            side: const BorderSide(color: AppColors.border),
             borderRadius: BorderRadius.circular(18),
           ),
           clipBehavior: Clip.antiAlias,

@@ -79,7 +79,28 @@ final class AVRouteCaptureDriver: RouteCaptureDriving {
     }
   }
 
+  // Called on the owning camera's serial session queue only.
+  var hasTorch: Bool {
+    captureSession.inputs.compactMap { ($0 as? AVCaptureDeviceInput)?.device }
+      .contains { $0.hasTorch && $0.isTorchAvailable }
+  }
+
+  @discardableResult
+  func setTorch(_ enabled: Bool) -> Bool {
+    guard let device = captureSession.inputs.compactMap({ ($0 as? AVCaptureDeviceInput)?.device })
+      .first(where: { $0.hasTorch && $0.isTorchAvailable }) else { return false }
+    let mode: AVCaptureDevice.TorchMode = enabled ? .on : .off
+    guard device.isTorchModeSupported(mode) else { return false }
+    do {
+      try device.lockForConfiguration()
+      defer { device.unlockForConfiguration() }
+      device.torchMode = mode
+      return device.torchMode == mode
+    } catch { return false }
+  }
+
   func stop() {
+    setTorch(false)
     if captureSession.isRunning { captureSession.stopRunning() }
     for output in captureSession.outputs {
       (output as? AVCaptureVideoDataOutput)?.setSampleBufferDelegate(nil, queue: nil)

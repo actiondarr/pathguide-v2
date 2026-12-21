@@ -26,6 +26,15 @@ void main() {
       expect(find.text('描述前方'), findsNothing);
       await t.tap(find.byTooltip('設定與使用教學'));
       await t.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('settings-object-speech')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-walking-recognition')),
+        findsOneWidget,
+      );
+      await t.scrollUntilVisible(find.text('開發測試'), 180);
       expect(find.text('開發測試'), findsOneWidget);
       expect(find.text('未來功能'), findsNothing);
       expect(find.text('模型與下載'), findsNothing);
@@ -37,6 +46,30 @@ void main() {
       await t.pumpWidget(const SizedBox());
     },
   );
+  testWidgets(
+    'settings switches affect the real speech and navigation preferences',
+    (t) async {
+      final settings = AppSettings.memory();
+      await t.pumpWidget(PathGuideApp(settings: settings));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('設定與使用教學'));
+      await t.pumpAndSettle();
+      expect(settings.objectSpeech, isTrue);
+      expect(settings.navigationRecognition, isTrue);
+      for (final key in [
+        'settings-object-speech',
+        'settings-walking-recognition',
+      ]) {
+        final target = find.byKey(ValueKey(key));
+        await t.ensureVisible(target);
+        await t.tap(target);
+        await t.pumpAndSettle();
+      }
+      expect(settings.objectSpeech, isFalse);
+      expect(settings.navigationRecognition, isFalse);
+    },
+  );
+
   testWidgets('reading opens directly even on first use', (t) async {
     await t.pumpWidget(PathGuideApp(settings: AppSettings.memory()));
     await t.pumpAndSettle();
