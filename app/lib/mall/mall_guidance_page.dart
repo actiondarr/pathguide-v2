@@ -3,6 +3,7 @@ import 'dart:async';
 import '../ui/guide_live_question.dart';
 import '../ui/guide_scene_action.dart';
 import '../ui/guide_design.dart';
+import '../ui/guide_reading.dart';
 
 import 'dart:typed_data';
 
@@ -42,6 +43,7 @@ class MallGuidancePage extends StatefulWidget {
     this.visionFactory,
     this.sharedCamera,
     this.onEntranceVerified,
+    this.onFinished,
   });
 
   final AppSettings settings;
@@ -51,7 +53,7 @@ class MallGuidancePage extends StatefulWidget {
   final WidgetBuilder? previewBuilder;
   final bool recognize;
   final MallCamera? sharedCamera;
-  final VoidCallback? onEntranceVerified;
+  final VoidCallback? onEntranceVerified, onFinished;
   final VisionSource Function(RouteObjectFeed)? visionFactory;
 
   @override
@@ -60,7 +62,7 @@ class MallGuidancePage extends StatefulWidget {
 
 class _MallGuidancePageState extends State<MallGuidancePage>
     with WidgetsBindingObserver, RouteSpeech<MallGuidancePage> {
-  late MallSavedMap _saved = widget.saved;
+  late final MallSavedMap _saved = widget.saved;
   late final _navigation = MallNavigation(
     _saved.map,
     startId: widget.startId,
@@ -174,8 +176,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   bool _helpOpen = false;
   Future<bool>? _helpStop;
   final _recoveryFocus = FocusNode(debugLabel: 'indoor guidance recovery');
-  bool _polling = false, _wasRunning = false, _ending = false, _saving = false;
-  String? _walkingStatus, _unsavedClosure;
+  bool _polling = false, _wasRunning = false, _ending = false, _reading = false;
+  String? _walkingStatus;
   @override
   bool get speechAllowed => !_helpOpen && !_ending && _foreground;
   AppSettings get settings => widget.settings;
@@ -530,40 +532,33 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     };
   }
 
-  Future<void> _block(String id) async {
-    setState(() => _unsavedClosure = id);
+  void _block(String id) {
     _navigation.blockPassage(id, now: _camera.now);
     _refresh();
-    await _saveClosure();
   }
 
-  Future<void> _saveClosure() async {
-    final id = _unsavedClosure;
-    if (id == null || _saving) return;
-    setState(() => _saving = true);
+  Future<void> _readDuringTrip() async {
+    if (_reading || _ending) return;
+    _reading = true;
     try {
-      final saved = await widget.store.setPassageStatus(
-        _saved,
-        id,
-        blocked: true,
+      await openReadingDuringGuidance(
+        context: context,
+        settings: settings,
+        prepare: () async {
+          _pauseForHelp();
+          await _voice.stop();
+          await _vision.setRunning(false);
+          return await _helpStop == true;
+        },
+        onReturn: _closeHelp,
       );
-      if (mounted) {
-        setState(() {
-          _saved = saved;
-          _unsavedClosure = null;
-        });
-        _navigation.updatePassages(saved.map, now: _camera.now);
-        _refresh();
-      }
-    } catch (_) {
-      // The live navigation engine already excludes this passage.
     } finally {
-      if (mounted) setState(() => _saving = false);
+      _reading = false;
     }
   }
 
   Future<void> _back() async {
-    if (_ending || _saving) return;
+    if (_ending) return;
     if (_displayCue.kind == MallCueKind.arrived) return _end();
     _pauseForHelp();
     final end = await showDialog<bool>(
@@ -592,8 +587,10 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     }
   }
 
+  bool _arrivalCompletion = false;
   Future<void> _end() async {
-    if (_ending || _saving) return;
+    if (_ending) return;
+    _arrivalCompletion |= _displayCue.kind == MallCueKind.arrived;
     setState(() => _ending = true);
     _syncVision();
     _navigation.end();
@@ -604,16 +601,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       setState(() => _ending = false);
       return;
     }
-    if (_unsavedClosure case final id?) {
-      _saved = MallSavedMap(
-        _saved.map.withPassageStatus(id, blocked: true),
-        _saved.version,
-        _saved.revision,
-        _saved.views,
-        _saved.media,
-      );
-    }
     Navigator.of(context).pop(_saved);
+    if (_arrivalCompletion) widget.onFinished?.call();
   }
 
   Widget _activeCameraStage({
@@ -764,14 +753,21 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                 ),
                 child: Text(t('重聽上次確認位置', 'Repeat last confirmed position')),
               ),
-            if (report != null && _unsavedClosure == null)
+            if (report != null)
               OutlinedButton(
                 onPressed: () {
                   Navigator.pop(sheetContext);
-                  unawaited(_block(report.id));
+                  _block(report.id);
                 },
-                child: Text(t('回報路段封閉', 'Report a passage closure')),
+                child: Text(t('避開路段，只限今次', 'Avoid passage for this trip')),
               ),
+            OutlinedButton(
+              onPressed: () {
+                Navigator.pop(sheetContext);
+                unawaited(_readDuringTrip());
+              },
+              child: Text(t('用智能閱讀', 'Open smart reading')),
+            ),
             TextButton(
               onPressed: () => Navigator.pop(sheetContext),
               child: Text(t('關閉', 'Close')),
@@ -789,10 +785,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       RouteCaptureStatus.stopping,
     ].contains(_camera.status);
     final cameraStatus = mallCameraStatus(settings, _camera.status);
-    final reportId = _navigation.passageToReport;
-    final report = _saved.map.segments[reportId];
-    final last = _navigation.lastConfirmed;
-    final arrived = _displayCue.kind == MallCueKind.arrived;
+    final arrived =
+        _arrivalCompletion || _displayCue.kind == MallCueKind.arrived;
     final recoverWithCamera =
         _camera.running &&
         !_invalidRoute &&
@@ -860,7 +854,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
               ),
               if (arrived)
                 FilledButton(
-                  onPressed: _ending || _saving ? null : _end,
+                  onPressed: _ending ? null : _end,
                   child: Text(t('完成導航', 'Finish guidance')),
                 ),
               if (recoverWithCamera || recoverWithoutCamera)
@@ -935,16 +929,6 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                       },
                       child: Text(t('重新辨認位置', 'Recheck position')),
                     ),
-                  if (report != null && _unsavedClosure == null)
-                    OutlinedButton(
-                      onPressed: () => _block(report.id),
-                      child: Text(
-                        t(
-                          '標記 ${_saved.map.nodes[report.fromId]!.name} 至 ${_saved.map.nodes[report.toId]!.name} 封閉',
-                          'Mark ${_saved.map.nodes[report.fromId]!.name} to ${_saved.map.nodes[report.toId]!.name} closed',
-                        ),
-                      ),
-                    ),
                 ],
                 OutlinedButton(
                   onPressed: () =>
@@ -952,22 +936,11 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                   child: Text(t('暫停室內導航', 'Pause indoor navigation')),
                 ),
               ],
-              OutlinedButton(
-                onPressed: () => say(
-                  [
-                    if (last != null)
-                      t(
-                        '最近確認位置係 ${last.name}。',
-                        'Last confirmed position was ${last.name}.',
-                      )
-                    else
-                      t('暫時未確認你喺邊。', 'Your position has not been confirmed.'),
-                    if (_navigation.visibleSign case final sign?)
-                      t('鏡頭見到店招 $sign。', 'The camera sees the sign $sign.'),
-                  ].join(' '),
+              if (!arrived)
+                OutlinedButton(
+                  onPressed: _showGuideOptions,
+                  child: Text(t('更多操作', 'More actions')),
                 ),
-                child: Text(t('重聽上次確認位置', 'Repeat last confirmed position')),
-              ),
               if (_camera.running)
                 ListenableBuilder(
                   listenable: _vision,
@@ -993,21 +966,9 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                     ],
                   ),
                 ),
-              if (_unsavedClosure != null) ...[
-                Text(
-                  t(
-                    '封路紀錄未能儲存。請重試，保留到下次開 App。',
-                    'The closure could not be saved. Retry to retain it after reopening the app.',
-                  ),
-                ),
-                OutlinedButton(
-                  onPressed: _saving ? null : _saveClosure,
-                  child: Text(t('重試儲存封路', 'Retry saving closure')),
-                ),
-              ],
               if (!arrived)
                 FilledButton(
-                  onPressed: _ending || _saving ? null : _end,
+                  onPressed: _ending ? null : _end,
                   child: Text(
                     !_entered && widget.onEntranceVerified != null
                         ? t('返回戶外行程', 'Return to outdoor trip')

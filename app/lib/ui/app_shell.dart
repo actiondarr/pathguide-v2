@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../l10n/app_language.dart';
 
 import 'package:flutter/material.dart';
@@ -138,7 +140,11 @@ class _AppShellState extends State<AppShell> {
           child: ListView(
             padding: const EdgeInsets.all(20),
             children: [
-              OutdoorRouteList(settings: widget.settings, showHeading: false),
+              OutdoorRouteList(
+                settings: widget.settings,
+                showHeading: false,
+                onFinished: _finishAndGoHome,
+              ),
             ],
           ),
         ),
@@ -179,7 +185,11 @@ class _AppShellState extends State<AppShell> {
 
   void _openIndoorNavigation() => Navigator.of(context).push<void>(
     MaterialPageRoute(
-      builder: (_) => MallPage(settings: widget.settings, management: false),
+      builder: (_) => MallPage(
+        settings: widget.settings,
+        management: false,
+        onFinished: _finishAndGoHome,
+      ),
     ),
   );
 
@@ -199,9 +209,17 @@ class _AppShellState extends State<AppShell> {
           initialPlan: plan,
           fromOutdoor: true,
           recognize: recognize,
+          onFinished: _finishAndGoHome,
         ),
       ),
     );
+  }
+
+  void _finishAndGoHome() {
+    if (!mounted) return;
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    _navigationTask = false;
+    unawaited(_select(AppSection.home));
   }
 
   void _openAccount() => setState(() => _accountVisible = true);
@@ -234,6 +252,7 @@ class _AppShellState extends State<AppShell> {
       chooseIndoor: _outdoorTracksSupported ? _chooseIndoor : null,
       onIndoor: _outdoorTracksSupported ? _continueIndoor : null,
       onRecordedRoutes: _outdoorTracksSupported ? _openOutdoorLibrary : null,
+      onFinished: _finishAndGoHome,
       onTaskChanged: (active) => _navigationTask = active,
       speechSuspended: _confirmingNavigationExit,
       onBack: () => _select(AppSection.navigation),

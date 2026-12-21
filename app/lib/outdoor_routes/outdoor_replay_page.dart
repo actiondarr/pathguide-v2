@@ -3,6 +3,7 @@ import 'dart:async';
 import '../ui/guide_live_question.dart';
 import '../ui/app_theme.dart';
 import '../ui/guide_design.dart';
+import '../ui/guide_reading.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
@@ -44,11 +45,13 @@ class OutdoorReplayPage extends OutdoorRoutePage {
     super.wallClock,
     this.visionFactory,
     this.preview,
+    this.onFinished,
   });
 
   final RouteSnapshot snapshot;
   final VisionSource Function()? visionFactory;
   final Widget? preview;
+  final VoidCallback? onFinished;
 
   @override
   State<OutdoorReplayPage> createState() => _OutdoorReplayPageState();
@@ -810,7 +813,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     ],
   );
 
-  Future<void> _back() async {
+  Future<void> _back({bool finished = false}) async {
     if (_leaving) return;
     _leaving = true;
     _clearHeading();
@@ -820,7 +823,30 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       _syncVision(),
       if (_playing != null) _stopAudio(),
     ]);
-    if (mounted) Navigator.pop(context);
+    if (mounted) {
+      Navigator.pop(context);
+      if (finished) widget.onFinished?.call();
+    }
+  }
+
+  bool _reading = false;
+  Future<void> _readDuringTrip() async {
+    if (_reading || _leaving || _replay == null) return;
+    _reading = true;
+    try {
+      await openReadingDuringGuidance(
+        context: context,
+        settings: settings,
+        prepare: () async {
+          _pause();
+          await Future.wait([setLocating(false), _voice.stop(), _syncVision()]);
+          return true;
+        },
+        onReturn: () => focusGuidanceRecovery(_recoveryFocus),
+      );
+    } finally {
+      _reading = false;
+    }
   }
 
   final _recoveryFocus = FocusNode(debugLabel: 'recorded walk recovery');
@@ -1005,6 +1031,13 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
           if (_sceneRequested || _scene.preparationCode != null)
             Text(_localized(_scene.status)),
           OutlinedButton(
+            onPressed: () {
+              Navigator.pop(sheetContext);
+              unawaited(_readDuringTrip());
+            },
+            child: Text(tr('用智能閱讀', 'Open smart reading')),
+          ),
+          OutlinedButton(
             onPressed: () => Navigator.pop(sheetContext),
             child: Text(tr('關閉', 'Close')),
           ),
@@ -1085,6 +1118,11 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                   Semantics(
                     liveRegion: true,
                     child: Text(_fallbackAnnouncement!),
+                  ),
+                if (state == OutdoorReplayState.arrived)
+                  FilledButton(
+                    onPressed: () => _back(finished: true),
+                    child: Text(tr('完成重行', 'Finish replay')),
                   ),
                 if (state != OutdoorReplayState.arrived) ...[
                   if (state == OutdoorReplayState.checkingDirection &&

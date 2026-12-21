@@ -12,8 +12,10 @@ class OutdoorRouteList extends StatefulWidget {
     this.showHeading = true,
     this.openStore,
     this.replayBuilder,
+    this.onFinished,
   });
   final AppSettings settings;
+  final VoidCallback? onFinished;
   final bool showHeading;
   final Widget Function(RouteSnapshot)? replayBuilder;
   final Future<OutdoorRouteStore> Function()? openStore;
@@ -72,7 +74,11 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
         MaterialPageRoute(
           builder: (_) =>
               widget.replayBuilder?.call(snapshot) ??
-              OutdoorReplayPage(settings: widget.settings, snapshot: snapshot),
+              OutdoorReplayPage(
+                settings: widget.settings,
+                snapshot: snapshot,
+                onFinished: widget.onFinished,
+              ),
         ),
       );
     } catch (_) {

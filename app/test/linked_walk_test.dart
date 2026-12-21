@@ -75,12 +75,13 @@ void main() {
     'cancel',
     'closure',
     'entrance only',
+    'temporary closure',
   ]) {
     final enabled = scenario == 'lift';
     testWidgets(
       enabled || scenario == 'same floor'
           ? 'zero taps after start through gate, fork and door ($scenario)'
-          : 'no stale directions after $scenario at the gate',
+          : 'no stale directions after $scenario',
       (t) async {
         t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
         t.view.physicalSize = const Size(500, 1100);
@@ -121,6 +122,7 @@ void main() {
         }
         if (!enabled) await settings.setNavigationRecognition(false);
         final cameras = <Camera>[];
+        var finishedTrips = 0;
         final grid = File(
           'test/fixtures/route_camera/synthetic-detail-grid.jpg',
         ).readAsBytesSync();
@@ -198,6 +200,7 @@ void main() {
               home: Scaffold(
                 body: NavigationPage(
                   settings: settings,
+                  onFinished: () => finishedTrips++,
                   controller: nav,
                   speech: gps.SilentSpeech(),
                   speaker: gps.RecordingNavigationSpeaker(),
@@ -345,6 +348,20 @@ void main() {
           expect(spoken.where((s) => s.contains('開始去')), hasLength(1));
           await frame(2, 3);
           await frame(3, 6);
+          if (scenario == 'temporary closure') {
+            await tapLabel(t, '更多操作');
+            await tapLabel(t, '避開路段，只限今次');
+            expect(spoken.last, contains('方向提示已暫停'));
+            final reopened = await t.runAsync(() => store.readCurrent(d.id));
+            expect(
+              reopened!.map.segments.values.any((edge) => edge.blocked),
+              isFalse,
+            );
+            await t.pumpWidget(const SizedBox());
+            await t.pumpAndSettle();
+            await t.runAsync(service.stream.close);
+            return;
+          }
           if (enabled) {
             expect(spoken.last, contains('左轉'));
             await frame(11, 9);
@@ -372,6 +389,12 @@ void main() {
           expect(settings.navigationRecognition, enabled);
           expect(find.widgetWithText(FilledButton, '完成導航'), findsOneWidget);
           expect(find.widgetWithText(OutlinedButton, '再確認入口'), findsOneWidget);
+          expect(finishedTrips, 0);
+          await tapLabel(t, '完成導航');
+          await t.pumpAndSettle();
+          expect(finishedTrips, 1);
+          expect(find.byType(MallGuidancePage), findsNothing);
+          expect(native.calls, contains('stop'));
         }
         await t.pumpWidget(const SizedBox());
         await t.pumpAndSettle();

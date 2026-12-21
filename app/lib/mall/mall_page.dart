@@ -34,6 +34,7 @@ class MallPage extends StatefulWidget {
     this.recognize = true,
     this.initialPlan,
     this.previewBuilder,
+    this.onFinished,
   });
 
   final AppSettings settings;
@@ -42,6 +43,7 @@ class MallPage extends StatefulWidget {
   final bool fromOutdoor, recognize;
   final MallPlan? initialPlan;
   final WidgetBuilder? previewBuilder;
+  final VoidCallback? onFinished;
 
   @override
   State<MallPage> createState() => _MallPageState();
@@ -248,6 +250,7 @@ class _MallPageState extends State<MallPage> {
             store: store,
             initial: saved,
             previewBuilder: widget.previewBuilder,
+            onFinished: widget.onFinished,
           ),
         ),
       );
@@ -615,6 +618,7 @@ class _MallSearchPage extends StatefulWidget {
     required this.store,
     required this.initial,
     this.previewBuilder,
+    this.onFinished,
   });
   final AppSettings settings;
   final MallStore store;
@@ -624,6 +628,7 @@ class _MallSearchPage extends StatefulWidget {
   final bool Function() takeRecognitionPreference;
   final MallPlan? initialPlan;
   final WidgetBuilder? previewBuilder;
+  final VoidCallback? onFinished;
 
   @override
   State<_MallSearchPage> createState() => _MallSearchPageState();
@@ -724,22 +729,36 @@ class _MallSearchPageState extends State<_MallSearchPage> {
           startId: _start,
           shopId: shop.id,
           previewBuilder: widget.previewBuilder,
+          onFinished: widget.onFinished,
         ),
       ),
     );
     _update(saved);
   }
 
-  Future<void> _reopen(MallSegment segment) async {
+  Future<void> _managePassage(MallSegment segment) async {
+    final blocked = !segment.blocked;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(t('重新開放呢個方向？', 'Reopen this direction?')),
+        title: Text(
+          blocked
+              ? t(
+                  '將呢個方向標為長期封閉？',
+                  'Mark this direction closed for future trips?',
+                )
+              : t('重新開放呢個方向？', 'Reopen this direction?'),
+        ),
         content: Text(
-          t(
-            '請先到現場核實由 ${_map.nodes[segment.fromId]!.name} 至 ${_map.nodes[segment.toId]!.name} 可以通行。',
-            'Verify on site that the passage from ${_map.nodes[segment.fromId]!.name} to ${_map.nodes[segment.toId]!.name} is open.',
-          ),
+          blocked
+              ? t(
+                  '請先到現場確認呢個方向唔可以通行。設定只影響呢個方向，並會保留到之後嘅行程。',
+                  'Verify the closure on site. Only this direction will be excluded from future trips.',
+                )
+              : t(
+                  '請先到現場核實由 ${_map.nodes[segment.fromId]!.name} 至 ${_map.nodes[segment.toId]!.name} 可以通行。',
+                  'Verify on site that the passage from ${_map.nodes[segment.fromId]!.name} to ${_map.nodes[segment.toId]!.name} is open.',
+                ),
         ),
         actions: [
           TextButton(
@@ -748,7 +767,11 @@ class _MallSearchPageState extends State<_MallSearchPage> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: Text(t('已核實開放', 'Verified open')),
+            child: Text(
+              blocked
+                  ? t('已核實封閉', 'Verified closed')
+                  : t('已核實開放', 'Verified open'),
+            ),
           ),
         ],
       ),
@@ -756,7 +779,11 @@ class _MallSearchPageState extends State<_MallSearchPage> {
     if (!mounted || confirmed != true) return;
     try {
       _update(
-        await widget.store.setPassageStatus(_saved, segment.id, blocked: false),
+        await widget.store.setPassageStatus(
+          _saved,
+          segment.id,
+          blocked: blocked,
+        ),
       );
     } catch (_) {
       if (!mounted) return;
@@ -911,19 +938,26 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                 child: Text(t('補錄本商場', 'Extend this mall map')),
               ),
             if (!widget.planning && widget.management)
-              for (final segment in _map.segments.values.where(
-                (edge) => edge.blocked,
-              ))
-                ListTile(
-                  title: Text(
-                    t(
-                      '${_map.nodes[segment.fromId]!.name} 至 ${_map.nodes[segment.toId]!.name} 已封閉',
-                      '${_map.nodes[segment.fromId]!.name} to ${_map.nodes[segment.toId]!.name} is closed',
+              ExpansionTile(
+                title: Text(t('管理定向路段', 'Manage directed passages')),
+                children: [
+                  for (final segment in _map.segments.values)
+                    ListTile(
+                      title: Text(
+                        '\${_map.nodes[segment.fromId]!.name} → \${_map.nodes[segment.toId]!.name}',
+                      ),
+                      subtitle: Text(
+                        segment.blocked
+                            ? t(
+                                '已封閉，核實後重新開放',
+                                'Closed. Verify before reopening.',
+                              )
+                            : t('已開放，核實後標為封閉', 'Open. Verify before closing.'),
+                      ),
+                      onTap: () => _managePassage(segment),
                     ),
-                  ),
-                  subtitle: Text(t('核實後重新開放', 'Reopen after checking')),
-                  onTap: () => _reopen(segment),
-                ),
+                ],
+              ),
           ],
         ),
       ),

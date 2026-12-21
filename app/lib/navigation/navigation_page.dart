@@ -10,6 +10,7 @@ import '../ui/guide_live_question.dart';
 import '../ui/guide_scene_action.dart';
 import '../ui/app_theme.dart';
 import '../ui/guide_design.dart';
+import '../ui/guide_reading.dart';
 
 import 'dart:io' show Platform;
 
@@ -62,8 +63,9 @@ class NavigationPage extends StatefulWidget {
     this.speechSuspended = false,
     this.onBack,
     this.onRecordedRoutes,
+    this.onFinished,
   });
-  final VoidCallback? onBack, onRecordedRoutes;
+  final VoidCallback? onBack, onRecordedRoutes, onFinished;
   final Future<MallPlan?> Function()? chooseIndoor;
   final void Function(MallPlan?, bool recognize)? onIndoor;
   final AppSettings settings;
@@ -430,6 +432,7 @@ class _NavigationPageState extends State<NavigationPage>
             visionFactory: widget.visionFactory == null
                 ? null
                 : (_) => widget.visionFactory!(),
+            onFinished: widget.onFinished,
             onEntranceVerified: () {
               if (!mounted ||
                   entered ||
@@ -849,6 +852,7 @@ class _NavigationPageState extends State<NavigationPage>
     _syncRecognition();
     unawaited(_stop());
     final session = _nav.session;
+    final confirmingArrival = _nav.canConfirmEntrance;
     final offerIndoor =
         _target == null && widget.onIndoor != null && _nav.canConfirmEntrance;
     bool validEntrance() =>
@@ -889,7 +893,7 @@ class _NavigationPageState extends State<NavigationPage>
               ),
             FilledButton(
               onPressed: () => Navigator.pop(context, _EndChoice.finish),
-              child: const AppText('確認結束'),
+              child: AppText(confirmingArrival ? '完成導航' : '確認結束'),
             ),
           ],
         ),
@@ -921,6 +925,8 @@ class _NavigationPageState extends State<NavigationPage>
           _nav.state == NavigationState.idle &&
           ModalRoute.of(context)?.isCurrent == true) {
         widget.onIndoor?.call(plan, recognize);
+      } else if (!indoor && confirmingArrival) {
+        widget.onFinished?.call();
       }
     } else if (_nav.hasTask) {
       await _say(_repeatInstruction());
@@ -1227,6 +1233,29 @@ class _NavigationPageState extends State<NavigationPage>
     await Future.wait([_stop(), _nav.pause()]);
   }
 
+  bool _reading = false;
+  Future<void> _readDuringTrip() async {
+    if (_reading || _crossing || !_nav.hasTask) return;
+    _reading = true;
+    try {
+      await openReadingDuringGuidance(
+        context: context,
+        settings: widget.settings,
+        prepare: () async {
+          if (_crossing || !_nav.hasTask) return false;
+          final camera = _walkingCamera;
+          final stopped = camera?.stop();
+          await _pause();
+          await _recognition.setRunning(false);
+          return stopped == null || await stopped;
+        },
+        onReturn: () => focusGuidanceRecovery(_recoveryFocus),
+      );
+    } finally {
+      _reading = false;
+    }
+  }
+
   Future<void> _retryGuidance() async {
     if (mounted && _foreground) await _nav.start();
   }
@@ -1455,6 +1484,10 @@ class _NavigationPageState extends State<NavigationPage>
                       },
               ),
           ],
+          _button(_text('用智能閱讀', 'Open smart reading'), () {
+            Navigator.pop(sheetContext);
+            unawaited(_readDuringTrip());
+          }),
           _button('目前位置', _nav.busy ? null : _position),
           _button('關閉', () => Navigator.of(sheetContext).pop()),
         ],
