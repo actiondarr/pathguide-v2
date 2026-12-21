@@ -100,6 +100,7 @@ class _NavigationPageState extends State<NavigationPage>
   MallPlan? _indoor;
   Place? _plannedFor;
   List<MallDestination> _shops = const [];
+  final _recoveryFocus = FocusNode(debugLabel: 'outdoor guidance recovery');
   MallDestination? _target;
   MallGate? _gate;
   Place? _via;
@@ -134,6 +135,26 @@ class _NavigationPageState extends State<NavigationPage>
       }
       return 0;
     }
+  }
+
+  String _shopCoverage(MallDestination target) {
+    final gates = target.map.gates.values;
+    if (gates.isEmpty) {
+      return _text(
+        '未有已錄入口，不能由戶外接續',
+        'No recorded entrance for outdoor transfer',
+      );
+    }
+    if (!gates.any(target.reachable)) {
+      return _text(
+        '只到商場入口，未有到店路線',
+        'Mall entrance only; no recorded path to the shop',
+      );
+    }
+    return _text(
+      '有已錄到店路線，選擇後核對入口',
+      'Recorded path to shop; entrance checked after selection',
+    );
   }
 
   Future<void> _chooseShop(MallDestination target) async {
@@ -864,28 +885,34 @@ class _NavigationPageState extends State<NavigationPage>
     unawaited(_speech.cancel());
     _speech.dispose();
     _query.dispose();
+    _recoveryFocus.dispose();
     super.dispose();
   }
 
-  Widget _button(String text, VoidCallback? action, {bool primary = false}) =>
-      Padding(
-        padding: const EdgeInsets.symmetric(vertical: 5),
-        child: primary
-            ? FilledButton(
-                onPressed: action,
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size.fromHeight(56),
-                ),
-                child: AppText(text),
-              )
-            : OutlinedButton(
-                onPressed: action,
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size.fromHeight(56),
-                ),
-                child: AppText(text),
-              ),
-      );
+  Widget _button(
+    String text,
+    VoidCallback? action, {
+    bool primary = false,
+    FocusNode? focusNode,
+  }) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 5),
+    child: primary
+        ? FilledButton(
+            focusNode: focusNode,
+            onPressed: action,
+            style: FilledButton.styleFrom(
+              minimumSize: const Size.fromHeight(56),
+            ),
+            child: AppText(text),
+          )
+        : OutlinedButton(
+            onPressed: action,
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size.fromHeight(56),
+            ),
+            child: AppText(text),
+          ),
+  );
 
   bool get _canChooseDestination =>
       !_nav.busy && !_listening && !_choosing && !_crossing;
@@ -988,6 +1015,11 @@ class _NavigationPageState extends State<NavigationPage>
                   ),
                   NavigationHelpButton(
                     pause: _pauseForHelp,
+                    onClose: () {
+                      if (mounted && _foreground) {
+                        focusGuidanceRecovery(_recoveryFocus);
+                      }
+                    },
                     resumeHint: '關閉求助後，按「繼續導航」重新定位。',
                   ),
                 ],
@@ -1000,10 +1032,11 @@ class _NavigationPageState extends State<NavigationPage>
                 nav.locationStatus,
                 key: const ValueKey('navigation-location-status'),
               ),
-              if (paused || failed)
+              if (paused || failed || poor)
                 _button(
                   paused ? '繼續導航' : '重新定位並繼續',
-                  nav.busy || _crossing ? null : nav.start,
+                  nav.busy || _crossing ? null : _retryGuidance,
+                  focusNode: _recoveryFocus,
                   primary: true,
                 )
               else
@@ -1011,16 +1044,8 @@ class _NavigationPageState extends State<NavigationPage>
                   children: [
                     Expanded(
                       child: _button(
-                        poor
-                            ? '重新定位'
-                            : nearby
-                            ? '重播到達提示'
-                            : '重播下一步',
-                        nav.busy
-                            ? null
-                            : poor
-                            ? _retryGuidance
-                            : () => _say(_repeatInstruction()),
+                        nearby ? '重播到達提示' : '重播下一步',
+                        nav.busy ? null : () => _say(_repeatInstruction()),
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -1191,17 +1216,18 @@ class _NavigationPageState extends State<NavigationPage>
                   for (final target in _shops)
                     ListTile(
                       title: Text(target.label),
-                      subtitle: Text(
-                        target.map.gates.isEmpty
-                            ? _text('未有已連接入口', 'No linked entrance')
-                            : _text('已錄商場', 'Recorded mall'),
-                      ),
+                      subtitle: Text(_shopCoverage(target)),
                       onTap: _destinationTap(() => _chooseShop(target)),
                     ),
                   for (final result in nav.results)
                     ListTile(
                       title: Text(result.name),
-                      subtitle: Text(result.address),
+                      subtitle: Text(
+                        [
+                          result.address,
+                          _text('戶外步行', 'Outdoor walking'),
+                        ].where((part) => part.isNotEmpty).join(' · '),
+                      ),
                       onTap: _destinationTap(() => nav.select(result)),
                     ),
                 ],
@@ -1244,13 +1270,6 @@ class _NavigationPageState extends State<NavigationPage>
                         }),
                       ),
                   ],
-                  if (_via == null &&
-                      widget.chooseIndoor != null &&
-                      nav.state == NavigationState.preview)
-                    _button(
-                      _indoor == null ? '預選室內路線' : '更改室內路線',
-                      _listening ? null : _planIndoor,
-                    ),
                   if (route != null) ...[
                     if (_target != null)
                       Text(
@@ -1309,6 +1328,24 @@ class _NavigationPageState extends State<NavigationPage>
                         primary: true,
                       ),
                   ],
+                  if (_via == null &&
+                      widget.chooseIndoor != null &&
+                      nav.state == NavigationState.preview)
+                    ExpansionTile(
+                      key: ValueKey(('manual-indoor', place.id)),
+                      title: Text(
+                        _text(
+                          '其他選項：手動接續室內',
+                          'Other options: manual indoor transfer',
+                        ),
+                      ),
+                      children: [
+                        _button(
+                          _indoor == null ? '預選室內路線' : '更改室內路線',
+                          _listening ? null : _planIndoor,
+                        ),
+                      ],
+                    ),
                   if (_via == null)
                     _button(
                       '收藏目的地',

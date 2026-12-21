@@ -796,8 +796,11 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     if (mounted) Navigator.pop(context);
   }
 
+  final _recoveryFocus = FocusNode(debugLabel: 'recorded walk recovery');
+
   @override
   void dispose() {
+    _recoveryFocus.dispose();
     _leaving = true;
     _clearHeading();
     settings.removeListener(_settingsChanged);
@@ -832,7 +835,10 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                   _pause();
                 },
                 onClose: () {
-                  if (mounted && !_leaving) unawaited(_voice.suspend(false));
+                  if (mounted && !_leaving) {
+                    unawaited(_voice.suspend(false));
+                    focusGuidanceRecovery(_recoveryFocus);
+                  }
                 },
                 resumeHint: '關閉求助後，按「繼續重行」重新定位。',
               ),
@@ -859,6 +865,12 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
               if (replay == null && _showStartNotes) _startClues(),
               if (replay != null && state != null) ...[
                 Text(_status(state)),
+                if (state == OutdoorReplayState.paused)
+                  FilledButton(
+                    focusNode: _recoveryFocus,
+                    onPressed: _begin,
+                    child: Text(tr('繼續重行', 'Resume replay')),
+                  ),
                 if (_fallbackAnnouncement != null &&
                     _fallbackAnnouncement != _headingMessage &&
                     context.needsLiveRegion)
@@ -940,16 +952,11 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                     onPressed: _back,
                     child: Text(tr('結束重行', 'End replay')),
                   ),
-                  OutlinedButton(
-                    onPressed: state == OutdoorReplayState.paused
-                        ? _begin
-                        : _pause,
-                    child: Text(
-                      state == OutdoorReplayState.paused
-                          ? tr('繼續重行', 'Resume replay')
-                          : tr('暫停', 'Pause'),
+                  if (state != OutdoorReplayState.paused)
+                    OutlinedButton(
+                      onPressed: _pause,
+                      child: Text(tr('暫停', 'Pause')),
                     ),
-                  ),
                 ],
                 if (const {
                   OutdoorReplayState.wrongStart,

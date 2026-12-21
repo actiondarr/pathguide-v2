@@ -718,8 +718,8 @@ class _MallRecordPageState extends State<MallRecordPage> {
           ),
         if (draft.hasApproach) ...[
           _nextStep(
-            '接近位置已記錄。請行到分叉或目的地後停低，保持原本行走方向。',
-            'Approach position recorded. Stop at the junction or destination and keep facing the way you approached.',
+            '已拍到達前嘅畫面。依家行到地標、分叉或店門停低，手機保持行近時嘅方向。',
+            'Approach view captured. Walk to the landmark, junction or shop entrance, stop and keep facing the way you approached.',
           ),
           Text(_destinationPhotoHint),
           Row(
@@ -727,16 +727,16 @@ class _MallRecordPageState extends State<MallRecordPage> {
             children: [
               Expanded(
                 child: _button(
-                  '記錄分叉',
-                  'Record junction',
+                  '記錄地標或分叉',
+                  'Record landmark or junction',
                   () => _point(MallPointKind.waypoint),
                   filled: true,
                 ),
               ),
               Expanded(
                 child: _button(
-                  '記錄目的地',
-                  'Record destination',
+                  '拍攝目的地店門',
+                  'Capture destination entrance',
                   () => _point(MallPointKind.door),
                   filled: true,
                 ),
@@ -745,8 +745,8 @@ class _MallRecordPageState extends State<MallRecordPage> {
           ),
         ] else ...[
           _nextStep(
-            '離分叉或目的地仲有幾步時，向前拍攝，記錄接近位置。',
-            'A few steps before the junction or destination, point the camera forward to record the approach position.',
+            '到地標、分叉或店門前幾步停低，手機向前。先拍到達前嘅畫面，未到點住。',
+            'Stop a few steps before the landmark, junction or shop entrance. Aim forward and capture the approach view before reaching it.',
           ),
           _button(
             '記錄接近位置',
@@ -756,8 +756,8 @@ class _MallRecordPageState extends State<MallRecordPage> {
           ),
           Text(
             t(
-              '長走廊可用固定地標分段。拍接近位置，再喺地標記錄分叉，下一段選直行。',
-              'For long corridors, record the approach and use a fixed landmark as a junction. Continue straight.',
+              '長走廊可用固定地標分段。到地標時揀「記錄地標或分叉」，如果唔使轉彎，下一段揀「直行」。',
+              'Use fixed landmarks to divide a long corridor. At the landmark, choose Record landmark or junction. If there is no turn, choose Straight.',
             ),
           ),
         ],

@@ -143,6 +143,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   late Timer _timer;
   bool _helpOpen = false;
   Future<bool>? _helpStop;
+  final _recoveryFocus = FocusNode(debugLabel: 'indoor guidance recovery');
   bool _polling = false, _wasRunning = false, _ending = false, _saving = false;
   String? _walkingStatus, _unsavedClosure;
   @override
@@ -191,6 +192,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
 
   @override
   void dispose() {
+    _recoveryFocus.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _timer.cancel();
     _ending = true;
@@ -240,6 +242,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     if (state == AppLifecycleState.resumed &&
         mounted &&
         _displayCue.kind == MallCueKind.cameraPaused) {
+      focusGuidanceRecovery(_recoveryFocus);
       unawaited(say(_message(_displayCue)));
     }
   }
@@ -380,6 +383,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
         return;
       }
+      focusGuidanceRecovery(_recoveryFocus);
       _repeatGuidance();
     });
   }
@@ -593,6 +597,23 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     final report = _saved.map.segments[reportId];
     final last = _navigation.lastConfirmed;
     final arrived = _displayCue.kind == MallCueKind.arrived;
+    final recoverWithCamera =
+        _camera.running &&
+        !_invalidRoute &&
+        !_ending &&
+        const {
+          MallCueKind.lost,
+          MallCueKind.alignmentHelp,
+          MallCueKind.passageClosed,
+        }.contains(_displayCue.kind);
+    final recoverWithoutCamera =
+        !_camera.running &&
+        !_ending &&
+        (_camera.status == RouteCaptureStatus.stopUnconfirmed ||
+            (!_invalidRoute &&
+                !waitingForCamera &&
+                _displayCue.kind != MallCueKind.ended &&
+                !arrived));
     return PopScope<MallSavedMap>(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -632,6 +653,27 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                   onPressed: _ending || _saving ? null : _end,
                   child: Text(t('完成導航', 'Finish guidance')),
                 ),
+              if (recoverWithCamera || recoverWithoutCamera)
+                FilledButton(
+                  focusNode: _recoveryFocus,
+                  onPressed: recoverWithCamera
+                      ? () {
+                          _navigation.seekPosition(now: _camera.now);
+                          _refresh(force: true);
+                        }
+                      : _camera.status == RouteCaptureStatus.stopUnconfirmed
+                      ? _camera.stop
+                      : _camera.supported
+                      ? _start
+                      : null,
+                  child: Text(
+                    recoverWithCamera
+                        ? t('重新辨認位置', 'Recheck position')
+                        : _camera.status == RouteCaptureStatus.stopUnconfirmed
+                        ? t('重試停止相機', 'Retry stopping camera')
+                        : t('重新定位並繼續', 'Recheck position and resume'),
+                  ),
+                ),
               OutlinedButton.icon(
                 onPressed: _ending ? null : _repeatGuidance,
                 icon: const Icon(Icons.replay),
@@ -662,13 +704,14 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                     child: Text(t('再確認入口', 'Check entrance again')),
                   )
                 else ...[
-                  OutlinedButton(
-                    onPressed: () {
-                      _navigation.seekPosition(now: _camera.now);
-                      _refresh(force: true);
-                    },
-                    child: Text(t('重新辨認位置', 'Recheck position')),
-                  ),
+                  if (!recoverWithCamera)
+                    OutlinedButton(
+                      onPressed: () {
+                        _navigation.seekPosition(now: _camera.now);
+                        _refresh(force: true);
+                      },
+                      child: Text(t('重新辨認位置', 'Recheck position')),
+                    ),
                   if (report != null && _unsavedClosure == null)
                     OutlinedButton(
                       onPressed: () => _block(report.id),
@@ -685,19 +728,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                       _camera.stop(reason: RouteCaptureStatus.paused),
                   child: Text(t('暫停室內導航', 'Pause indoor navigation')),
                 ),
-              ] else if (_camera.status == RouteCaptureStatus.stopUnconfirmed)
-                OutlinedButton(
-                  onPressed: _camera.stop,
-                  child: Text(t('重試停止相機', 'Retry stopping camera')),
-                )
-              else if (!waitingForCamera &&
-                  !_ending &&
-                  !_invalidRoute &&
-                  _displayCue.kind != MallCueKind.ended)
-                OutlinedButton(
-                  onPressed: _camera.supported ? _start : null,
-                  child: Text(t('重新定位並繼續', 'Recheck position and resume')),
-                ),
+              ],
               OutlinedButton(
                 onPressed: () => say(
                   [

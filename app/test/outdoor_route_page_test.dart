@@ -792,7 +792,12 @@ void main() {
           expect(location.stops, 1);
           await t.tap(find.text('關閉求助'));
           await t.pumpAndSettle();
-          expect(find.text('繼續重行'), findsOneWidget);
+          final recover = find.widgetWithText(FilledButton, '繼續重行');
+          expect(recover, findsOneWidget);
+          expect(
+            t.widget<FilledButton>(recover).focusNode!.hasPrimaryFocus,
+            isTrue,
+          );
         }
         t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
         await t.pumpAndSettle();

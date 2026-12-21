@@ -216,6 +216,14 @@ void main() {
         await tapLabel(t, english ? 'Search' : '搜尋');
         final label = enabled ? 'Cafe · 測試商場 · L7 · 701' : '書店 · 測試商場 · 地下';
         await waitFor(t, find.text(label));
+        expect(
+          find.text(
+            english
+                ? 'Mall entrance only; no recorded path to the shop'
+                : '有已錄到店路線，選擇後核對入口',
+          ),
+          findsOneWidget,
+        );
         expect(spoken.any((s) => s.contains('找不到目的地')), isFalse);
         await tapLabel(t, label);
         if (english) {
@@ -239,6 +247,7 @@ void main() {
         }
         await waitFor(t, find.text('開始導航'));
         expect(find.textContaining('未計室內路程'), findsOneWidget);
+        expect(find.text('其他選項：手動接續室內'), findsNothing);
         expect(native.current, isNull);
         await tapLabel(t, '開始導航');
         await t.pumpAndSettle();

@@ -5,6 +5,23 @@ import '../account/account_models.dart';
 import '../account/account_ui.dart';
 import '../l10n/app_language.dart';
 
+/// Restore Flutter focus to the visible recovery control, never activate it.
+void focusGuidanceRecovery(FocusNode focus) {
+  final binding = WidgetsBinding.instance;
+  binding.addPostFrameCallback((_) {
+    final context = focus.context;
+    if (context == null ||
+        !context.mounted ||
+        !focus.canRequestFocus ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    Scrollable.ensureVisible(context, alignment: 0.15);
+    focus.requestFocus();
+  });
+  binding.ensureVisualUpdate();
+}
+
 /// The page withdraws directions before this dialog opens. Closing the dialog
 /// never restarts sensors or guidance.
 class NavigationHelpButton extends StatelessWidget {
@@ -26,11 +43,15 @@ class NavigationHelpButton extends StatelessWidget {
         ?.notifier;
     pause();
     try {
-      await showDialog<void>(
+      final navigator = Navigator.of(context, rootNavigator: true);
+      final route = DialogRoute<void>(
         context: context,
+        themes: InheritedTheme.capture(from: context, to: navigator.context),
         builder: (_) =>
             _ContactDialog(account: account, resumeHint: resumeHint),
       );
+      await navigator.push(route);
+      await route.completed;
     } finally {
       onClose?.call();
     }

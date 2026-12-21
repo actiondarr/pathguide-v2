@@ -208,11 +208,17 @@ void main() {
             ),
           ),
         );
+        if (find.text('預選室內路線').evaluate().isEmpty) {
+          await tapLabel(tester, '其他選項：手動接續室內');
+        }
         await tapLabel(tester, '預選室內路線');
         expect(find.text(plan.summary), findsOneWidget);
         await nav.select(fixture.place());
         await tester.pumpAndSettle();
         expect(find.text(plan.summary), findsNothing);
+        if (find.text('預選室內路線').evaluate().isEmpty) {
+          await tapLabel(tester, '其他選項：手動接續室內');
+        }
         await tapLabel(tester, '預選室內路線');
         await tapLabel(tester, '開始導航');
         expect(find.text('核對入口或結束'), findsNothing);
