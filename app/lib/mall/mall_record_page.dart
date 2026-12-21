@@ -338,6 +338,75 @@ class _MallRecordPageState extends State<MallRecordPage> {
     }
   });
 
+  Future<void> _lift([MallLift? waiting]) async {
+    final arrival = draft.incomingId;
+    String value = '';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          waiting == null
+              ? t('確認目前位置係候梯點', 'Confirm lift waiting point')
+              : t(
+                  '確認同一組升降機 ${waiting.group} 嘅出口及面向',
+                  'Confirm exit and facing for lift ${waiting.group}',
+                ),
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (waiting != null)
+                Text(
+                  t(
+                    '出口參照必須拍到目的層獨有嘅固定樓層標示，唔可以用按鈕。',
+                    'Include a unique fixed floor sign in the exit view. Never use a button.',
+                  ),
+                ),
+              TextField(
+                onChanged: (s) => value = s.trim(),
+                maxLength: 120,
+                decoration: InputDecoration(
+                  labelText: waiting == null
+                      ? t('升降機組別', 'Lift group')
+                      : t('出口樓層標示全文', 'Full floor sign text'),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(t('取消', 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(t('已核實', 'Verified')),
+          ),
+        ],
+      ),
+    );
+    if (!mounted ||
+        ok != true ||
+        !_camera.running ||
+        arrival != draft.incomingId)
+      return;
+    await _act(() {
+      if (waiting == null) {
+        draft.recordLiftWait(value);
+      } else {
+        draft.pairLift(waiting.waitId, value);
+      }
+      _notice = waiting == null
+          ? t(
+              '已記低候梯點。儲存後補錄目的層出口起點。',
+              'Waiting point recorded. Save and add the exit start on the target floor.',
+            )
+          : t('已配對，請錄往店舖嘅路段。', 'Paired. Record the walk to the shop.');
+    });
+  }
+
   Future<void> _retake() async {
     final id = await showDialog<String>(
       context: context,
@@ -395,6 +464,17 @@ class _MallRecordPageState extends State<MallRecordPage> {
       if (direction == null) ...[
         if (incoming != null)
           ('由已錄位置繼續', 'Continue from a recorded position', _continueFrom),
+        if (draft.atArrival && !draft.lifts.any((l) => l.waitId == incoming))
+          ('記錄升降機候梯點', 'Record lift waiting point', () => _lift()),
+        if (draft.atStart)
+          for (final l in draft.lifts)
+            if (l.exitId == null &&
+                draft.node(l.waitId)!.floorId != draft.floor.id)
+              (
+                '配對升降機 ${l.group} · ${draft.floorLabel(l.waitId)} · ${draft.node(l.waitId)!.name}',
+                'Pair lift ${l.group} · ${draft.floorLabel(l.waitId)} · ${draft.node(l.waitId)!.name}',
+                () => _lift(l),
+              ),
         if (draft.references.isNotEmpty)
           ('重拍已錄參照', 'Retake a recorded view', _retake),
         ('加起點', 'Add starting point', () => _point(MallPointKind.start)),
@@ -670,6 +750,18 @@ class _MallRecordPageState extends State<MallRecordPage> {
           '${draft.segmentCount} verified passages, ${draft.shopCount} destinations. Room for ${draft.remainingViews} more views.',
         ),
       ),
+      for (final lift in draft.lifts)
+        Text(
+          lift.exitId == null
+              ? t(
+                  '${lift.group} 未配對，只存草稿。',
+                  '${lift.group} unpaired. Draft only.',
+                )
+              : t(
+                  '${lift.group} 由 ${draft.floorLabel(lift.waitId)} 到 ${draft.floorLabel(lift.exitId!)}',
+                  '${lift.group} from ${draft.floorLabel(lift.waitId)} to ${draft.floorLabel(lift.exitId!)}',
+                ),
+        ),
       for (final key in draft.unfinished.keys)
         Text(
           t(

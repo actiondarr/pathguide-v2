@@ -3,6 +3,8 @@ import 'mall_map.dart';
 
 enum MallCueKind {
   seeking,
+  lift,
+  checkExit,
   alignmentHelp,
   recovered,
   cameraPaused,
@@ -60,12 +62,33 @@ class MallNavigation {
     final floor = map.anchorNode(startId)?.floorId;
     if (!map.startingApproaches.contains(startId) ||
         floor == null ||
-        map.shops[shopId]?.floorId != floor) {
+        !map.shops.containsKey(shopId) ||
+        (map.shops[shopId]?.floorId != floor &&
+            map.itinerary(startId, shopId) == null)) {
       throw ArgumentError(
-        'Mall routing needs a same-floor recorded start and shop',
+        'Mall routing needs a recorded start and a verified floor connection',
       );
     }
-    referenceIds = List.unmodifiable(map.localizationViews(floor));
+    _floor = floor;
+    // Keep both floors as negative controls even when only one is expected.
+    referenceIds = List.unmodifiable([
+      for (final id in map.floors.keys) ...map.localizationViews(id),
+    ]);
+    _indexFloor(map, floor);
+    _plan = map.route(startId, shopId);
+    _set(_plan == null ? MallCueKind.unmapped : MallCueKind.seeking);
+  }
+
+  late String _floor;
+  MallLift? _riding;
+  MallObservation? _exitCandidate;
+  bool get checkingLift => _riding != null;
+  String? get liftGroup => _riding?.group;
+  bool get confirmedStart => _incomingId != null;
+  void _indexFloor(MallMap map, String floor) {
+    _approaches.clear();
+    _ends.clear();
+    _signs.clear();
     for (final edge in map.segments.values.where(
       (e) => map.nodes[e.fromId]?.floorId == floor,
     )) {
@@ -79,10 +102,8 @@ class MallNavigation {
     }
     _poseViews = [
       for (final id in referenceIds)
-        if (!_signs.containsKey(id)) id,
+        if (!map.signs.values.any((s) => s.viewId == id)) id,
     ];
-    _plan = map.route(startId, shopId);
-    _set(_plan == null ? MallCueKind.unmapped : MallCueKind.seeking);
   }
 
   static const alignmentDelay = Duration(seconds: 12);
@@ -94,7 +115,7 @@ class MallNavigation {
   MallMap _map;
   final String startId, shopId;
   late final List<String> referenceIds;
-  late final List<String> _poseViews;
+  late List<String> _poseViews;
   final _approaches = <String, String>{}, _ends = <String, String>{};
   final _signs = <String, MallSign>{};
   ({MallSign sign, Duration time, int? steps})? _signCandidate;
@@ -182,6 +203,10 @@ class MallNavigation {
     _lastSequence = frame.sequence;
     _lastFrameAt = frame.capturedAt;
     final (match, ambiguous) = matchViews(frame.distances, _poseViews);
+    if (_riding case final lift?) {
+      _observeExit(lift, frame);
+      return;
+    }
     final sign = _matchedSign(frame);
     final anchor = _incomingId ?? startId;
     final anchorView = _map.anchorView(anchor)!;
@@ -277,6 +302,53 @@ class MallNavigation {
     }
   }
 
+  void _observeExit(MallLift lift, MallObservation frame) {
+    final exit = lift.exitId!;
+    final view = _map.anchorView(exit)!;
+    final (match, ambiguous) = matchViews(frame.distances, referenceIds);
+    final prior = _exitCandidate;
+    _exitCandidate = null;
+    if (ambiguous ||
+        match != view ||
+        !_validDoorFrame(view, frame) ||
+        _map.route(exit, shopId)?.isNotEmpty != true) {
+      if (_cue.kind != MallCueKind.lift ||
+          (match != null && match != _map.anchorView(lift.waitId))) {
+        _set(MallCueKind.checkExit);
+      }
+      return;
+    }
+    String normalize(String text) =>
+        text.trim().toUpperCase().replaceAll(RegExp(r'\s+'), '');
+    final words = frame.text.map(normalize).toSet();
+    final target = normalize(lift.floorSign!);
+    final conflicting = _map.floors.values.any(
+      (f) =>
+          f.id != _map.shops[shopId]!.floorId &&
+          words.contains(normalize(f.label)),
+    );
+    if (conflicting || (words.isNotEmpty && !words.contains(target))) {
+      _set(MallCueKind.checkExit);
+      return;
+    }
+    _exitCandidate = frame;
+    if (prior == null ||
+        frame.capturedAt - prior.capturedAt > maximumFrameAge ||
+        prior.stationarySample! >= frame.stationarySample! ||
+        _stepsChanged(prior.walkingSteps, frame.walkingSteps) ||
+        !(words.contains(target) ||
+            prior.text.map(normalize).contains(target))) {
+      _set(MallCueKind.checkExit);
+      return;
+    }
+    _riding = null;
+    _exitCandidate = null;
+    _floor = _map.anchorNode(exit)!.floorId;
+    _indexFloor(_map, _floor);
+    _lastMatchedView = view;
+    _accept(exit, frame, first: true);
+  }
+
   bool _eligible(MallSegment edge, String anchor) => _requiresAnchor
       ? _incomingId != null
       : _map.turn(anchor, edge.id) != null;
@@ -356,13 +428,22 @@ class MallNavigation {
   }) {
     _clearApproach();
     _signCandidate = null;
-    final recovered = _requiresAnchor && _incomingId != null;
+    final recovered = !first && _requiresAnchor && _incomingId != null;
     _incomingId = anchor;
     _anchorSteps = frame.walkingSteps;
     _lastSeenAt = frame.capturedAt;
     _requiresAnchor = false;
     _anchorCandidateAt = null;
-    _plan = _map.route(anchor, shopId);
+    final itinerary = _map.itinerary(anchor, shopId);
+    _plan = itinerary == null
+        ? null
+        : [...itinerary.before, ...itinerary.after];
+    if (itinerary?.lift case final lift? when lift.waitId == anchor) {
+      _riding = lift;
+      _requireNewAnchor();
+      _set(MallCueKind.lift, landmark: lastConfirmed?.name);
+      return;
+    }
     if (side != null) {
       _atDoor = true;
       _doorSteps = frame.walkingSteps;
@@ -544,7 +625,10 @@ class MallNavigation {
       _lastFrameAt = null;
       _lastSequence = 0;
     }
-    _set(MallCueKind.seeking, landmark: lastConfirmed?.name);
+    _set(
+      checkingLift ? MallCueKind.checkExit : MallCueKind.seeking,
+      landmark: lastConfirmed?.name,
+    );
   }
 
   void end() {
@@ -554,6 +638,7 @@ class MallNavigation {
   }
 
   void _requireNewAnchor() {
+    _exitCandidate = null;
     _lastSeenAt = _anchorCandidateAt = null;
     _lastMatchedView = null;
     _anchorSteps = null;

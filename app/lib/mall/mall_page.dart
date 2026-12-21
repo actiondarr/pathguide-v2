@@ -635,6 +635,13 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
               ),
+              if (_map.itinerary(_start, shop.id)?.lift case final lift?)
+                Text(
+                  t(
+                    '乘搭 ${lift.group} 升降機到 ${_map.floors[shop.floorId]!.label}，出𨋢後自動核對樓層同面向。',
+                    'Take lift ${lift.group} to ${_map.floors[shop.floorId]!.label}. Floor and facing will be checked automatically.',
+                  ),
+                ),
               for (final segment in route)
                 Text(
                   t(

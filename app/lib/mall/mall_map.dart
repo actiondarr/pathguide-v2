@@ -150,6 +150,32 @@ class MallSign {
   );
 }
 
+/// Explicitly paired by a companion. A lift is never a walking segment.
+/// Null exit means a waiting point recorded for later completion.
+class MallLift {
+  const MallLift(this.group, this.waitId, {this.exitId, this.floorSign});
+  final String group, waitId;
+  final String? exitId, floorSign;
+  Map<String, Object?> toMap() => {
+    'group': group,
+    'wait': waitId,
+    'exit': exitId,
+    'sign': floorSign,
+  };
+  factory MallLift.fromMap(Map m) => MallLift(
+    m['group'] as String,
+    m['wait'] as String,
+    exitId: m['exit'] as String?,
+    floorSign: m['sign'] as String?,
+  );
+}
+
+typedef MallItinerary = ({
+  List<MallSegment> before,
+  MallLift? lift,
+  List<MallSegment> after,
+});
+
 class MallMap {
   MallMap({
     required this.id,
@@ -162,7 +188,9 @@ class MallMap {
     required Iterable<MallShop> shops,
     required Iterable<MallSign> signs,
     this.unfinished = const {},
-  }) : floors = _index(floors, (floor) => floor.id),
+    Iterable<MallLift> lifts = const [],
+  }) : lifts = _index(lifts, (l) => l.waitId),
+       floors = _index(floors, (floor) => floor.id),
        nodes = _index(nodes, (node) => node.id),
        starts = _index(starts, (start) => start.id),
        segments = _index(segments, (segment) => segment.id),
@@ -173,6 +201,7 @@ class MallMap {
   }
 
   final String id, name;
+  final Map<String, MallLift> lifts;
   final Map<String, MallFloor> floors;
   final Map<String, MallNode> nodes;
   final Map<String, MallStart> starts;
@@ -286,6 +315,19 @@ class MallMap {
         )) {
       throw const FormatException('Invalid mall map');
     }
+    for (final l in lifts.values) {
+      final exit = l.exitId;
+      if (!validLabel(l.group) ||
+          !segments.containsKey(l.waitId) ||
+          (exit == null) != (l.floorSign == null) ||
+          (exit != null &&
+              (!starts.containsKey(exit) ||
+                  !validLabel(l.floorSign!) ||
+                  anchorNode(exit)!.floorId ==
+                      anchorNode(l.waitId)!.floorId))) {
+        throw const FormatException('Invalid lift connection');
+      }
+    }
     if (unfinished.keys.any((id) => anchorNode(id) == null)) {
       throw const FormatException('Invalid unfinished passage');
     }
@@ -352,15 +394,58 @@ class MallMap {
     String shopId, {
     bool includeBlocked = false,
   }) {
+    final path = itinerary(incomingId, shopId, includeBlocked: includeBlocked);
+    return path == null ? null : [...path.before, ...path.after];
+  }
+
+  MallItinerary? itinerary(
+    String incomingId,
+    String shopId, {
+    bool includeBlocked = false,
+  }) {
     final shop = shops[shopId];
-    if (shop == null || anchorNode(incomingId)?.floorId != shop.floorId) {
-      return null;
+    final floor = anchorNode(incomingId)?.floorId;
+    if (shop == null || floor == null) return null;
+    if (floor == shop.floorId) {
+      final walk = _walk(
+        incomingId,
+        shop.entrances.keys.toSet(),
+        includeBlocked,
+      );
+      return walk == null
+          ? null
+          : (before: walk, lift: null, after: const <MallSegment>[]);
     }
+    MallItinerary? best;
+    for (final lift in lifts.values) {
+      final exit = lift.exitId;
+      if (exit == null ||
+          anchorNode(lift.waitId)!.floorId != floor ||
+          anchorNode(exit)!.floorId != shop.floorId)
+        continue;
+      final before = _walk(incomingId, {lift.waitId}, includeBlocked);
+      if (before == null) continue;
+      final after = _walk(exit, shop.entrances.keys.toSet(), includeBlocked);
+      if (after == null || after.isEmpty) continue;
+      if (best == null ||
+          before.length + after.length <
+              best.before.length + best.after.length) {
+        best = (before: before, lift: lift, after: after);
+      }
+    }
+    return best;
+  }
+
+  List<MallSegment>? _walk(
+    String incomingId,
+    Set<String> arrivals,
+    bool includeBlocked,
+  ) {
     final previous = <String, String?>{incomingId: null};
     final queue = Queue<String>()..add(incomingId);
     while (queue.isNotEmpty) {
       final current = queue.removeFirst();
-      if (shop.entrances.containsKey(current) &&
+      if (arrivals.contains(current) &&
           (includeBlocked || segments[current]?.blocked == false)) {
         final steps = <MallSegment>[];
         for (
@@ -408,10 +493,12 @@ class MallMap {
       shops: shops.values,
       signs: signs.values,
       unfinished: unfinished,
+      lifts: lifts.values,
     );
   }
 
   Map<String, Object> toMap() => {
+    if (lifts.isNotEmpty) 'lifts': lifts.values.map((l) => l.toMap()).toList(),
     if (unfinished.isNotEmpty)
       'unfinished': unfinished.map((key, value) => MapEntry(key, value.name)),
     'floors': floors.values.map((floor) => floor.toMap()).toList(),
@@ -445,6 +532,7 @@ class MallMap {
     return MallMap(
       id: id,
       name: name,
+      lifts: (value['lifts'] as List? ?? []).cast<Map>().map(MallLift.fromMap),
       unfinished: Map.unmodifiable({
         for (final e in (value['unfinished'] as Map? ?? {}).entries)
           e.key as String: MallDirection.values.byName(e.value as String),

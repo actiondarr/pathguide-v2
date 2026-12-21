@@ -91,6 +91,7 @@ class MallRecording {
        _segments = {...?existing?.map.segments},
        _turns = {...?existing?.map.turns},
        _shops = {...?existing?.map.shops},
+       _lifts = {...?existing?.map.lifts},
        _unfinished = {...?existing?.map.unfinished},
        _signs = {...?existing?.map.signs},
        _views = [...?existing?.views],
@@ -113,6 +114,39 @@ class MallRecording {
   final Map<MallPassage, MallDirection> _turns;
   final Map<String, MallShop> _shops;
   final Map<String, MallSign> _signs;
+  final Map<String, MallLift> _lifts;
+  Iterable<MallLift> get lifts => _lifts.values;
+  bool get atArrival => _segments.containsKey(incomingId);
+  bool get atStart => _starts.containsKey(incomingId);
+  String floorLabel(String arrival) => _floors[node(arrival)!.floorId]!.label;
+
+  void recordLiftWait(String group) {
+    final wait = incomingId;
+    if (wait == null ||
+        !atArrival ||
+        _direction != null ||
+        _lifts.containsKey(wait) ||
+        !MallMap.validLabel(group)) {
+      throw const FormatException('Invalid lift wait');
+    }
+    _lifts[wait] = MallLift(group, wait);
+  }
+
+  void pairLift(String wait, String floorSign) {
+    final l = _lifts[wait];
+    final exit = incomingId;
+    if (l == null ||
+        l.exitId != null ||
+        exit == null ||
+        !atStart ||
+        _direction != null ||
+        node(wait)!.floorId == floor.id ||
+        !MallMap.validLabel(floorSign)) {
+      throw const FormatException('Invalid lift exit');
+    }
+    _lifts[wait] = MallLift(l.group, wait, exitId: exit, floorSign: floorSign);
+  }
+
   final Map<String, MallDirection> _unfinished;
   Map<String, MallDirection> get unfinished => Map.unmodifiable(_unfinished);
   int get remainingViews =>
@@ -453,6 +487,7 @@ class MallRecording {
       shops: _shops.values,
       signs: _signs.values,
       unfinished: unfinished,
+      lifts: _lifts.values,
     );
   }
 }

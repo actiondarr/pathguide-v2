@@ -158,6 +158,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         id: _saved.media[features[id]]!,
     };
     final doorViews = {
+      for (final lift in _saved.map.lifts.values)
+        if (lift.exitId != null) _saved.map.anchorView(lift.exitId!)!,
       for (final edgeId in shop.entrances.keys)
         _saved.map.segments[edgeId]!.endViewId,
     };
@@ -260,7 +262,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       final result = await _camera.observe(
         _references,
         entranceImages: _entranceImages,
-        hasSigns: _navigation.hasSigns,
+        hasSigns: _navigation.hasSigns || _navigation.checkingLift,
       );
       if (!mounted || _ending || !_camera.running || result == null) return;
       final previousWarning = _walkingWarning;
@@ -365,6 +367,14 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         ? ''
         : mallDirection(settings, cue.direction!);
     return switch (cue.kind) {
+      MallCueKind.lift => t(
+        '已到 $point。請搭 ${_navigation.liftGroup} 升降機去 ${_saved.map.floors[shop.floorId]!.label}。步行提示已停，出𨋢後請企定核對樓層同面向。',
+        'At $point. Take lift ${_navigation.liftGroup} to ${_saved.map.floors[shop.floorId]!.label}. Walking directions paused. Stand still at the exit for a floor and facing check.',
+      ),
+      MallCueKind.checkExit => t(
+        '未確認 ${_saved.map.floors[shop.floorId]!.label} 嘅出口同面向。請對準出口樓層標示，方向提示已停。',
+        'Exit and facing on ${_saved.map.floors[shop.floorId]!.label} unconfirmed. Face the floor sign. Directions paused.',
+      ),
       MallCueKind.cameraPaused => t(
         '方向提示已暫停，相機已中斷。請停低，按「開相機辨認位置」重新開始核對。',
         'Directions paused. The camera was interrupted. Stop and tap “Start camera to check position”.',
@@ -388,8 +398,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         'Position and facing confirmed again at $point. Guidance to ${shop.name} resumed.',
       ),
       MallCueKind.located => t(
-        '已確認 $point。開始去 ${shop.name}。',
-        'Confirmed $point. Guidance to ${shop.name} has started.',
+        '已確認 $point。開始去 ${shop.name}，沿已錄通道直行。',
+        'Confirmed $point. Go straight along the recorded passage to ${shop.name}.',
       ),
       MallCueKind.checking => t('正核對沿途畫面。', 'Checking the recorded views.'),
       MallCueKind.prepareTurn => t(
