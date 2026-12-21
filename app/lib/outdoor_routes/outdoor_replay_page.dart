@@ -177,7 +177,8 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   String? _audioError;
   int _audioEpoch = 0;
   bool _leaving = false;
-  bool _recognize = true, _sceneStarting = false, _sceneRequested = false;
+  bool get _recognize => settings.navigationRecognition;
+  bool _sceneStarting = false, _sceneRequested = false;
   String? _fallbackAnnouncement;
   int _sceneEpoch = 0;
   ({String text, int ticket})? _navigationSubmission;
@@ -474,7 +475,6 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
         onChanged: !_active
             ? null
             : (enabled) {
-                setState(() => _recognize = enabled);
                 unawaited(_syncVision());
               },
       ),

@@ -53,7 +53,7 @@ class _MallPageState extends State<MallPage> {
   bool _takeRecognitionPreference() {
     final choice = _nextRecognition;
     _nextRecognition = true;
-    return choice;
+    return widget.settings.recognitionForTrip(choice);
   }
 
   String? _notice;

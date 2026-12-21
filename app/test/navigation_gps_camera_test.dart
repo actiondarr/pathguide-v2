@@ -7,10 +7,37 @@ import 'package:pathguide/settings/app_settings.dart';
 import 'package:pathguide/vision/detection.dart';
 import 'package:pathguide/vision/vision_source.dart';
 
+import 'package:shared_preferences/shared_preferences.dart';
+
 import 'navigation_test.dart' as fixture;
 import 'recognition_session_test.dart' as vision;
 
 void main() {
+  test(
+    'last active choice survives reload and overrides stale handoff',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final settings = await AppSettings.load();
+      expect(settings.navigationRecognition, isTrue);
+      expect(settings.recognitionForTrip(false), isFalse);
+      await Future.wait([
+        for (final value in [false, true, false])
+          settings.setNavigationRecognition(value),
+      ]);
+      final disk = await SharedPreferences.getInstance();
+      await disk.reload();
+      final reopened = await AppSettings.load();
+      expect(reopened.objectSpeech, isTrue);
+      expect(reopened.recognitionForTrip(true), isFalse);
+      await reopened.setObjectSpeech(false);
+      await reopened.setNavigationRecognition(true);
+      await disk.reload();
+      final again = await AppSettings.load();
+      expect(again.recognitionForTrip(false), isTrue);
+      expect(again.objectSpeech, isFalse);
+    },
+  );
+
   for (final failure in [null, '未獲相機權限，請到設定允許後重試。', '模型未加載']) {
     testWidgets('A1–A7 GPS and camera independence, first failure: $failure', (
       tester,
@@ -26,7 +53,8 @@ void main() {
       await nav.select(fixture.place());
       await nav.start();
       final speaker = fixture.RecordingNavigationSpeaker();
-      final settings = AppSettings.memory();
+      SharedPreferences.setMockInitialValues({});
+      final settings = await AppSettings.load();
       await settings.setObjectSpeech(false);
       final cameras = <vision.Camera>[];
       await tester.pumpWidget(
@@ -102,6 +130,10 @@ void main() {
       await tester.tap(toggle);
       await tester.pumpAndSettle();
       expect(cameras.last.disposed, 1);
+      final disk = await SharedPreferences.getInstance();
+      await disk.reload();
+      expect(disk.getBool('navigationRecognition'), isFalse);
+      expect(disk.getBool('objectSpeech'), isTrue);
       services.emit(0, accuracy: 26);
       services.emit(0);
       await tester.runAsync(() async {
@@ -119,6 +151,8 @@ void main() {
       await tester.runAsync(() => Future<void>.delayed(Duration.zero));
       await tester.pumpAndSettle();
       expect(cameras, hasLength(starts + 1));
+      await disk.reload();
+      expect(disk.getBool('navigationRecognition'), isTrue);
       await tester.runAsync(nav.end);
       await tester.pumpAndSettle();
       final count = speaker.words.length;

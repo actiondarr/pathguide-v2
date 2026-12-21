@@ -58,7 +58,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     shopId: widget.shopId,
   );
   late final _camera = MallCamera();
-  late bool _recognize = widget.recognize;
+  bool get _recognize => settings.recognitionForTrip(widget.recognize);
   bool _foreground = true;
   late final SpeechCoordinator _voice = SpeechCoordinator(_IndoorOutput(this));
   late final _vision = RecognitionSession(
@@ -625,10 +625,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                         session: _vision,
                         settings: settings,
                         enabled: _recognize,
-                        onChanged: (value) {
-                          setState(() => _recognize = value);
-                          _syncVision();
-                        },
+                        onChanged: (_) => _syncVision(),
                       ),
                       if (_vision.frame case final frame?)
                         Text(

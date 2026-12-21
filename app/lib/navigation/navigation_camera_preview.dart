@@ -67,9 +67,23 @@ class WalkingRecognitionControls extends StatelessWidget {
         SwitchListTile(
           title: Text(tr(title)),
           value: enabled,
-          onChanged: onChanged,
+          onChanged: onChanged == null
+              ? null
+              : (value) {
+                  settings.setNavigationRecognition(value);
+                  onChanged!(value);
+                },
           subtitle: Text(tr('導航提示優先；辨識結果不排隊。')),
         ),
+        if (settings.recognitionSaveFailed)
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              settings.language == AppLanguage.english
+                  ? 'Could not save. This choice applies until you close the app.'
+                  : '未能儲存。今次選擇會保留至關閉程式。',
+            ),
+          ),
         if (enabled) ...[
           Text(
             tr(

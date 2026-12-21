@@ -49,6 +49,7 @@ class AppSettings extends ChangeNotifier {
     bool feedback = false,
     SceneDetail sceneDetail = SceneDetail.concise,
     bool objectSpeech = true,
+    bool? navigationRecognition,
     double? speakThreshold,
     AppLanguage language = AppLanguage.chinese,
     Iterable<String> completedIntroductions = const [],
@@ -57,6 +58,8 @@ class AppSettings extends ChangeNotifier {
        _sceneDetail = sceneDetail,
        // ignore: prefer_initializing_formals
        _objectSpeech = objectSpeech,
+       // ignore: prefer_initializing_formals
+       _navigationRecognition = navigationRecognition,
        _speechSpeed = speed ?? SpeechSpeed.normal,
        // ignore: prefer_initializing_formals
        _language = language,
@@ -91,6 +94,44 @@ class AppSettings extends ChangeNotifier {
     _language = value;
     notifyListeners();
     await _preferences?.setString(languageKey, value.name);
+  }
+
+  static const navigationRecognitionKey = 'navigationRecognition';
+  bool? _navigationRecognition;
+  bool get navigationRecognition => _navigationRecognition ?? true;
+  bool recognitionForTrip(bool fallback) => _navigationRecognition ?? fallback;
+  bool recognitionSaveFailed = false;
+  Future<void> _writes = Future.value();
+  int _choice = 0;
+  bool _disposed = false;
+
+  // Apply immediately, serialize disk writes and report only the last choice.
+  Future<void> setNavigationRecognition(bool value) {
+    final choice = ++_choice;
+    _navigationRecognition = value;
+    recognitionSaveFailed = false;
+    _writes = _writes.then((_) async {
+      if (choice != _choice) return;
+      try {
+        if (await _preferences?.setBool(navigationRecognitionKey, value) !=
+            false)
+          return;
+      } catch (_) {
+        // Keep the new choice in memory for this session.
+      }
+      if (choice == _choice && !_disposed) {
+        recognitionSaveFailed = true;
+        notifyListeners();
+      }
+    });
+    notifyListeners();
+    return _writes;
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
   }
 
   bool _feedbackEnabled, _objectSpeech;
@@ -147,6 +188,7 @@ class AppSettings extends ChangeNotifier {
         (detail) => detail.name == preferences.getString('sceneDetail'),
         orElse: () => SceneDetail.concise,
       ),
+      navigationRecognition: preferences.getBool(navigationRecognitionKey),
       objectSpeech: preferences.getBool('objectSpeech') ?? true,
       completedIntroductions:
           preferences.getStringList(introductionsKey) ?? const [],

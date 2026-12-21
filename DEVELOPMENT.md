@@ -74,7 +74,9 @@ flowchart TD
 
 **驗證紀錄**　匯入副本使用鎖定依賴。Flutter 分析無問題，全套測試通過 840 項、跳過 8 項。另重跑 6 個 A／B 相關測試檔，30 項通過，已包含在全套數目內。Swift 原始碼語法檢查、30 個相機使用權案例及餐牌取景檢查通過。兩份模型 SHA-256 符合清單。
 
-**待解除**　Xcode 解析 Swift 套件時受執行環境限制（`sandbox_apply: Operation not permitted`），模擬器服務亦無法連線。須在可用的 Mac 重跑未簽署建置和 RunnerTests。未裝機、未驗收、未部署後端。
+**V2 重測**　`development/core-integration` 從 `ec50773` 起步，對 `a4e38a9` 只差四份文件。Flutter 3.47.5 離線按鎖檔取依賴，分析零問題，重跑全套 840 通過、8 個場景開關測試跳過。Swift 相機 30 例及餐牌取景通過。兩份 TFLite 雜湊與 manifest 相符。Xcode 27.3 於沙箱外可列 iOS 27 模擬器並完成 Swift 套件解析。首頁及戶外使用 vision，室內 route 共享地標及物件，錄路只拍地標，閱讀由 menu 取得獨佔使用權，背景由 CameraCoordinator 撤銷。未讀取手機資料。
+
+**匯入時受阻**　Xcode 解析 Swift 套件時受執行環境限制（`sandbox_apply: Operation not permitted`），模擬器服務亦無法連線。須在可用的 Mac 重跑未簽署建置和 RunnerTests。未裝機、未驗收、未部署後端。
 
 [版本核對](RESEARCH.md#version) · [相機中斷](RESEARCH.md#techt1)
 
@@ -89,13 +91,15 @@ flowchart TD
 
 **正常流程**　導航辨識預設開啟，全程毋須操作開關。轉向及失位提示自動優先。下列關閉、靜音及重開只用來測試使用者自選設定，不是入商場的步驟。
 
-**先重現**　[戶外頁](app/lib/navigation/navigation_page.dart) 在沒有任務時把辨識重設為開啟，[重行頁](app/lib/outdoor_routes/outdoor_replay_page.dart) 自行初始化。沿用 [AppSettings](app/lib/settings/app_settings.dart) 儲存使用者的「導航時辨識」，與 `objectSpeech` 分開。只修改已證實的差距。
+**本輪重測**　新增開關後重讀 SharedPreferences，三個 GPS 案例均重現未寫入（null）。改用共用偏好後連同重行、交接、語音及共用相機 77 項通過。預設值、快速切換、靜音獨立、舊交接快照及重讀已測。真實模型逐類表現仍欠標註樣本。
+
+**原差距**　[戶外頁](app/lib/navigation/navigation_page.dart) 在沒有任務時把辨識重設為開啟，[重行頁](app/lib/outdoor_routes/outdoor_replay_page.dart) 自行初始化。沿用 [AppSettings](app/lib/settings/app_settings.dart) 儲存使用者的「導航時辨識」，與 `objectSpeech` 分開。只修改已證實的差距。
 
 - [ ] 全新設定預設開啟。從戶外手動關閉後，重行、直接室內及重啟 App 仍關閉。再開啟後亦保存，快速切換以最後選擇為準。
 - [ ] 只停物件播報時辨識和導航仍運作。關辨識則撤銷待播物件。拒絕權限、暫停、背景及獨立辨識不改導航偏好。
 - [ ] 以相同目標及空畫面核對左、中、右，逐類記錄誤報、漏報和重複播報。
 - [x] 模擬 GPS 誤差 26、5、26、5 米。相機只開一次，弱定位停方向，辨識繼續。
-- [ ] 手動關閉後不因 GPS 恢復而重開，暫停及退出後不讀舊結果。
+- [x] 手動關閉後不因 GPS 恢復而重開，暫停及退出後不讀舊結果。
 - [ ] 驗證粵語及英文語音請求，模擬播報佇列，確認物件提示不蓋過導航或失位提示。
 
 **驗證紀錄**　[GPS 與相機測試](app/test/navigation_gps_camera_test.dart) 通過。正常啟動後，定位反覆只用一個來源。權限或模型失敗需手動重試，重試成功後亦不因 GPS 而重開。實機精度與播報仍待驗證。

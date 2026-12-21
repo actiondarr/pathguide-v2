@@ -87,7 +87,7 @@ class _NavigationPageState extends State<NavigationPage>
   bool _confirmingEnd = false;
   MallPlan? _indoor;
   Place? _plannedFor;
-  bool _recognize = true;
+  bool get _recognize => widget.settings.navigationRecognition;
   late final SpeechCoordinator _voiceOutput;
   late final RecognitionSession _recognition;
   String? _speechStatus;
@@ -168,7 +168,6 @@ class _NavigationPageState extends State<NavigationPage>
 
   void _changed() {
     if (!mounted) return;
-    if (!_nav.hasTask) _recognize = true;
     if (!identical(_nav.destination, _plannedFor)) {
       _plannedFor = null;
       _indoor = null;
@@ -792,10 +791,7 @@ class _NavigationPageState extends State<NavigationPage>
                     session: _recognition,
                     settings: widget.settings,
                     enabled: _recognize,
-                    onChanged: (value) {
-                      setState(() => _recognize = value);
-                      _syncRecognition();
-                    },
+                    onChanged: (_) => _syncRecognition(),
                   ),
                   if (_recognize) ...[
                     const AppText('辨識提供物件名稱及可確認的畫面方位。未量度距離，不提供避障指令。'),

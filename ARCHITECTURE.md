@@ -46,7 +46,7 @@ flowchart TD
 
 ## 3　分開辨識偏好、相機運行及播報
 
-[產品要求](PRODUCT.md#camera)是跨行程記住選擇。**現況差距**　[戶外導航](app/lib/navigation/navigation_page.dart)及[戶外重行](app/lib/outdoor_routes/outdoor_replay_page.dart)有頁面自己的 `_recognize`。[室內入口](app/lib/mall/mall_page.dart)取用交接值後重設為開啟。[設定](app/lib/settings/app_settings.dart)保存的 `objectSpeech` 控制物件播報，不能用來代替辨識偏好。
+[產品要求](PRODUCT.md#camera)是跨行程記住選擇。**匯入時差距**　[戶外導航](app/lib/navigation/navigation_page.dart)及[戶外重行](app/lib/outdoor_routes/outdoor_replay_page.dart)有頁面自己的 `_recognize`。[室內入口](app/lib/mall/mall_page.dart)取用交接值後重設為開啟。[設定](app/lib/settings/app_settings.dart)保存的 `objectSpeech` 控制物件播報，不能用來代替辨識偏好。
 
 | 狀態 | 目標責任及生命週期 |
 | --- | --- |
@@ -74,7 +74,7 @@ sequenceDiagram
 
 </details>
 
-辨識設定寫入失敗時保留本次選擇並告知未能保存，不誤報下次仍生效。
+現時三個入口共用 AppSettings.navigationRecognition，只有未設定時才讀取一次性交接值，每次切換按次序寫入。辨識設定寫入失敗時保留本次選擇並告知未能保存，不誤報下次仍生效。
 
 相機重啟更換相機 ID，重開辨識另發工作 ID。接收時核對 ID、影格序號、取景時間及方向。播報前再核對任務、路段及時效。失位、中斷和轉向優先，重聽只讀仍有效的內容。
 
