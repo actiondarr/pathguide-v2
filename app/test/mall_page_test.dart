@@ -133,6 +133,58 @@ Map<String, Object?> analyzeReply(
 
 void main() {
   testWidgets(
+    'indoor shortcuts use current map, deduplicate and go directly to confirmation',
+    (tester) async {
+      final fork = MallFork();
+      final root = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('mall-shortcuts-'),
+      ))!;
+      addTearDown(() => root.delete(recursive: true));
+      final (store, saved) = (await tester.runAsync(() async {
+        final store = await MallStore.open(root: root, vault: TestVault());
+        return (store, await store.saveRecording(fork.recording));
+      }))!;
+      final key = jsonEncode([saved.map.id, fork.bookShop.id]);
+      final settings = AppSettings.memory();
+      await settings.rememberIndoorDestination(key, favorite: true);
+      await settings.rememberIndoorDestination(key);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MallPage(
+            settings: settings,
+            openStore: () async => store,
+            management: false,
+          ),
+        ),
+      );
+      final label = [
+        fork.bookShop.name,
+        saved.map.name,
+        saved.map.floors[fork.bookShop.floorId]!.label,
+      ].join(' · ');
+      await waitFor(tester, find.text(label));
+      expect(find.text(label), findsOneWidget);
+      expect(find.text('新增商場並錄路'), findsNothing);
+      expect(
+        tester.getSemantics(find.text(label)).flagsCollection.isButton,
+        isTrue,
+      );
+      await tapLabel(tester, label);
+      await waitFor(tester, find.text('開始導航'));
+      expect(find.text('去書店嘅路線已計好。'), findsOneWidget);
+      expect(
+        find.byType(MallGuidancePage),
+        findsNothing,
+        reason: 'A shortcut selects the destination but never starts an unconfirmed walk.',
+      );
+      expect(find.text('補錄本商場'), findsNothing);
+      await tapLabel(tester, '取消收藏室內目的地');
+      expect(settings.indoorFavorites, isEmpty);
+      expect(settings.indoorRecent, [key]);
+    },
+  );
+
+  testWidgets(
     'photographed start suggests a name and keeps the chosen direction after a pause',
     (tester) async {
       final root = (await tester.runAsync(

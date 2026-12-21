@@ -57,7 +57,6 @@ class _AppShellState extends State<AppShell> {
   bool _accountVisible = false;
   bool _menuVisible = false;
   bool _graphVisible = false;
-  bool _openReadingLibrary = false;
   bool _depthVisible = false;
   bool _routeMemoryVisible = false;
   final _routeMemory = RouteMemoryController();
@@ -162,8 +161,26 @@ class _AppShellState extends State<AppShell> {
     }
   }
 
+  void _openRouteManagement() => Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      builder: (context) => RouteManagementPage(
+        settings: widget.settings,
+        onRecordOutdoor: _openOutdoorRecorder,
+        onRecordIndoor: () => Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            builder: (_) =>
+                MallPage(settings: widget.settings, management: true),
+          ),
+        ),
+        onManageOutdoor: _openOutdoorLibrary,
+      ),
+    ),
+  );
+
   void _openIndoorNavigation() => Navigator.of(context).push<void>(
-    MaterialPageRoute(builder: (_) => MallPage(settings: widget.settings)),
+    MaterialPageRoute(
+      builder: (_) => MallPage(settings: widget.settings, management: false),
+    ),
   );
 
   Future<MallPlan?> _chooseIndoor() => Navigator.of(context).push<MallPlan>(
@@ -197,15 +214,8 @@ class _AppShellState extends State<AppShell> {
           _openTask(AppTask.navigation, () => _select(AppSection.navigation)),
       onSettings: () => _select(AppSection.settings),
       onMenu: () => setState(() {
-        _openReadingLibrary = false;
         _menuVisible = true;
       }),
-      onPhotoLibrary: defaultTargetPlatform == TargetPlatform.iOS
-          ? () => setState(() {
-              _openReadingLibrary = true;
-              _menuVisible = true;
-            })
-          : null,
     ),
     AppSection.explore => DemoPage(
       initialMode: widget.initialVisionMode,
@@ -216,14 +226,14 @@ class _AppShellState extends State<AppShell> {
       settings: widget.settings,
       onOutdoor: () => _select(AppSection.outdoor),
       onIndoor: _outdoorTracksSupported ? _openIndoorNavigation : null,
-      onRecord: _outdoorTracksSupported ? _openOutdoorRecorder : null,
-      onLibrary: _outdoorTracksSupported ? _openOutdoorLibrary : null,
+      onManage: _outdoorTracksSupported ? _openRouteManagement : null,
       onBack: () => _select(AppSection.home),
     ),
     AppSection.outdoor => NavigationPage(
       settings: widget.settings,
       chooseIndoor: _outdoorTracksSupported ? _chooseIndoor : null,
       onIndoor: _outdoorTracksSupported ? _continueIndoor : null,
+      onRecordedRoutes: _outdoorTracksSupported ? _openOutdoorLibrary : null,
       onTaskChanged: (active) => _navigationTask = active,
       speechSuspended: _confirmingNavigationExit,
       onBack: () => _select(AppSection.navigation),
@@ -308,8 +318,7 @@ class _AppShellState extends State<AppShell> {
             : _menuVisible
             ? MenuPage(
                 generalReading: true,
-                openCameraOnEntry: !_openReadingLibrary,
-                openLibraryOnEntry: _openReadingLibrary,
+                openCameraOnEntry: true,
                 settings: widget.settings,
                 onBack: () => setState(() => _menuVisible = false),
               )

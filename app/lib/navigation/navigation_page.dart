@@ -4,6 +4,7 @@ import '../feedback/feedback_page.dart';
 import '../feedback/feedback_trace.dart';
 
 import 'dart:async';
+import 'dart:convert';
 
 import '../ui/guide_live_question.dart';
 import '../ui/guide_scene_action.dart';
@@ -60,8 +61,9 @@ class NavigationPage extends StatefulWidget {
     this.visionFactory,
     this.speechSuspended = false,
     this.onBack,
+    this.onRecordedRoutes,
   });
-  final VoidCallback? onBack;
+  final VoidCallback? onBack, onRecordedRoutes;
   final Future<MallPlan?> Function()? chooseIndoor;
   final void Function(MallPlan?, bool recognize)? onIndoor;
   final AppSettings settings;
@@ -118,6 +120,105 @@ class _NavigationPageState extends State<NavigationPage>
       widget.settings.language == AppLanguage.english ? en : zh;
   Future<MallStore> _openMall() =>
       widget.openMallStore?.call() ?? MallStore.open();
+
+  String _linkedKey(MallDestination target) =>
+      jsonEncode([target.map.id, target.shop.id]);
+  List<MallDestination> _savedLinked = const [];
+  int _linkedSavedTicket = 0;
+  List<MallDestination> _linkedSavedFor(List<String> keys) {
+    final available = {
+      for (final value in _savedLinked) _linkedKey(value): value,
+    };
+    return [for (final key in keys) ?available[key]];
+  }
+
+  Future<void> _refreshLinkedSaved() async {
+    final ticket = ++_linkedSavedTicket;
+    final keys = {
+      ...widget.settings.linkedFavorites,
+      ...widget.settings.linkedRecent,
+    };
+    if (keys.isEmpty || (widget.openMallStore == null && !Platform.isIOS)) {
+      if (_savedLinked.isNotEmpty && mounted) {
+        setState(() => _savedLinked = const []);
+      }
+      return;
+    }
+    final loaded = <MallDestination>[];
+    final maps = <String, MallSavedMap?>{};
+    try {
+      final store = await _openMall();
+      for (final key in keys) {
+        try {
+          final ids = jsonDecode(key);
+          if (ids case [final String mapId, final String shopId]) {
+            if (!maps.containsKey(mapId)) {
+              maps[mapId] = await store.readCurrent(mapId);
+            }
+            final map = maps[mapId];
+            final shop = map?.map.shops[shopId];
+            if (map != null &&
+                shop != null &&
+                map.map.gates.values.any(
+                  (gate) => map.map.route(gate.startId, shopId) != null,
+                )) {
+              loaded.add(MallDestination(map, shop));
+            }
+          }
+        } catch (_) {
+          // Skip stale map or destination IDs; never use stored gate coordinates.
+        }
+      }
+    } catch (_) {
+      // Search and normal map favourites can still work.
+    }
+    if (mounted && ticket == _linkedSavedTicket) {
+      setState(() => _savedLinked = loaded);
+    }
+  }
+
+  Future<void> _selectLinkedSaved(MallDestination target) async {
+    try {
+      final store = await _openMall();
+      final saved = await store.readCurrent(target.map.id);
+      final shop = saved.map.shops[target.shop.id];
+      if (!mounted) return;
+      if (shop != null &&
+          saved.map.gates.values.any(
+            (gate) => saved.map.route(gate.startId, shop.id) != null,
+          )) {
+        await _chooseShop(MallDestination(saved, shop));
+        return;
+      }
+    } catch (_) {
+      // A stale shortcut cannot substitute an entrance without user confirmation.
+    }
+    if (mounted) {
+      setState(
+        () => _linkNotice = _text(
+          '店舖或到店路線已改變，請重新搜尋。',
+          'This shop or its verified path changed. Search again.',
+        ),
+      );
+      await _refreshLinkedSaved();
+    }
+  }
+
+  Future<void> _startLinkedTrip() async {
+    final target = _target;
+    await _nav.start();
+    if (!mounted ||
+        target == null ||
+        !identical(target, _target) ||
+        _nav.state != NavigationState.navigating) {
+      return;
+    }
+    await widget.settings.rememberLinkedDestination(
+      _linkedKey(target),
+      favorite: false,
+    );
+    await _refreshLinkedSaved();
+  }
 
   Future<int> _findShops(String query, int ticket) async {
     if (query.isEmpty || (widget.openMallStore == null && !Platform.isIOS)) {
@@ -375,6 +476,7 @@ class _NavigationPageState extends State<NavigationPage>
   @override
   void initState() {
     super.initState();
+    unawaited(_refreshLinkedSaved());
     WidgetsBinding.instance.addObserver(this);
     _voiceOutput = SpeechCoordinator(_NavigationOutput(this));
     _recognition = RecognitionSession(
@@ -932,18 +1034,71 @@ class _NavigationPageState extends State<NavigationPage>
     };
   }
 
-  Widget _saved(SavedDestination saved, {required bool favorite}) => ListTile(
-    title: AppText(saved.label),
-    onTap: _destinationTap(() => _nav.selectSaved(saved)),
+  List<SavedDestination> _uniqueSaved() {
+    final seen = <(MapProvider, String)>{};
+    return [
+      for (final saved in [..._nav.favorites, ..._nav.recent])
+        if (seen.add((saved.provider, saved.id))) saved,
+    ];
+  }
+
+  Future<void> _showSavedDestinations() => showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (sheet) => FractionallySizedBox(
+      heightFactor: .8,
+      child: ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          Semantics(header: true, child: const AppText('此手機收藏')),
+          for (final saved in _nav.favorites)
+            _moreSaved(sheet, saved, favorite: true),
+          for (final item in _linkedSavedFor(widget.settings.linkedFavorites))
+            _linkedSavedTile(sheet, item, favorite: true),
+          Semantics(header: true, child: const AppText('最近使用')),
+          for (final saved in _uniqueSaved().skip(_nav.favorites.length))
+            _moreSaved(sheet, saved, favorite: false),
+          for (final item in _linkedSavedFor(
+            widget.settings.linkedRecent
+                .where((key) => !widget.settings.linkedFavorites.contains(key))
+                .toList(),
+          ))
+            _linkedSavedTile(sheet, item, favorite: false),
+          TextButton(
+            onPressed: () {
+              Navigator.of(sheet).pop();
+              _confirmClearSaved();
+            },
+            child: const AppText('清除收藏及最近使用'),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _moreSaved(
+    BuildContext sheet,
+    SavedDestination saved, {
+    required bool favorite,
+  }) => ListTile(
+    title: Text(saved.label),
+    onTap: _destinationTap(() {
+      Navigator.of(sheet).pop();
+      _nav.selectSaved(saved);
+    }),
     trailing: favorite
         ? PopupMenuButton<String>(
-            tooltip: context.tr('管理 ${saved.label}'),
+            tooltip: _text('管理 ${saved.label}', 'Manage ${saved.label}'),
             onSelected: (action) async {
+              Navigator.of(sheet).pop();
               if (action == 'delete') {
                 await _nav.removeFavorite(saved);
               } else {
                 final name = await _name(saved.label);
-                if (name != null) await _nav.renameFavorite(saved, name);
+                if (mounted && name != null) {
+                  await _nav.renameFavorite(saved, name);
+                }
               }
             },
             itemBuilder: (_) => const [
@@ -953,6 +1108,93 @@ class _NavigationPageState extends State<NavigationPage>
           )
         : null,
   );
+
+  Future<void> _confirmClearSaved() async {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const AppText('清除收藏及最近使用？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const AppText('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const AppText('確認清除'),
+          ),
+        ],
+      ),
+    );
+    if (mounted && yes == true) {
+      await _nav.clearSaved();
+      await widget.settings.clearLinkedDestinations();
+      await _refreshLinkedSaved();
+    }
+  }
+
+  Widget _linkedSavedTile(
+    BuildContext sheet,
+    MallDestination item, {
+    required bool favorite,
+  }) => ListTile(
+    title: Text(item.label),
+    subtitle: Text(_shopCoverage(item)),
+    onTap: _destinationTap(() {
+      Navigator.of(sheet).pop();
+      _selectLinkedSaved(item);
+    }),
+    trailing: favorite
+        ? IconButton(
+            tooltip: _text(
+              '取消收藏 ${item.label}',
+              'Remove favourite ${item.label}',
+            ),
+            icon: const Icon(Icons.star),
+            onPressed: () async {
+              Navigator.of(sheet).pop();
+              await widget.settings.forgetLinkedFavorite(_linkedKey(item));
+              await _refreshLinkedSaved();
+            },
+          )
+        : null,
+  );
+
+  Widget _savedShortcuts() {
+    final saved = _uniqueSaved();
+    final favorites = widget.settings.linkedFavorites.toSet();
+    final linkedFavorites = _linkedSavedFor(widget.settings.linkedFavorites);
+    final linkedRecent = _linkedSavedFor(
+      widget.settings.linkedRecent
+          .where((key) => !favorites.contains(key))
+          .toList(),
+    );
+    Widget outdoor(SavedDestination destination, bool favorite) =>
+        GuideRoundAction(
+          icon: favorite ? Icons.star_outline : Icons.history,
+          label: destination.label,
+          onPressed: _destinationTap(() => _nav.selectSaved(destination)),
+        );
+    Widget linked(MallDestination destination, bool favorite) =>
+        GuideRoundAction(
+          icon: favorite ? Icons.star_outline : Icons.storefront_outlined,
+          label: destination.label,
+          onPressed: _destinationTap(() => _selectLinkedSaved(destination)),
+        );
+    return GuideShortcutBar(
+      title: _text('收藏及最近目的地', 'Favourites and recent destinations'),
+      moreLabel: _text('更多目的地', 'More destinations'),
+      onMore: _showSavedDestinations,
+      items: [
+        for (final item in saved.where(_nav.favorites.contains))
+          outdoor(item, true),
+        for (final item in linkedFavorites) linked(item, true),
+        for (final item in saved.where((row) => !_nav.favorites.contains(row)))
+          outdoor(item, false),
+        for (final item in linkedRecent) linked(item, false),
+      ],
+    );
+  }
 
   Future<void> _search(String text) {
     FocusManager.instance.primaryFocus?.unfocus();
@@ -1378,7 +1620,7 @@ class _NavigationPageState extends State<NavigationPage>
                         !_canChooseDestination
                             ? null
                             : previewReady
-                            ? nav.start
+                            ? _startLinkedTrip
                             : nav.retryPreview,
                         primary: true,
                       ),
@@ -1412,7 +1654,7 @@ class _NavigationPageState extends State<NavigationPage>
                         !_canChooseDestination
                             ? null
                             : previewReady
-                            ? nav.start
+                            ? _startLinkedTrip
                             : nav.retryPreview,
                         primary: true,
                       ),
@@ -1435,6 +1677,29 @@ class _NavigationPageState extends State<NavigationPage>
                         ),
                       ],
                     ),
+                  if (_target case final linked?)
+                    TextButton(
+                      onPressed: () async {
+                        final key = _linkedKey(linked);
+                        if (widget.settings.linkedFavorites.contains(key)) {
+                          await widget.settings.forgetLinkedFavorite(key);
+                        } else {
+                          await widget.settings.rememberLinkedDestination(
+                            key,
+                            favorite: true,
+                          );
+                        }
+                        await _refreshLinkedSaved();
+                        if (mounted) setState(() {});
+                      },
+                      child: Text(
+                        widget.settings.linkedFavorites.contains(
+                              _linkedKey(linked),
+                            )
+                            ? _text('取消收藏已連接店舖', 'Remove linked shop favourite')
+                            : _text('收藏已連接店舖', 'Favourite linked shop'),
+                      ),
+                    ),
                   if (_via == null)
                     _button(
                       '收藏目的地',
@@ -1451,34 +1716,14 @@ class _NavigationPageState extends State<NavigationPage>
                     ),
                   if (!hasTask) _button('修改目的地', () => nav.end()),
                 ],
-                if (!hasTask) ...[
-                  Semantics(header: true, child: const AppText('此手機收藏')),
-                  for (final p in nav.favorites) _saved(p, favorite: true),
-                  Semantics(header: true, child: const AppText('最近使用')),
-                  for (final p in nav.recent) _saved(p, favorite: false),
-                  TextButton(
-                    onPressed: () async {
-                      final yes = await showDialog<bool>(
-                        context: context,
-                        builder: (context) => AlertDialog(
-                          title: const AppText('清除收藏及最近使用？'),
-                          actions: [
-                            TextButton(
-                              onPressed: () => Navigator.pop(context, false),
-                              child: const AppText('取消'),
-                            ),
-                            TextButton(
-                              onPressed: () => Navigator.pop(context, true),
-                              child: const AppText('確認清除'),
-                            ),
-                          ],
-                        ),
-                      );
-                      if (yes == true) await nav.clearSaved();
-                    },
-                    child: const AppText('清除收藏及最近使用'),
+                if (place == null) _savedShortcuts(),
+                if (place == null && widget.onRecordedRoutes != null)
+                  GuideManagementEntry(
+                    title: context.tr('已錄戶外路線'),
+                    subtitle: _text('重行已保存嘅路線', 'Retrace a saved walk'),
+                    icon: Icons.map_outlined,
+                    onPressed: widget.onRecordedRoutes,
                   ),
-                ],
               ],
             ),
           ),

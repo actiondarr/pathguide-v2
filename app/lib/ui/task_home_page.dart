@@ -1,4 +1,5 @@
 import '../l10n/app_language.dart';
+import 'guide_design.dart';
 
 import 'package:flutter/material.dart';
 
@@ -9,14 +10,12 @@ class TaskHomePage extends StatelessWidget {
     required this.onNavigation,
     required this.onSettings,
     required this.onMenu,
-    this.onPhotoLibrary,
   });
 
   final VoidCallback onExplore;
   final VoidCallback onNavigation;
   final VoidCallback onSettings;
   final VoidCallback onMenu;
-  final VoidCallback? onPhotoLibrary;
 
   @override
   Widget build(BuildContext context) => SafeArea(
@@ -43,54 +42,30 @@ class TaskHomePage extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 24),
-        _task(
-          '即時物件辨識',
-          '用相機辨識支援的物件，聽取簡短結果。',
-          Icons.visibility_rounded,
-          onExplore,
-        ),
-        _task(
-          '路線導航',
-          '戶外步行、室內導航、錄路同重行。',
-          Icons.navigation_outlined,
-          onNavigation,
-        ),
-        _task('AI 智能閱讀', '開啟相機讀文字或問問題。', Icons.text_snippet_outlined, onMenu),
-        if (onPhotoLibrary != null)
-          OutlinedButton.icon(
-            onPressed: onPhotoLibrary,
-            icon: const ExcludeSemantics(
-              child: Icon(Icons.photo_library_outlined),
+        GuideActionGrid(
+          minCellWidth: 124,
+          children: [
+            GuideRoundAction(
+              size: GuideActionSize.home,
+              icon: Icons.visibility_rounded,
+              label: context.tr('即時物件辨識'),
+              onPressed: onExplore,
             ),
-            label: const AppText('智能閱讀：從相簿選相'),
-          ),
+            GuideRoundAction(
+              size: GuideActionSize.home,
+              icon: Icons.navigation_outlined,
+              label: context.tr('路線導航'),
+              onPressed: onNavigation,
+            ),
+            GuideRoundAction(
+              size: GuideActionSize.home,
+              icon: Icons.text_snippet_outlined,
+              label: context.tr('AI 智能閱讀'),
+              onPressed: onMenu,
+            ),
+          ],
+        ),
       ],
-    ),
-  );
-
-  Widget _task(
-    String title,
-    String description,
-    IconData icon,
-    VoidCallback onPressed,
-  ) => Padding(
-    padding: const EdgeInsets.only(bottom: 16),
-    child: FilledButton.icon(
-      style: FilledButton.styleFrom(
-        minimumSize: const Size.fromHeight(72),
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
-        alignment: Alignment.centerLeft,
-      ),
-      onPressed: onPressed,
-      icon: ExcludeSemantics(child: Icon(icon)),
-      label: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          AppText(title, style: const TextStyle(fontWeight: FontWeight.bold)),
-          const SizedBox(height: 6),
-          AppText(description, style: const TextStyle(fontSize: 15)),
-        ],
-      ),
     ),
   );
 }

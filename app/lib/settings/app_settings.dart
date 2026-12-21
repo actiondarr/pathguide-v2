@@ -159,6 +159,97 @@ class AppSettings extends ChangeNotifier {
     await _preferences?.setString('sceneDetail', detail.name);
   }
 
+  // IDs only: no images, coordinates, or route trajectories in preferences.
+  List<String>? _indoorFavorites, _indoorRecent;
+  List<String> get indoorFavorites => List.unmodifiable(
+    _indoorFavorites ??=
+        _preferences?.getStringList('indoor_favorites_v1') ?? [],
+  );
+  List<String> get indoorRecent => List.unmodifiable(
+    _indoorRecent ??= _preferences?.getStringList('indoor_recent_v1') ?? [],
+  );
+
+  Future<void> rememberIndoorDestination(
+    String key, {
+    bool favorite = false,
+  }) async {
+    final old = favorite ? indoorFavorites : indoorRecent;
+    final next = [key, ...old.where((value) => value != key)].take(20).toList();
+    if (favorite) {
+      _indoorFavorites = next;
+    } else {
+      _indoorRecent = next;
+    }
+    await _persistIndoorList(favorite, next);
+  }
+
+  Future<void> forgetIndoorFavorite(String key) async {
+    final next = indoorFavorites.where((value) => value != key).toList();
+    _indoorFavorites = next;
+    await _persistIndoorList(true, next);
+  }
+
+  Future<void> _persistIndoorList(bool favorite, List<String> values) async {
+    try {
+      await _preferences?.setStringList(
+        favorite ? 'indoor_favorites_v1' : 'indoor_recent_v1',
+        values,
+      );
+    } catch (_) {
+      // This optional local shortcut never blocks navigation.
+    }
+  }
+
+  List<String>? _linkedFavorites, _linkedRecent;
+  List<String> get linkedFavorites => List.unmodifiable(
+    _linkedFavorites ??=
+        _preferences?.getStringList('linked_shop_favorites_v1') ?? [],
+  );
+  List<String> get linkedRecent => List.unmodifiable(
+    _linkedRecent ??=
+        _preferences?.getStringList('linked_shop_recent_v1') ?? [],
+  );
+
+  Future<void> rememberLinkedDestination(
+    String key, {
+    required bool favorite,
+  }) async {
+    final old = favorite ? linkedFavorites : linkedRecent;
+    final next = [key, ...old.where((value) => value != key)].take(10).toList();
+    if (favorite) {
+      _linkedFavorites = next;
+    } else {
+      _linkedRecent = next;
+    }
+    await _persistLinkedList(favorite, next);
+  }
+
+  Future<void> forgetLinkedFavorite(String key) async {
+    final next = linkedFavorites.where((value) => value != key).toList();
+    _linkedFavorites = next;
+    await _persistLinkedList(true, next);
+  }
+
+  Future<void> clearLinkedDestinations() async {
+    _linkedFavorites = [];
+    _linkedRecent = [];
+    await Future.wait([
+      _persistLinkedList(true, []),
+      _persistLinkedList(false, []),
+    ]);
+  }
+
+  Future<void> _persistLinkedList(bool favorite, List<String> values) async {
+    try {
+      await _preferences?.setStringList(
+        favorite ? 'linked_shop_favorites_v1' : 'linked_shop_recent_v1',
+        values,
+      );
+    } catch (_) {
+      // A shortcut failing to save must not block the route.
+    }
+  }
+
   final SharedPreferences? _preferences;
   SpeechSpeed _speechSpeed;
   double _speakThreshold;

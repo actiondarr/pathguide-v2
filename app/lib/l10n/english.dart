@@ -125,6 +125,8 @@ const english = <String, String>{
   "先核對地址同路線，再開始導航。": "Check the address and route before starting.",
   "搜尋步行目的地": "Search for a walking destination",
   "返回路線導航": "Back to navigation",
+  "錄製路線及管理": "Record and manage routes",
+  "錄製戶外路線": "Record outdoor route",
   "已錄戶外路線": "Recorded outdoor routes",
   "拍攝或選取菜單，再用文字或語音查詢。":
       "Take or choose a menu photo, then search by text or voice.",

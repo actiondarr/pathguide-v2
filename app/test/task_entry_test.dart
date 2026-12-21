@@ -2,22 +2,25 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/main.dart';
 import 'package:pathguide/settings/app_settings.dart';
+import 'package:pathguide/ui/guide_design.dart';
 
 void main() {
   testWidgets(
-    'home has only three task cards and keeps settings in the header',
+    'home has only three round task controls and keeps settings in the header',
     (t) async {
       await t.pumpWidget(PathGuideApp(settings: AppSettings.memory()));
       await t.pumpAndSettle();
-      expect(find.byType(FilledButton), findsNWidgets(3));
+      expect(find.byType(GuideRoundAction), findsNWidgets(3));
       expect(find.byType(OutlinedButton), findsNothing);
-      expect(find.byType(IconButton), findsOneWidget);
+      expect(find.byTooltip('設定與使用教學'), findsOneWidget);
       for (final title in ['即時物件辨識', '路線導航', 'AI 智能閱讀']) {
-        expect(find.widgetWithText(FilledButton, title), findsOneWidget);
+        expect(find.text(title), findsOneWidget);
+        expect(
+          t.getSemantics(find.text(title)).flagsCollection.isButton,
+          isTrue,
+        );
       }
-      expect(find.text('用相機辨識支援的物件，聽取簡短結果。'), findsOneWidget);
-      expect(find.text('戶外步行、室內導航、錄路同重行。'), findsOneWidget);
-      expect(find.text('開啟相機讀文字或問問題。'), findsOneWidget);
+      expect(find.text('智能閱讀：從相簿選相'), findsNothing);
       expect(find.text('室內路線工具（試驗）'), findsNothing);
       expect(find.text('首頁'), findsNothing);
       expect(find.text('描述前方'), findsNothing);
@@ -70,7 +73,7 @@ void main() {
         );
         await t.scrollUntilVisible(task, 150);
         await t.ensureVisible(
-          find.ancestor(of: task, matching: find.byType(FilledButton)),
+          find.ancestor(of: task, matching: find.byType(GuideRoundAction)),
         );
         await t.pumpAndSettle();
         await t.tap(task);

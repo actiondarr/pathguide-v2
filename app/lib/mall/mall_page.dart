@@ -1,4 +1,8 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+
+import '../ui/guide_design.dart';
 
 import '../route_memory/route_package.dart';
 import '../settings/app_settings.dart';
@@ -25,6 +29,7 @@ class MallPage extends StatefulWidget {
     required this.settings,
     this.openStore,
     this.planning = false,
+    this.management = true,
     this.fromOutdoor = false,
     this.recognize = true,
     this.initialPlan,
@@ -33,7 +38,7 @@ class MallPage extends StatefulWidget {
 
   final AppSettings settings;
   final Future<MallStore> Function()? openStore;
-  final bool planning;
+  final bool planning, management;
   final bool fromOutdoor, recognize;
   final MallPlan? initialPlan;
   final WidgetBuilder? previewBuilder;
@@ -42,7 +47,108 @@ class MallPage extends StatefulWidget {
   State<MallPage> createState() => _MallPageState();
 }
 
+String _shopKey(String map, String shop) => jsonEncode([map, shop]);
+
+typedef _LocalShop = ({
+  RouteLibraryEntry entry,
+  MallShop shop,
+  String floor,
+  bool available,
+});
+
 class _MallPageState extends State<MallPage> {
+  Future<List<_LocalShop>>? _matches;
+  String _query = '';
+  bool get _regularSearch =>
+      !widget.planning && !widget.management && !widget.fromOutdoor;
+
+  Future<List<_LocalShop>> _searchShops(
+    MallStore store,
+    List<RouteLibraryEntry> entries,
+    String query,
+  ) async {
+    final savedKeys = {
+      ...widget.settings.indoorFavorites,
+      ...widget.settings.indoorRecent,
+    };
+    if (query.isEmpty && savedKeys.isEmpty) return [];
+    final results = <_LocalShop>[];
+    for (final entry in entries.where((row) => row.problem == null)) {
+      try {
+        final saved = await store.read(entry);
+        final map = saved.map;
+        final mallMatches =
+            query.isNotEmpty &&
+            map.name.toLowerCase().contains(query.toLowerCase());
+        for (final shop
+            in query.isEmpty || mallMatches
+                ? map.shops.values
+                : map.search(query)) {
+          if (query.isEmpty && !savedKeys.contains(_shopKey(map.id, shop.id))) {
+            continue;
+          }
+          results.add((
+            entry: entry,
+            shop: shop,
+            floor: map.floors[shop.floorId]!.label,
+            available: map.startingApproaches.any(
+              (start) => map.route(start, shop.id) != null,
+            ),
+          ));
+        }
+      } catch (_) {
+        // One unreadable map must not block the other local results.
+      }
+    }
+    return results;
+  }
+
+  String _label(_LocalShop result) =>
+      [result.shop.name, result.entry.name, result.floor].join(' · ');
+
+  List<_LocalShop> _orderedShortcuts(List<_LocalShop> results) {
+    final byKey = {
+      for (final result in results)
+        _shopKey(result.entry.id, result.shop.id): result,
+    };
+    final keys = <String>{
+      ...widget.settings.indoorFavorites,
+      ...widget.settings.indoorRecent,
+    };
+    return [for (final key in keys) ?byKey[key]];
+  }
+
+  void _moreIndoor(MallStore store, List<_LocalShop> items) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheetContext) => FractionallySizedBox(
+        heightFactor: .75,
+        child: ListView(
+          children: [
+            for (final result in items)
+              _shopTile(store, result, sheet: sheetContext),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _shopTile(MallStore store, _LocalShop result, {BuildContext? sheet}) =>
+      ListTile(
+        title: Text(_label(result)),
+        subtitle: result.available
+            ? null
+            : Text(t('未有已核實開放路線。', 'No verified open route.')),
+        onTap: !_opening && result.available
+            ? () {
+                if (sheet != null) Navigator.of(sheet).pop();
+                _open(store, result.entry, shopId: result.shop.id);
+              }
+            : null,
+      );
+
   late Future<(MallStore, List<RouteLibraryEntry>)> _library = _load();
   late MallPlan? _pending = widget.initialPlan;
   late bool _handoffPending = widget.fromOutdoor;
@@ -62,6 +168,7 @@ class _MallPageState extends State<MallPage> {
   Future<(MallStore, List<RouteLibraryEntry>)> _load() async {
     final store = await (widget.openStore?.call() ?? MallStore.open());
     final entries = await store.list();
+    if (_regularSearch) _matches = _searchShops(store, entries, _query);
     final plan = _pending;
     if (plan != null && mounted) {
       _pending = null;
@@ -96,6 +203,7 @@ class _MallPageState extends State<MallPage> {
     MallStore store,
     RouteLibraryEntry entry, {
     MallPlan? plan,
+    String? shopId,
   }) async {
     if (_opening) return;
     setState(() {
@@ -116,6 +224,17 @@ class _MallPageState extends State<MallPage> {
         );
         return;
       }
+      if (shopId != null &&
+          (saved.map.shops[shopId] == null ||
+              !saved.map.startingApproaches.any(
+                (start) => saved.map.route(start, shopId) != null,
+              ))) {
+        _notice = t(
+          '店舖或路網已更改，請重新搜尋。',
+          'This shop or its map changed. Search again.',
+        );
+        return;
+      }
       _handoffPending = false;
       final selection = await Navigator.of(context).push<MallPlan>(
         MaterialPageRoute(
@@ -123,6 +242,8 @@ class _MallPageState extends State<MallPage> {
             planning: widget.planning,
             takeRecognitionPreference: _takeRecognitionPreference,
             initialPlan: plan,
+            preferredShopId: shopId,
+            management: widget.management,
             settings: widget.settings,
             store: store,
             initial: saved,
@@ -165,7 +286,9 @@ class _MallPageState extends State<MallPage> {
       title: Text(
         widget.planning
             ? t('預選室內路線', 'Plan indoor route')
-            : t('商場搵舖', 'Find a shop'),
+            : widget.management
+            ? t('商場搵舖', 'Find a shop')
+            : t('室內導航', 'Indoor navigation'),
       ),
     ),
     body: SafeArea(
@@ -227,6 +350,75 @@ class _MallPageState extends State<MallPage> {
                 )
               else if (_notice != null)
                 Semantics(liveRegion: true, child: Text(_notice!)),
+              if (_regularSearch) ...[
+                TextField(
+                  decoration: InputDecoration(
+                    prefixIcon: const Icon(Icons.search),
+                    labelText: t(
+                      '搜尋商場、店名或舖號',
+                      'Search malls, shops or unit numbers',
+                    ),
+                  ),
+                  onChanged: (value) => setState(() {
+                    _query = value.trim();
+                    _matches = _searchShops(store, entries, _query);
+                  }),
+                ),
+                FutureBuilder(
+                  future: _matches,
+                  builder: (context, results) {
+                    if (results.connectionState != ConnectionState.done) {
+                      return const LinearProgressIndicator();
+                    }
+                    final matches = results.data ?? const <_LocalShop>[];
+                    if (_query.isNotEmpty) {
+                      return Column(
+                        children: [
+                          if (matches.isEmpty)
+                            Text(
+                              t('搵唔到配對嘅商場或店舖。', 'No matching mall or shop.'),
+                            ),
+                          for (final result in matches)
+                            _shopTile(store, result),
+                        ],
+                      );
+                    }
+                    final saved = _orderedShortcuts(matches);
+                    return GuideShortcutBar(
+                      title: t(
+                        '收藏及最近室內目的地',
+                        'Favourite and recent indoor destinations',
+                      ),
+                      moreLabel: t('更多室內目的地', 'More indoor destinations'),
+                      onMore: () => _moreIndoor(store, saved),
+                      items: [
+                        for (final result in saved.take(3))
+                          GuideRoundAction(
+                            icon:
+                                widget.settings.indoorFavorites.contains(
+                                  _shopKey(result.entry.id, result.shop.id),
+                                )
+                                ? Icons.star_outline
+                                : Icons.history,
+                            label: _label(result),
+                            onPressed: result.available && !_opening
+                                ? () => _open(
+                                    store,
+                                    result.entry,
+                                    shopId: result.shop.id,
+                                  )
+                                : null,
+                          ),
+                      ],
+                    );
+                  },
+                ),
+                if (entries.isNotEmpty)
+                  Semantics(
+                    header: true,
+                    child: Text(t('已錄商場', 'Recorded malls')),
+                  ),
+              ],
               if (entries.isEmpty && !showHandoff)
                 Text(t('呢部手機未有商場路網。', 'This phone has no mall maps yet.')),
               for (final entry in entries)
@@ -241,7 +433,7 @@ class _MallPageState extends State<MallPage> {
                       ? () => _open(store, entry)
                       : null,
                 ),
-              if (!widget.planning)
+              if (!widget.planning && widget.management)
                 FilledButton(
                   onPressed: _opening
                       ? null
@@ -417,6 +609,8 @@ class _MallSearchPage extends StatefulWidget {
     required this.planning,
     required this.takeRecognitionPreference,
     this.initialPlan,
+    this.preferredShopId,
+    required this.management,
     required this.settings,
     required this.store,
     required this.initial,
@@ -425,7 +619,8 @@ class _MallSearchPage extends StatefulWidget {
   final AppSettings settings;
   final MallStore store;
   final MallSavedMap initial;
-  final bool planning;
+  final bool planning, management;
+  final String? preferredShopId;
   final bool Function() takeRecognitionPreference;
   final MallPlan? initialPlan;
   final WidgetBuilder? previewBuilder;
@@ -437,8 +632,14 @@ class _MallSearchPage extends StatefulWidget {
 class _MallSearchPageState extends State<_MallSearchPage> {
   late MallSavedMap _saved = widget.initial;
   late String _start =
-      widget.initialPlan?.startId ?? _saved.map.starts.keys.first;
-  late String? _shop = widget.initialPlan?.shopId;
+      widget.initialPlan?.startId ??
+      (widget.preferredShopId == null
+          ? null
+          : _map.startingApproaches
+                .where((id) => _map.route(id, widget.preferredShopId!) != null)
+                .firstOrNull) ??
+      _saved.map.starts.keys.first;
+  late String? _shop = widget.initialPlan?.shopId ?? widget.preferredShopId;
   String _query = '';
   MallMap get _map => _saved.map;
   String t(String zh, String en) => mallText(widget.settings, zh, en);
@@ -511,6 +712,7 @@ class _MallSearchPageState extends State<_MallSearchPage> {
       Navigator.of(context).pop(plan);
       return;
     }
+    widget.settings.rememberIndoorDestination(_shopKey(_map.id, shop.id));
     final recognize = widget.takeRecognitionPreference();
     final saved = await Navigator.of(context).push<MallSavedMap>(
       MaterialPageRoute(
@@ -656,6 +858,28 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                       : t('開始導航', 'Start guidance'),
                 ),
               ),
+              if (!widget.planning && !widget.management)
+                TextButton(
+                  onPressed: () async {
+                    final key = _shopKey(_map.id, shop.id);
+                    if (widget.settings.indoorFavorites.contains(key)) {
+                      await widget.settings.forgetIndoorFavorite(key);
+                    } else {
+                      await widget.settings.rememberIndoorDestination(
+                        key,
+                        favorite: true,
+                      );
+                    }
+                    if (mounted) setState(() {});
+                  },
+                  child: Text(
+                    widget.settings.indoorFavorites.contains(
+                          _shopKey(_map.id, shop.id),
+                        )
+                        ? t('取消收藏室內目的地', 'Remove indoor favourite')
+                        : t('收藏室內目的地', 'Favourite indoor destination'),
+                  ),
+                ),
               ExpansionTile(
                 key: ValueKey((shop.id, _start)),
                 title: Text(t('路線詳情', 'Route details')),
@@ -673,7 +897,7 @@ class _MallSearchPageState extends State<_MallSearchPage> {
             if (results.isEmpty)
               Text(t('搵唔到符合嘅已錄店舖。', 'No recorded shops match.')),
             for (final result in results) _result(result),
-            if (!widget.planning)
+            if (!widget.planning && widget.management)
               OutlinedButton(
                 onPressed: () async => _update(
                   await _record(
@@ -686,7 +910,7 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                 ),
                 child: Text(t('補錄本商場', 'Extend this mall map')),
               ),
-            if (!widget.planning)
+            if (!widget.planning && widget.management)
               for (final segment in _map.segments.values.where(
                 (edge) => edge.blocked,
               ))

@@ -317,8 +317,8 @@ void main() {
       await start(tester, initialSection: AppSection.outdoor);
       expect(find.text('搜尋步行目的地'), findsOneWidget);
       expect(find.text('搜尋目的地'), findsOneWidget);
-      expect(find.text('此手機收藏'), findsOneWidget);
-      expect(find.text('最近使用'), findsOneWidget);
+      expect(find.text('已錄戶外路線'), findsOneWidget);
+      expect(find.text('錄製戶外路線'), findsNothing);
       expect(visionCalls, isNot(contains('startPreview')));
       await close(tester);
     },

@@ -197,17 +197,21 @@ void main() {
           ),
         ),
       );
-      expect(find.byType(FilledButton), findsNWidgets(4));
+      expect(find.text('錄製路線及管理'), findsOneWidget);
+      expect(find.text('錄製戶外路線'), findsNothing);
+      expect(find.text('已錄戶外路線'), findsNothing);
       expect(find.text('我的路線'), findsNothing);
       expect(find.text('錄製新路線'), findsNothing);
-      await t.tap(find.widgetWithText(FilledButton, '搜尋目的地'));
+      await t.tap(find.text('搜尋目的地'));
       await t.pumpAndSettle();
       expect(methods, isNot(contains('startLocation')));
       expect(find.byKey(const ValueKey('navigation-home')), findsOneWidget);
       await t.tap(find.text('返回路線導航'));
       await t.pumpAndSettle();
 
-      final outdoor = find.widgetWithText(FilledButton, '錄製戶外路線');
+      await t.tap(find.text('錄製路線及管理'));
+      await t.pumpAndSettle();
+      final outdoor = find.text('錄製戶外路線');
       await t.tap(outdoor);
       await t.pumpAndSettle();
       expect(find.byType(OutdoorRecordingPage), findsOneWidget);
@@ -217,20 +221,26 @@ void main() {
       await t.pumpAndSettle();
       expect(methods, contains('stopLocation'));
 
-      await t.tap(find.widgetWithText(FilledButton, '已錄戶外路線'));
+      await t.tap(find.text('已錄戶外路線'));
       await t.pumpAndSettle();
       expect(find.byType(OutdoorRouteList), findsOneWidget);
       expect(find.byType(MallPage), findsNothing);
       await t.pageBack();
       await t.pumpAndSettle();
+      expect(find.text('錄製路線及管理'), findsOneWidget);
+      await t.pageBack();
+      await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('navigation-hub')), findsOneWidget);
 
-      await t.tap(find.widgetWithText(FilledButton, '室內導航'));
+      await t.tap(find.byTooltip('室內導航'));
       // The mall library can still be loading during the page transition.
       await t.pump();
       await t.pump(const Duration(milliseconds: 400));
       expect(find.byType(MallPage), findsOneWidget);
-      expect(find.text('商場搵舖'), findsOneWidget);
+      expect(
+        find.descendant(of: find.byType(MallPage), matching: find.text('室內導航')),
+        findsOneWidget,
+      );
       expect(find.text('錄製新路線'), findsNothing);
       expect(find.byType(OutdoorRouteList), findsNothing);
       await t.pageBack();
@@ -251,10 +261,12 @@ void main() {
         ),
       ),
     );
-    final indoor = find.widgetWithText(FilledButton, '室內導航');
-    expect(t.widget<FilledButton>(indoor).onPressed, isNull);
+    final indoor = find.byWidgetPredicate(
+      (widget) => widget is IconButton && widget.tooltip == '室內導航',
+    );
+    expect(t.widget<IconButton>(indoor).onPressed, isNull);
     expect(find.text('室內導航目前先支援 iPhone。'), findsOneWidget);
-    await t.tap(find.widgetWithText(FilledButton, '搜尋目的地'));
+    await t.tap(find.text('搜尋目的地'));
     await t.pumpAndSettle();
     expect(find.byKey(const ValueKey('navigation-home')), findsOneWidget);
     expect(find.text('搜尋目的地'), findsOneWidget);

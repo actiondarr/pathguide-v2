@@ -113,6 +113,12 @@ void main() {
         final settings = AppSettings.memory(
           language: english ? AppLanguage.english : AppLanguage.chinese,
         );
+        final useShortcut = scenario == 'same floor';
+        final shortcut = jsonEncode([d.id, f.bookShop.id]);
+        if (useShortcut) {
+          await settings.rememberLinkedDestination(shortcut, favorite: false);
+          await settings.rememberLinkedDestination(shortcut, favorite: true);
+        }
         if (!enabled) await settings.setNavigationRecognition(false);
         final cameras = <Camera>[];
         final grid = File(
@@ -212,19 +218,29 @@ void main() {
           ),
         );
         await t.pumpAndSettle();
-        await t.enterText(find.byType(TextField), enabled ? 'Cafe' : '書局');
-        await tapLabel(t, english ? 'Search' : '搜尋');
         final label = enabled ? 'Cafe · 測試商場 · L7 · 701' : '書店 · 測試商場 · 地下';
-        await waitFor(t, find.text(label));
-        expect(
-          find.text(
-            english
-                ? 'Mall entrance only; no recorded path to the shop'
-                : '有已錄到店路線，選擇後核對入口',
-          ),
-          findsOneWidget,
-        );
-        expect(spoken.any((s) => s.contains('找不到目的地')), isFalse);
+        if (useShortcut) {
+          await waitFor(t, find.text(label));
+          expect(
+            find.text(label),
+            findsOneWidget,
+            reason: 'Favourite and recent are deduplicated.',
+          );
+          expect(nav.destination, isNull);
+        } else {
+          await t.enterText(find.byType(TextField), enabled ? 'Cafe' : '書局');
+          await tapLabel(t, english ? 'Search' : '搜尋');
+          await waitFor(t, find.text(label));
+          expect(
+            find.text(
+              english
+                  ? 'Mall entrance only; no recorded path to the shop'
+                  : '有已錄到店路線，選擇後核對入口',
+            ),
+            findsOneWidget,
+          );
+          expect(spoken.any((s) => s.contains('找不到目的地')), isFalse);
+        }
         await tapLabel(t, label);
         if (english) {
           await waitFor(t, find.text('Guidance to entrance only'));
@@ -252,6 +268,14 @@ void main() {
         await tapLabel(t, '開始導航');
         await t.pumpAndSettle();
         expect(nav.hasTask, isTrue);
+        if (!enabled) {
+          expect(settings.linkedRecent, [shortcut]);
+          expect(
+            nav.recent,
+            isEmpty,
+            reason: 'Never replay a gate as the final shop.',
+          );
+        }
         service.now += const Duration(seconds: 1);
         service.emit(0, accuracy: 26);
         await t.pumpAndSettle();

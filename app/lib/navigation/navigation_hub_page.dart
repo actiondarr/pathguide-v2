@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../l10n/app_language.dart';
 import '../settings/app_settings.dart';
+import '../ui/guide_design.dart';
 
 class NavigationHubPage extends StatelessWidget {
   const NavigationHubPage({
@@ -9,147 +11,105 @@ class NavigationHubPage extends StatelessWidget {
     required this.onOutdoor,
     required this.onIndoor,
     required this.onBack,
-    this.onLibrary,
-    this.onRecord,
+    this.onManage,
   });
 
   final AppSettings settings;
   final VoidCallback onOutdoor, onBack;
-  final VoidCallback? onIndoor, onLibrary, onRecord;
+  final VoidCallback? onIndoor, onManage;
 
   String t(String zh, String en) =>
       settings.language == AppLanguage.english ? en : zh;
 
   @override
-  Widget build(BuildContext context) => _NavigationMenu(
-    listKey: const ValueKey('navigation-hub'),
-    title: t('路線導航', 'Navigation'),
-    backLabel: t('返回首頁', 'Back to home'),
-    onBack: onBack,
-    entries: [
-      _entry(
-        t('搜尋目的地', 'Search destination'),
-        onIndoor == null
-            ? t('搜尋步行目的地。', 'Search for a walking destination.')
-            : t(
-                '搜尋地址或已錄店舖，到已連接入口會自動核對。',
-                'Search for a place or recorded shop. Linked entrances are checked automatically.',
-              ),
-        Icons.directions_walk,
-        Colors.blue.shade800,
-        onOutdoor,
-      ),
-      _entry(
-        t('室內導航', 'Indoor navigation'),
-        onIndoor == null
-            ? t(
-                '室內導航目前先支援 iPhone。',
-                'Indoor navigation is available on iPhone.',
-              )
-            : t(
-                '用已錄商場路網搵舖，或者由同行者錄路。',
-                'Find a shop or have a companion record the mall.',
-              ),
-        Icons.storefront_outlined,
-        Colors.indigo.shade800,
-        onIndoor,
-      ),
-      if (onLibrary != null)
-        _entry(
-          t('已錄戶外路線', 'Recorded outdoor routes'),
-          t('開啟已保存嘅路線重行。', 'Open a saved walk to retrace it.'),
-          Icons.map_outlined,
-          Colors.green.shade800,
-          onLibrary,
-        ),
-      if (onRecord != null)
-        _entry(
-          t('錄製戶外路線', 'Record outdoor route'),
-          t('用 GPS 記低實際行過嘅路。', 'Use GPS to record the path you walk.'),
-          Icons.radio_button_checked,
-          Colors.blue.shade800,
-          onRecord,
-        ),
-    ],
-  );
-}
-
-class _NavigationMenu extends StatelessWidget {
-  const _NavigationMenu({
-    required this.listKey,
-    required this.title,
-    required this.backLabel,
-    required this.onBack,
-    required this.entries,
-  });
-
-  final Key listKey;
-  final String title, backLabel;
-  final VoidCallback onBack;
-  final List<Widget> entries;
-
-  @override
   Widget build(BuildContext context) => SafeArea(
     child: ListView(
-      key: listKey,
+      key: const ValueKey('navigation-hub'),
       padding: const EdgeInsets.all(20),
       children: [
         Align(
           alignment: Alignment.centerLeft,
           child: IconButton(
             onPressed: onBack,
-            tooltip: backLabel,
+            tooltip: t('返回首頁', 'Back to home'),
             icon: const Icon(Icons.arrow_back),
           ),
         ),
         Semantics(
           header: true,
-          child: Text(title, style: Theme.of(context).textTheme.headlineMedium),
+          child: Text(
+            t('路線導航', 'Navigation'),
+            style: Theme.of(context).textTheme.headlineMedium,
+          ),
         ),
         const SizedBox(height: 16),
-        ...entries,
+        GuideActionGrid(
+          children: [
+            GuideRoundAction(
+              icon: Icons.search,
+              label: t('搜尋目的地', 'Search destination'),
+              onPressed: onOutdoor,
+            ),
+            GuideRoundAction(
+              icon: Icons.storefront_outlined,
+              label: t('室內導航', 'Indoor navigation'),
+              onPressed: onIndoor,
+            ),
+          ],
+        ),
+        if (onIndoor == null)
+          Text(
+            t('室內導航目前先支援 iPhone。', 'Indoor navigation is available on iPhone.'),
+          ),
+        if (onManage != null)
+          GuideManagementEntry(
+            icon: Icons.folder_outlined,
+            title: t('錄製路線及管理', 'Record and manage routes'),
+            onPressed: onManage,
+          ),
       ],
     ),
   );
 }
 
-Widget _entry(
-  String title,
-  String detail,
-  IconData icon,
-  Color color,
-  VoidCallback? action,
-) => Padding(
-  padding: const EdgeInsets.only(bottom: 12),
-  child: FilledButton(
-    style: FilledButton.styleFrom(
-      backgroundColor: color,
-      foregroundColor: Colors.white,
-      minimumSize: const Size.fromHeight(76),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-    ),
-    onPressed: action,
-    child: Row(
-      children: [
-        ExcludeSemantics(child: Icon(icon, size: 28)),
-        const SizedBox(width: 16),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: const TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(detail),
-            ],
+class RouteManagementPage extends StatelessWidget {
+  const RouteManagementPage({
+    super.key,
+    required this.settings,
+    required this.onRecordOutdoor,
+    required this.onRecordIndoor,
+    required this.onManageOutdoor,
+  });
+
+  final AppSettings settings;
+  final VoidCallback onRecordOutdoor, onRecordIndoor, onManageOutdoor;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const AppText('錄製路線及管理')),
+    body: SafeArea(
+      child: ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          GuideManagementEntry(
+            title: context.tr('錄製戶外路線'),
+            icon: Icons.radio_button_checked,
+            onPressed: onRecordOutdoor,
           ),
-        ),
-      ],
+          GuideManagementEntry(
+            title: settings.language == AppLanguage.english
+                ? 'Record or manage mall maps'
+                : '錄製及管理商場路網',
+            icon: Icons.storefront_outlined,
+            onPressed: onRecordIndoor,
+          ),
+          GuideManagementEntry(
+            title: context.tr('已錄戶外路線'),
+            icon: Icons.map_outlined,
+            onPressed: onManageOutdoor,
+          ),
+        ],
+      ),
     ),
-  ),
-);
+  );
+}

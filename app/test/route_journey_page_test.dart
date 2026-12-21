@@ -1112,7 +1112,7 @@ void main() {
             language == AppLanguage.chinese ? zh : en;
 
         Future<void> tapAction(String zh, String en) async {
-          final target = find.widgetWithText(FilledButton, label(zh, en));
+          final target = find.text(label(zh, en));
           await t.scrollUntilVisible(
             target,
             150,
@@ -1128,8 +1128,7 @@ void main() {
             NavigationHubPage(
               settings: settings,
               onOutdoor: () => tapped.add('search'),
-              onRecord: () => tapped.add('record'),
-              onLibrary: () => tapped.add('library'),
+              onManage: () => tapped.add('manage'),
               onIndoor: () => tapped.add('indoor'),
               onBack: () {},
             ),
@@ -1145,9 +1144,16 @@ void main() {
         await tapAction('搜尋目的地', 'Search destination');
         await tapAction('室內導航', 'Indoor navigation');
 
-        await tapAction('已錄戶外路線', 'Recorded outdoor routes');
-        await tapAction('錄製戶外路線', 'Record outdoor route');
-        expect(tapped, ['search', 'indoor', 'library', 'record']);
+        expect(
+          find.text(label('已錄戶外路線', 'Recorded outdoor routes')),
+          findsNothing,
+        );
+        expect(
+          find.text(label('錄製戶外路線', 'Record outdoor route')),
+          findsNothing,
+        );
+        await tapAction('錄製路線及管理', 'Record and manage routes');
+        expect(tapped, ['search', 'indoor', 'manage']);
         expect(t.takeException(), isNull);
         semantics.dispose();
         await t.pumpWidget(const SizedBox());
