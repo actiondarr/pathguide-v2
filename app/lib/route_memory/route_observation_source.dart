@@ -1,4 +1,7 @@
 import 'dart:async';
+
+import '../vision/vision_source.dart' show FrameFreshness;
+
 import 'dart:ui' as ui;
 
 import 'package:crypto/crypto.dart';
@@ -117,6 +120,12 @@ class RouteObjectFeed {
             value['observedAtMs'] is! int) {
           return false;
         }
+        // A delayed result must not advance the watermark past a fresh frame.
+        final age =
+            DateTime.now().millisecondsSinceEpoch -
+            (value['observedAtMs'] as int);
+        if (age < 0 || age >= FrameFreshness.lifetime.inMilliseconds)
+          return false;
         _sequence = sequence;
         return true;
       });

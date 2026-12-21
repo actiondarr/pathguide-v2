@@ -701,6 +701,7 @@ void main() {
           .readAsBytesSync();
       var sequence = 0, compared = 0, activeReference = 0, textRequests = 0;
       var noFramePolls = 0;
+      final preferences = AppSettings.memory();
       final detectors = <vision.Camera>[];
       var walkingStatus = 'denied';
       (int, int)? next;
@@ -777,7 +778,7 @@ void main() {
                 onPressed: () => Navigator.of(context).push<MallSavedMap>(
                   MaterialPageRoute(
                     builder: (_) => MallGuidancePage(
-                      settings: AppSettings.memory(),
+                      settings: preferences,
                       store: store,
                       saved: saved,
                       visionFactory: (feed) {
@@ -818,11 +819,13 @@ void main() {
         await tapLabel(tester, '導航時辨識');
         await tester.runAsync(() => Future<void>.delayed(Duration.zero));
         await tester.pumpAndSettle();
+        expect(preferences.navigationRecognition, isFalse);
         expect(old.disposed, 1);
         expect(native.current, same(original));
         await tapLabel(tester, '導航時辨識');
         await tester.runAsync(() => Future<void>.delayed(Duration.zero));
         await tester.pumpAndSettle();
+        expect(preferences.navigationRecognition, isTrue);
         expect(detectors, hasLength(i + 2));
         expect(native.calls.where((m) => m == 'start'), hasLength(1));
         expect(native.calls, isNot(contains('stop')));
@@ -936,6 +939,8 @@ void main() {
       await frame(3, 6);
       expect(announcements.last, isNot(contains('右轉')));
       await frame(3, 6);
+      await tapLabel(tester, '導航時辨識');
+      expect(preferences.navigationRecognition, isFalse);
       await frame(4, 6);
       expect(find.text('再確認入口'), findsNothing);
       await frame(5, 9);

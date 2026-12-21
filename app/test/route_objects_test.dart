@@ -92,6 +92,7 @@ void main() {
           String? token,
           int rotation = 90,
           int? generation,
+          int age = 0,
         }) {
           ServicesBinding.instance.channelBuffers.push(
             RouteNativeFixture.events.name,
@@ -102,7 +103,7 @@ void main() {
               'generation': generation ?? camera['generation'],
               'sequence': sequence,
               'rotationDegrees': rotation,
-              'observedAtMs': DateTime.now().millisecondsSinceEpoch,
+              'observedAtMs': DateTime.now().millisecondsSinceEpoch - age,
               'frameWidth': 1280,
               'frameHeight': 720,
               'inferenceMs': 1.2,
@@ -118,6 +119,8 @@ void main() {
         send(1, token: cycle == 0 ? 'stale' : tokens.first);
         send(1, generation: 0);
         send(1, rotation: 270);
+        send(90, age: 3100);
+        send(91, age: -5000);
         send(2);
         send(2);
         send(1);
