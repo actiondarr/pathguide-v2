@@ -3,7 +3,11 @@ import 'package:flutter/material.dart';
 import '../route_memory/route_package.dart';
 import '../settings/app_settings.dart';
 import 'outdoor_replay_page.dart';
+import 'outdoor_recording_page.dart';
+import 'outdoor_recorder.dart';
 import 'outdoor_route_store.dart';
+
+enum OutdoorRouteListMode { all, ready, drafts }
 
 class OutdoorRouteList extends StatefulWidget {
   const OutdoorRouteList({
@@ -13,8 +17,10 @@ class OutdoorRouteList extends StatefulWidget {
     this.openStore,
     this.replayBuilder,
     this.onFinished,
+    this.mode = OutdoorRouteListMode.all,
   });
   final AppSettings settings;
+  final OutdoorRouteListMode mode;
   final VoidCallback? onFinished;
   final bool showHeading;
   final Widget Function(RouteSnapshot)? replayBuilder;
@@ -47,7 +53,20 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
       final listing = await store.list();
       if (!mounted) return;
       setState(() {
-        _entries = listing.routes;
+        _entries = switch (widget.mode) {
+          OutdoorRouteListMode.all => listing.routes,
+          OutdoorRouteListMode.ready =>
+            listing.routes
+                .where(
+                  (entry) =>
+                      entry.activeVersion != null || entry.problem != null,
+                )
+                .toList(),
+          OutdoorRouteListMode.drafts =>
+            listing.routes
+                .where((entry) => entry.draftVersion != null)
+                .toList(),
+        };
         _error = false;
         _busy = false;
       });
@@ -68,8 +87,52 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
       _actionError = null;
     });
     try {
-      final snapshot = await _store!.read(entry);
+      final snapshot = widget.mode == OutdoorRouteListMode.ready
+          ? await _store!.store.read(entry.id, version: entry.activeVersion)
+          : await _store!.read(entry);
+      final outdoor = snapshot.document.outdoor;
       if (!mounted) return;
+      if (widget.mode == OutdoorRouteListMode.drafts &&
+          outdoor != null &&
+          OutdoorRecorder.canResumeDraft(outdoor)) {
+        final resume = await showDialog<bool>(
+          context: context,
+          builder: (dialog) => AlertDialog(
+            title: Text(tr('補錄戶外草稿', 'Continue an outdoor draft')),
+            content: Text(
+              tr(
+                '要留喺上次記錄嘅終點，GPS 核對後先可續錄。會另存副本，冇移除舊草稿或補寫之前嘅空缺。',
+                'Return to the last recorded point. GPS must verify it before recording. A copy is saved; the original and any past gaps stay unchanged.',
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialog, false),
+                child: Text(tr('先睇草稿', 'Review draft')),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialog, true),
+                child: Text(tr('核對位置並續錄', 'Check position and continue')),
+              ),
+            ],
+          ),
+        );
+        if (!mounted || resume == null) return;
+        if (resume) {
+          await Navigator.of(context).push<String>(
+            MaterialPageRoute(
+              builder: (_) => OutdoorRecordingPage(
+                settings: widget.settings,
+                openStore: () async => _store!,
+                resumeDraft: outdoor,
+                resumeName: snapshot.document.name,
+              ),
+            ),
+          );
+          if (mounted) await _load();
+          return;
+        }
+      }
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
           builder: (_) =>
@@ -156,7 +219,11 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
           child: Text(tr('重試讀取戶外路線', 'Retry outdoor routes')),
         ),
       ] else if (_entries.isEmpty)
-        Text(tr('未有已保存嘅戶外路線。', 'No saved outdoor routes.'))
+        Text(
+          widget.mode == OutdoorRouteListMode.drafts
+              ? tr('未有已保存嘅戶外草稿。', 'No saved outdoor drafts.')
+              : tr('未有已保存嘅戶外路線。', 'No saved outdoor routes.'),
+        )
       else
         for (final entry in _entries)
           Card(
@@ -169,7 +236,8 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
               subtitle: Text(
                 entry.problem != null
                     ? tr('路線資料未能核對', 'Route data could not be verified')
-                    : entry.activeVersion != null
+                    : entry.activeVersion != null &&
+                          widget.mode != OutdoorRouteListMode.drafts
                     ? tr(
                         '資料齊備可試行 · 待實地驗證',
                         'Ready to trial · field verification pending',
@@ -177,14 +245,16 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
                     : tr('草稿', 'Draft'),
               ),
               onTap: _busy || entry.problem != null ? null : () => _open(entry),
-              trailing: IconButton(
-                tooltip: tr(
-                  '刪除戶外路線「${entry.name}」',
-                  'Delete outdoor route "${entry.name}"',
-                ),
-                onPressed: _busy ? null : () => _delete(entry),
-                icon: const Icon(Icons.delete_outline),
-              ),
+              trailing: widget.mode != OutdoorRouteListMode.all
+                  ? null
+                  : IconButton(
+                      tooltip: tr(
+                        '刪除戶外路線「${entry.name}」',
+                        'Delete outdoor route "${entry.name}"',
+                      ),
+                      onPressed: _busy ? null : () => _delete(entry),
+                      icon: const Icon(Icons.delete_outline),
+                    ),
             ),
           ),
     ],

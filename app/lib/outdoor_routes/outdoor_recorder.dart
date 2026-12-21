@@ -21,6 +21,36 @@ enum OutdoorRecordingState {
 enum OutdoorMarkResult { added, noPosition, capacity, invalid }
 
 class OutdoorRecorder {
+  OutdoorRecorder();
+
+  /// Recover only from the saved final vertex. Two fresh, stationary fixes
+  /// must still confirm it. Nothing fills a historical gap.
+  factory OutdoorRecorder.fromDraft(OutdoorTrack track) {
+    if (!canResumeDraft(track)) {
+      throw ArgumentError('Outdoor draft cannot be resumed safely');
+    }
+    final last = track.segments.last.last;
+    return OutdoorRecorder()
+      .._segments.addAll(track.segments.map((segment) => segment.toList()))
+      .._marks.addAll(track.marks)
+      .._speeds.addAll(track.speeds)
+      .._points = track.pointCount
+      .._audioBytes = track.audioBytes
+      .._distance = track.distance
+      .._elapsed = track.elapsed
+      .._hasGap = track.hasGap
+      .._lastSample = last.time
+      .._state = OutdoorRecordingState.paused
+      .._pauseAnchor = last;
+  }
+
+  static bool canResumeDraft(OutdoorTrack track) =>
+      track.draftReason != null &&
+      !track.atCapacity &&
+      track.segments.isNotEmpty &&
+      track.segments.last.isNotEmpty &&
+      track.segments.last.last.accuracy <= _resumeAccuracy;
+
   static const _movementCandidateAge = Duration(seconds: 8);
   static const _resumeAccuracy = 8.0;
   static const _resumeRadius = 5.0;

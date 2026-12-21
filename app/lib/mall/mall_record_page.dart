@@ -7,6 +7,7 @@ import '../navigation/navigation_models.dart';
 import '../route_memory/route_observation_source.dart';
 import '../route_memory/route_package.dart';
 import '../settings/app_settings.dart';
+import '../ui/guide_design.dart';
 import 'mall_camera.dart';
 import 'mall_entrance_alignment.dart';
 import 'mall_map.dart';
@@ -330,6 +331,14 @@ class _MallRecordPageState extends State<MallRecordPage> {
         : OutlinedButton(onPressed: onPressed, child: child);
   }
 
+  Widget _shutter(String zh, String en, VoidCallback onPressed) =>
+      GuideRoundAction(
+        icon: Icons.camera_alt_outlined,
+        label: t(zh, en),
+        onPressed: _busy ? null : onPressed,
+        size: GuideActionSize.camera,
+      );
+
   Future<void> _captureApproach() => _act(() async {
     final image = await _takePhoto();
     if (image != null &&
@@ -652,11 +661,10 @@ class _MallRecordPageState extends State<MallRecordPage> {
             '企喺實際出發位置，手機向前，對準易認嘅固定景物。',
             'Stand at the actual starting point and aim the phone forward at a distinctive fixed feature.',
           ),
-          _button(
+          _shutter(
             '記錄起點',
             'Record starting point',
             () => _point(MallPointKind.start),
-            filled: true,
           ),
         ];
       }
@@ -726,19 +734,17 @@ class _MallRecordPageState extends State<MallRecordPage> {
             spacing: 8,
             children: [
               Expanded(
-                child: _button(
+                child: _shutter(
                   '記錄地標或分叉',
                   'Record landmark or junction',
                   () => _point(MallPointKind.waypoint),
-                  filled: true,
                 ),
               ),
               Expanded(
-                child: _button(
+                child: _shutter(
                   '拍攝目的地店門',
                   'Capture destination entrance',
                   () => _point(MallPointKind.door),
-                  filled: true,
                 ),
               ),
             ],
@@ -748,12 +754,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
             '到地標、分叉或店門前幾步停低，手機向前。先拍到達前嘅畫面，未到點住。',
             'Stop a few steps before the landmark, junction or shop entrance. Aim forward and capture the approach view before reaching it.',
           ),
-          _button(
-            '記錄接近位置',
-            'Record approach position',
-            _captureApproach,
-            filled: true,
-          ),
+          _shutter('記錄接近位置', 'Record approach position', _captureApproach),
           Text(
             t(
               '長走廊可用固定地標分段。到地標時揀「記錄地標或分叉」，如果唔使轉彎，下一段揀「直行」。',

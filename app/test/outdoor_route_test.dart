@@ -29,6 +29,57 @@ void main() {
   setUp(() => recorder = OutdoorRecorder());
 
   test(
+    'saved draft needs two fresh endpoint fixes; old gaps remain drafts',
+    () {
+      record(0, 0, 0, speed: 0);
+      final original = recorder.finish(elapsed(1));
+      final gapped = OutdoorTrack(
+        segments: original.segments,
+        marks: original.marks,
+        speeds: original.speeds,
+        elapsed: original.elapsed,
+        hasGap: true,
+        atCapacity: false,
+      );
+      final recovered = OutdoorRecorder.fromDraft(gapped);
+      expect(recovered.state, OutdoorRecordingState.paused);
+      recovered.resume(elapsed(60));
+      recovered.fix(fix(60, 35, 0, speed: 0), elapsed(60), at(60));
+      expect(recovered.state, OutdoorRecordingState.awayFromPause);
+      expect(recovered.pointCount, 1);
+      recovered.resume(elapsed(61));
+      recovered.fix(fix(61, 0, 0, speed: 0), elapsed(61), at(61));
+      expect(recovered.state, OutdoorRecordingState.checkingResume);
+      recovered.fix(fix(62, 0, 0, speed: 0), elapsed(62), at(62));
+      expect(recovered.state, OutdoorRecordingState.recording);
+      expect(
+        recovered.pointCount,
+        1,
+        reason: 'GPS checks do not fabricate points',
+      );
+      expect(recovered.finish(elapsed(64)).hasGap, isTrue);
+      expect(
+        gapped.segments.single,
+        hasLength(1),
+        reason: 'The source draft is immutable',
+      );
+      expect(
+        OutdoorRecorder.canResumeDraft(
+          OutdoorTrack(
+            segments: [],
+            marks: [],
+            speeds: [],
+            elapsed: Duration.zero,
+            hasGap: false,
+            atCapacity: false,
+          ),
+        ),
+        isFalse,
+      );
+    },
+  );
+
+  test(
     '15 seconds, one GPS fix, two co-located marks and independent undo',
     () {
       record(0, 0, 0, speed: null);

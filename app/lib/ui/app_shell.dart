@@ -132,10 +132,20 @@ class _AppShellState extends State<AppShell> {
     }
   }
 
-  void _openOutdoorLibrary() => Navigator.of(context).push<void>(
+  void _openOutdoorLibrary({
+    OutdoorRouteListMode mode = OutdoorRouteListMode.ready,
+  }) => Navigator.of(context).push<void>(
     MaterialPageRoute(
       builder: (_) => Scaffold(
-        appBar: AppBar(title: const AppText('已錄戶外路線')),
+        appBar: AppBar(
+          title: mode == OutdoorRouteListMode.drafts
+              ? Text(
+                  widget.settings.language == AppLanguage.english
+                      ? 'Outdoor drafts'
+                      : '戶外草稿',
+                )
+              : const AppText('已錄戶外路線'),
+        ),
         body: SafeArea(
           child: ListView(
             padding: const EdgeInsets.all(20),
@@ -143,6 +153,7 @@ class _AppShellState extends State<AppShell> {
               OutdoorRouteList(
                 settings: widget.settings,
                 showHeading: false,
+                mode: mode,
                 onFinished: _finishAndGoHome,
               ),
             ],
@@ -178,8 +189,25 @@ class _AppShellState extends State<AppShell> {
                 MallPage(settings: widget.settings, management: true),
           ),
         ),
-        onManageOutdoor: _openOutdoorLibrary,
+        onManageOutdoor: () =>
+            _openOutdoorLibrary(mode: OutdoorRouteListMode.all),
+        onManageMall: _openMallManagement,
+        onManageFloorLift: () =>
+            _openMallManagement(focus: MallManagementFocus.floorsAndLifts),
+        onOutdoorDrafts: () =>
+            _openOutdoorLibrary(mode: OutdoorRouteListMode.drafts),
+        onIndoorDrafts: () =>
+            _openMallManagement(focus: MallManagementFocus.drafts),
       ),
+    ),
+  );
+
+  void _openMallManagement({
+    MallManagementFocus focus = MallManagementFocus.all,
+  }) => Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      builder: (_) =>
+          MallPage(settings: widget.settings, managementFocus: focus),
     ),
   );
 

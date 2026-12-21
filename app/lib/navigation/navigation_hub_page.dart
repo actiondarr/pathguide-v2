@@ -79,10 +79,20 @@ class RouteManagementPage extends StatelessWidget {
     required this.onRecordOutdoor,
     required this.onRecordIndoor,
     required this.onManageOutdoor,
+    required this.onManageMall,
+    required this.onManageFloorLift,
+    required this.onOutdoorDrafts,
+    required this.onIndoorDrafts,
   });
 
   final AppSettings settings;
-  final VoidCallback onRecordOutdoor, onRecordIndoor, onManageOutdoor;
+  final VoidCallback onRecordOutdoor,
+      onRecordIndoor,
+      onManageOutdoor,
+      onManageMall,
+      onManageFloorLift,
+      onOutdoorDrafts,
+      onIndoorDrafts;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -91,25 +101,54 @@ class RouteManagementPage extends StatelessWidget {
       child: ListView(
         padding: const EdgeInsets.all(20),
         children: [
+          _section('新增及補錄', 'Record and extend'),
           GuideManagementEntry(
             title: context.tr('錄製戶外路線'),
             icon: Icons.radio_button_checked,
             onPressed: onRecordOutdoor,
           ),
           GuideManagementEntry(
-            title: settings.language == AppLanguage.english
-                ? 'Record or manage mall maps'
-                : '錄製及管理商場路網',
-            icon: Icons.storefront_outlined,
+            title: _language('錄製或補錄室內路線', 'Record or extend indoor routes'),
+            icon: Icons.photo_camera_outlined,
             onPressed: onRecordIndoor,
           ),
+          _section('已錄路線及路網', 'Recorded routes and maps'),
           GuideManagementEntry(
             title: context.tr('已錄戶外路線'),
             icon: Icons.map_outlined,
             onPressed: onManageOutdoor,
           ),
+          GuideManagementEntry(
+            title: _language('商場路網管理', 'Manage mall maps'),
+            icon: Icons.storefront_outlined,
+            onPressed: onManageMall,
+          ),
+          GuideManagementEntry(
+            title: _language('樓層及升降機管理', 'Manage floors and lifts'),
+            icon: Icons.elevator_outlined,
+            onPressed: onManageFloorLift,
+          ),
+          _section('草稿及恢復', 'Drafts and recovery'),
+          GuideManagementEntry(
+            title: _language('戶外草稿', 'Outdoor drafts'),
+            icon: Icons.folder_open,
+            onPressed: onOutdoorDrafts,
+          ),
+          GuideManagementEntry(
+            title: _language('室內草稿', 'Indoor drafts'),
+            icon: Icons.folder_open,
+            onPressed: onIndoorDrafts,
+          ),
         ],
       ),
     ),
+  );
+
+  String _language(String zh, String en) =>
+      settings.language == AppLanguage.english ? en : zh;
+
+  Widget _section(String zh, String en) => Padding(
+    padding: const EdgeInsets.only(top: 12),
+    child: Semantics(header: true, child: Text(_language(zh, en))),
   );
 }

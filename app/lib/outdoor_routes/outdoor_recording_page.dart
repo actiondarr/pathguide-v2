@@ -22,9 +22,13 @@ class OutdoorRecordingPage extends OutdoorRoutePage {
     super.clock,
     super.wallClock,
     this.openStore,
+    this.resumeDraft,
+    this.resumeName,
   });
 
   final Future<OutdoorRouteStore> Function()? openStore;
+  final OutdoorTrack? resumeDraft;
+  final String? resumeName;
 
   @override
   State<OutdoorRecordingPage> createState() => _OutdoorRecordingPageState();
@@ -32,7 +36,9 @@ class OutdoorRecordingPage extends OutdoorRoutePage {
 
 class _OutdoorRecordingPageState
     extends OutdoorRoutePageState<OutdoorRecordingPage> {
-  final _recorder = OutdoorRecorder();
+  late final _recorder = widget.resumeDraft == null
+      ? OutdoorRecorder()
+      : OutdoorRecorder.fromDraft(widget.resumeDraft!);
   final _id = OutdoorRouteStore.newId();
   final _name = TextEditingController();
   String? _markMessage;
@@ -46,8 +52,17 @@ class _OutdoorRecordingPageState
   @override
   void initState() {
     super.initState();
+    if (widget.resumeName case final name?) {
+      final suffix = tr('（續錄）', ' (continued)');
+      var prefix = '';
+      for (final character in name.characters) {
+        if (prefix.length + character.length + suffix.length > 120) break;
+        prefix += character;
+      }
+      _name.text = prefix + suffix;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && foreground) _start();
+      if (mounted && foreground && widget.resumeDraft == null) _start();
     });
   }
 
@@ -759,7 +774,27 @@ class _OutdoorRecordingPageState
             : ListView(
                 padding: const EdgeInsets.all(20),
                 children: [
+                  Semantics(
+                    header: true,
+                    child: Text(
+                      tr('覆核戶外錄路', 'Review outdoor recording'),
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                  ),
                   Text(outdoorDraftLabel(_track!.draftReason, english)),
+                  Text(
+                    tr(
+                      '\${_track!.distance.round()} 米 · \${_track!.marks.length} 個路標',
+                      '\${_track!.distance.round()} metres · \${_track!.marks.length} landmarks',
+                    ),
+                  ),
+                  if (widget.resumeDraft != null)
+                    Text(
+                      tr(
+                        '另存續錄副本，原草稿不變。',
+                        'Saves a continued copy; the original draft stays unchanged.',
+                      ),
+                    ),
                   TextField(
                     controller: _name,
                     enabled: !_saving,

@@ -23,6 +23,8 @@ typedef MallPlan = ({
   String summary,
 });
 
+enum MallManagementFocus { all, floorsAndLifts, drafts }
+
 class MallPage extends StatefulWidget {
   const MallPage({
     super.key,
@@ -30,6 +32,7 @@ class MallPage extends StatefulWidget {
     this.openStore,
     this.planning = false,
     this.management = true,
+    this.managementFocus = MallManagementFocus.all,
     this.fromOutdoor = false,
     this.recognize = true,
     this.initialPlan,
@@ -40,6 +43,7 @@ class MallPage extends StatefulWidget {
   final AppSettings settings;
   final Future<MallStore> Function()? openStore;
   final bool planning, management;
+  final MallManagementFocus managementFocus;
   final bool fromOutdoor, recognize;
   final MallPlan? initialPlan;
   final WidgetBuilder? previewBuilder;
@@ -169,7 +173,20 @@ class _MallPageState extends State<MallPage> {
 
   Future<(MallStore, List<RouteLibraryEntry>)> _load() async {
     final store = await (widget.openStore?.call() ?? MallStore.open());
-    final entries = await store.list();
+    final listed = await store.list();
+    final entries = <RouteLibraryEntry>[];
+    for (final entry in listed) {
+      if (widget.management &&
+          widget.managementFocus == MallManagementFocus.drafts) {
+        try {
+          final saved = entry.problem == null ? await store.read(entry) : null;
+          if (saved == null || saved.map.unfinished.isEmpty) continue;
+        } catch (_) {
+          continue;
+        }
+      }
+      entries.add(entry);
+    }
     if (_regularSearch) _matches = _searchShops(store, entries, _query);
     final plan = _pending;
     if (plan != null && mounted) {
@@ -215,6 +232,22 @@ class _MallPageState extends State<MallPage> {
     try {
       final saved = await store.read(entry);
       if (!mounted) return;
+      if (widget.management &&
+          widget.managementFocus != MallManagementFocus.all) {
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            builder: (_) => _MallManagementDetails(
+              settings: widget.settings,
+              store: store,
+              initial: saved,
+              focus: widget.managementFocus,
+              previewBuilder: widget.previewBuilder,
+            ),
+          ),
+        );
+        if (mounted) _refreshLibrary();
+        return;
+      }
       if (plan != null &&
           (saved.version != plan.version ||
               saved.revision != plan.revision ||
@@ -423,7 +456,11 @@ class _MallPageState extends State<MallPage> {
                   ),
               ],
               if (entries.isEmpty && !showHandoff)
-                Text(t('呢部手機未有商場路網。', 'This phone has no mall maps yet.')),
+                Text(
+                  widget.managementFocus == MallManagementFocus.drafts
+                      ? t('未有已保存嘅室內草稿。', 'No saved indoor drafts.')
+                      : t('呢部手機未有商場路網。', 'This phone has no mall maps yet.'),
+                ),
               for (final entry in entries)
                 ListTile(
                   title: Text(entry.name),
@@ -436,7 +473,9 @@ class _MallPageState extends State<MallPage> {
                       ? () => _open(store, entry)
                       : null,
                 ),
-              if (!widget.planning && widget.management)
+              if (!widget.planning &&
+                  widget.management &&
+                  widget.managementFocus == MallManagementFocus.all)
                 FilledButton(
                   onPressed: _opening
                       ? null
@@ -458,6 +497,132 @@ class _MallPageState extends State<MallPage> {
       ),
     ),
   );
+}
+
+class _MallManagementDetails extends StatefulWidget {
+  const _MallManagementDetails({
+    required this.settings,
+    required this.store,
+    required this.initial,
+    required this.focus,
+    this.previewBuilder,
+  });
+  final AppSettings settings;
+  final MallStore store;
+  final MallSavedMap initial;
+  final MallManagementFocus focus;
+  final WidgetBuilder? previewBuilder;
+
+  @override
+  State<_MallManagementDetails> createState() => _MallManagementDetailsState();
+}
+
+class _MallManagementDetailsState extends State<_MallManagementDetails> {
+  late MallSavedMap saved = widget.initial;
+  bool _opening = false;
+  bool get _drafts => widget.focus == MallManagementFocus.drafts;
+  String t(String zh, String en) => mallText(widget.settings, zh, en);
+
+  Future<void> _extend() async {
+    if (_opening) return;
+    setState(() => _opening = true);
+    try {
+      // Backups and version checks continue through the original recorder.
+      final refreshed = await widget.store.readCurrent(saved.map.id);
+      if (!mounted) return;
+      final result = await _record(
+        context,
+        widget.settings,
+        widget.store,
+        widget.previewBuilder,
+        existing: refreshed,
+      );
+      if (mounted) setState(() => saved = result ?? refreshed);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            t(
+              '未能核對商場路網，未有開始補錄。',
+              'The mall map could not be verified. Recording did not start.',
+            ),
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _opening = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final map = saved.map;
+    return Scaffold(
+      appBar: AppBar(title: Text(map.name)),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            if (_drafts) ...[
+              Semantics(
+                header: true,
+                child: Text(t('未完成嘅室內路段', 'Incomplete indoor passages')),
+              ),
+              if (map.unfinished.isEmpty)
+                Text(t('呢個商場未有未完成路段。', 'No unfinished passages in this mall.')),
+              for (final item in map.unfinished.entries)
+                ListTile(
+                  title: Text(map.anchorNode(item.key)!.name),
+                  subtitle: Text(mallDirection(widget.settings, item.value)),
+                ),
+              if (map.unfinished.isNotEmpty)
+                FilledButton(
+                  onPressed: _opening ? null : _extend,
+                  child: Text(
+                    t('核對位置並補錄草稿', 'Verify position and extend the draft'),
+                  ),
+                ),
+            ] else ...[
+              Semantics(
+                header: true,
+                child: Text(t('已錄樓層', 'Recorded floors')),
+              ),
+              for (final floor in map.floors.values)
+                ListTile(
+                  leading: const Icon(Icons.layers_outlined),
+                  title: Text(floor.label),
+                ),
+              Semantics(
+                header: true,
+                child: Text(t('升降機接駁', 'Lift connections')),
+              ),
+              if (map.lifts.isEmpty)
+                Text(t('未記錄升降機接駁。', 'No lift connections recorded.')),
+              for (final lift in map.lifts.values)
+                ListTile(
+                  title: Text(lift.group),
+                  subtitle: Text(
+                    lift.exitId == null
+                        ? t(
+                            '已錄候梯點，未配對出口。',
+                            'Waiting point recorded; no paired exit.',
+                          )
+                        : map
+                              .floors[map.anchorNode(lift.exitId!)!.floorId]!
+                              .label,
+                  ),
+                ),
+              FilledButton(
+                onPressed: _opening ? null : _extend,
+                child: Text(t('補錄樓層或配對升降機', 'Extend a floor or pair a lift')),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 Future<MallSavedMap?> _record(
