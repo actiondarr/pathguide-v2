@@ -2,16 +2,16 @@ import 'package:flutter/material.dart';
 
 /// High-contrast visual language shared by the public app screens.
 abstract final class AppColors {
-  static const background = Color(0xFF07111F);
+  static const background = Color(0xFF071421);
   static const surface = Color(0xFF0D1B2A);
   static const surfaceRaised = Color(0xFF13263A);
   static const border = Color(0xFF29445F);
-  static const primary = Color(0xFF38BDF8);
+  static const primary = Color(0xFF60D2FF);
   static const onPrimary = Color(0xFF02131F);
-  static const text = Color(0xFFF8FAFC);
+  static const text = Color(0xFFF7FBFF);
   static const textMuted = Color(0xFFB8C7D9);
-  static const success = Color(0xFF34D399);
-  static const warning = Color(0xFFFBBF24);
+  static const success = Color(0xFF71E7C0);
+  static const warning = Color(0xFFFFCF78);
   static const danger = Color(0xFFFF5C7A);
   static const destination = Color(0xFFFF9138);
   static const routes = Color(0xFF2ED264);
@@ -64,7 +64,7 @@ ThemeData buildAppTheme() {
       activeTrackColor: AppColors.primary,
       inactiveTrackColor: AppColors.border,
       thumbColor: AppColors.primary,
-      overlayColor: Color(0x3338BDF8),
+      overlayColor: Color(0x3360D2FF),
       trackHeight: 5,
     ),
     filledButtonTheme: FilledButtonThemeData(
