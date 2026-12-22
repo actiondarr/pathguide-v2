@@ -131,6 +131,23 @@ final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLL
   }
   private func point(_ c: CLLocationCoordinate2D) -> [String: Double] { ["latitude": c.latitude, "longitude": c.longitude] }
   private func points(_ line: MKPolyline) -> [[String: Double]] { (0..<line.pointCount).map { point(line.points()[$0].coordinate) } }
+  static func walkingRequest(origin: CLLocationCoordinate2D, end: CLLocationCoordinate2D,
+                             alternatives: Bool) -> MKDirections.Request {
+    let request = MKDirections.Request()
+    request.source = MKMapItem(placemark: MKPlacemark(coordinate: origin))
+    request.destination = MKMapItem(placemark: MKPlacemark(coordinate: end))
+    request.transportType = .walking
+    request.requestsAlternateRoutes = alternatives
+    return request
+  }
+  private func routeResult(_ route: MKRoute) -> [String: Any] {
+    ["provider": "apple", "id": UUID().uuidString, "polyline": points(route.polyline),
+     "distance": route.distance, "duration": route.expectedTravelTime,
+     "notices": route.advisoryNotices, "steps": route.steps.map { step -> [String: Any] in
+       ["instructions": step.instructions, "notice": step.notice ?? "",
+        "polyline": points(step.polyline), "maneuver": "unknown"]
+     }]
+  }
   private func cancelSearch() { search?.cancel(); search = nil; let reply = searchReply; searchReply = nil; reply?(error("cancelled", "已取消搜尋。")) }
   private func cancelRoute() { directions?.cancel(); directions = nil; let reply = routeReply; routeReply = nil; reply?(error("cancelled", "已取消路線查詢。")) }
   private func awake(_ enabled: Bool) {
@@ -164,20 +181,22 @@ final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLL
         reply?(Self.placesResult(response?.mapItems, failure: failure))
       }
     case "cancelSearch": cancelSearch(); result(nil)
-    case "calculateRoute":
+    case "calculateRoute", "calculateRouteAlternatives":
       guard let origin = coordinate(args["origin"]), let destination = args["destination"] as? [String: Any], let end = coordinate(destination["coordinate"]), destination["provider"] as? String == "apple" else { result(error("invalid_argument", "路線資料無效。")); return }
       cancelRoute()
-      let request = MKDirections.Request()
-      request.source = MKMapItem(placemark: MKPlacemark(coordinate: origin)); request.destination = MKMapItem(placemark: MKPlacemark(coordinate: end))
-      request.transportType = .walking; request.requestsAlternateRoutes = false
+      let alternatives = call.method == "calculateRouteAlternatives"
+      let request = Self.walkingRequest(origin: origin, end: end, alternatives: alternatives)
       let operation = MKDirections(request: request); directions = operation; routeReply = result
       operation.calculate { [weak self, weak operation] response, failure in
         guard let self, let operation, self.directions === operation else { return }
         self.directions = nil; let reply = self.routeReply; self.routeReply = nil
-        guard let route = response?.routes.first, failure == nil else { reply?(self.error("no_route", "未能取得步行路線，請檢查網絡或修改目的地。")); return }
-        reply?(["provider": "apple", "id": UUID().uuidString, "polyline": self.points(route.polyline), "distance": route.distance, "duration": route.expectedTravelTime, "notices": route.advisoryNotices, "steps": route.steps.map { step -> [String: Any] in
-          ["instructions": step.instructions, "notice": step.notice ?? "", "polyline": self.points(step.polyline), "maneuver": "unknown"]
-        }])
+        guard let routes = response?.routes, let route = routes.first, failure == nil else { reply?(self.error("no_route", "未能取得步行路線，請檢查網絡或修改目的地。")); return }
+        if alternatives {
+          // Provider order is retained; do not infer accessibility from geometry.
+          reply?(routes.map { self.routeResult($0) })
+        } else {
+          reply?(self.routeResult(route))
+        }
       }
     case "cancelRoute": cancelRoute(); result(nil)
     case "currentLocation":

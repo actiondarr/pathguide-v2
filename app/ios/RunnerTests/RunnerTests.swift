@@ -12,6 +12,19 @@ import UIKit
 import XCTest
 
 class RunnerTests: XCTestCase {
+  func testMapKitWalkingRequestsOnlyEnableAlternativesWhenRequested() {
+    let origin = CLLocationCoordinate2D(latitude: 22.3, longitude: 114.2)
+    let end = CLLocationCoordinate2D(latitude: 22.31, longitude: 114.21)
+    let single = NavigationPlugin.walkingRequest(origin: origin, end: end, alternatives: false)
+    let comparison = NavigationPlugin.walkingRequest(origin: origin, end: end, alternatives: true)
+    XCTAssertEqual(single.transportType, .walking)
+    XCTAssertEqual(comparison.transportType, .walking)
+    XCTAssertFalse(single.requestsAlternateRoutes)
+    XCTAssertTrue(comparison.requestsAlternateRoutes)
+    XCTAssertEqual(comparison.source?.placemark.coordinate.latitude, origin.latitude)
+    XCTAssertEqual(comparison.destination?.placemark.coordinate.longitude, end.longitude)
+  }
+
   func testPortraitCameraViewHealthConservativeSignals() {
     let textured = (0..<64).map { $0.isMultiple(of: 2) ? 85 : 180 }
     let upright = CMAcceleration(x: 0, y: -1, z: 0)

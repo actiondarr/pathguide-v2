@@ -398,6 +398,7 @@ const english = <String, String>{
   "確認清除": "Clear",
   "清除收藏及最近使用": "Clear saved and recent places",
   "路線詳情": "Route details",
+  "路線已更新，請重新核對再開始。": "The route changed. Review it again before starting.",
   "智能閱讀：從相簿選相": "Smart reading: choose a photo",
   "從相簿選相": "Choose from photo library",
   "開啟相機讀文字或問問題。": "Open the camera to read text or ask a question.",

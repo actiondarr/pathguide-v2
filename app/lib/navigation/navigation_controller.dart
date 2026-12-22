@@ -86,6 +86,8 @@ class NavigationController extends ChangeNotifier {
   List<SavedDestination> favorites = [], recent = [];
   Place? destination;
   WalkingRoute? route;
+  List<WalkingRoute> routeCandidates = const [];
+  bool _mustMatchPreview = false;
   NavigationSession? session;
   RouteProgress? progress;
   LocationFix? fix;
@@ -166,8 +168,30 @@ class NavigationController extends ChangeNotifier {
     if (!identical(destination, place)) _clearFamiliar();
     destination = place;
     route = null;
+    routeCandidates = const [];
+    _mustMatchPreview = false;
     progress = null;
     session = null;
+  }
+
+  Future<void> rejectDestinationInput(String explanation) async {
+    if (hasTask) return;
+    ++_generation;
+    _calculationGeneration = null;
+    _setDestination(null);
+    results = [];
+    state = NavigationState.idle;
+    message = explanation;
+    _say(message);
+    _changed();
+    try {
+      await Future.wait([
+        routeService.cancelRoute(),
+        searchService.cancelSearch(),
+      ]);
+    } catch (_) {
+      // Unsupported or stale requests cannot restore an old preview.
+    }
   }
 
   Future<void> search(String text, {Future<int>? localMatches}) async {
@@ -238,13 +262,129 @@ class NavigationController extends ChangeNotifier {
   Future<void> retryPreview() async {
     if (hasTask || busy) return;
     route = null;
+    routeCandidates = const [];
+    _mustMatchPreview = false;
     progress = null;
     await _calculate(false);
+  }
+
+  bool _linked(Place place) =>
+      place.id.startsWith('mall/') || place.id.startsWith('entrance/');
+
+  bool _validRouteFor(WalkingRoute candidate, Place place) =>
+      candidate.provider == place.provider &&
+      candidate.polyline.length >= 2 &&
+      candidate.polyline.every((p) => p.valid) &&
+      candidate.steps.isNotEmpty &&
+      candidate.steps.every((s) => s.polyline.every((p) => p.valid)) &&
+      candidate.distance.isFinite &&
+      candidate.distance > 0 &&
+      candidate.duration.isFinite &&
+      candidate.duration >= 0 &&
+      (!_linked(place) ||
+          candidate.polyline.last.distanceTo(place.coordinate) <=
+              rules.linkedEntranceRadius) &&
+      (!place.id.startsWith('coordinate/') ||
+          candidate.polyline.last.distanceTo(place.coordinate) <=
+              rules.arrivalRadius);
+
+  // Route IDs are provider-query-local. Compare reviewed geometry and
+  // instructions conservatively, not response order or an old UUID.
+  bool _sameRoute(WalkingRoute reviewed, WalkingRoute fresh) {
+    bool samePoints(List<Coordinate> a, List<Coordinate> b) {
+      if (a.length != b.length) return false;
+      for (var i = 0; i < a.length; i++) {
+        if (a[i].distanceTo(b[i]) > 2) return false;
+      }
+      return true;
+    }
+
+    bool sameText(List<String> a, List<String> b) => listEquals(a, b);
+    if (reviewed.provider != fresh.provider ||
+        !samePoints(reviewed.polyline, fresh.polyline) ||
+        !sameText(reviewed.notices, fresh.notices) ||
+        reviewed.steps.length != fresh.steps.length) {
+      return false;
+    }
+    for (var i = 0; i < reviewed.steps.length; i++) {
+      final a = reviewed.steps[i], b = fresh.steps[i];
+      if (a.instructions != b.instructions ||
+          a.notice != b.notice ||
+          a.maneuver != b.maneuver ||
+          !samePoints(a.polyline, b.polyline)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Future<List<WalkingRoute>> _candidateRoutes(
+    Coordinate origin,
+    Place place, {
+    required bool alternatives,
+  }) async {
+    final service = routeService;
+    final candidates = alternatives && service is AlternativeWalkingRouteService
+        ? await (service as AlternativeWalkingRouteService)
+              .calculateAlternatives(origin, place)
+        : [await service.calculate(origin, place)];
+    final accepted = <WalkingRoute>[];
+    for (final candidate in candidates) {
+      if (_validRouteFor(candidate, place) &&
+          !accepted.any(
+            (previous) =>
+                previous.id == candidate.id || _sameRoute(previous, candidate),
+          )) {
+        accepted.add(candidate);
+      }
+    }
+    if (accepted.isEmpty) {
+      if (candidates.isNotEmpty &&
+          candidates.every((r) => r.provider != place.provider)) {
+        throw const NavigationFailure('invalid_data', '路線來源不符，請重新搜尋。');
+      }
+      if (_linked(place)) {
+        throw const NavigationFailure('invalid_data', '步行路線未能到達已錄入口，請重新搜尋。');
+      }
+      throw const NavigationFailure('no_route', '未取得完整步行路線，請重試。');
+    }
+    return List.unmodifiable(accepted);
+  }
+
+  void _useRoute(WalkingRoute selected, Place place) {
+    route = selected;
+    progress = RouteProgress(
+      selected,
+      place.coordinate,
+      rules: rules,
+      linkedEntrance: _linked(place),
+    );
+  }
+
+  void selectRouteCandidate(int index) {
+    final place = destination;
+    if (state != NavigationState.preview ||
+        hasTask ||
+        place == null ||
+        index < 0 ||
+        index >= routeCandidates.length) {
+      return;
+    }
+    _useRoute(routeCandidates[index], place);
+    message = '請核對目的地、地址及路線，再開始導航。';
+    _changed();
   }
 
   Future<void> _calculate(bool begin) async {
     final place = destination;
     if (place == null || _calculating || _disposed || _background) return;
+    // Explicitly reviewed alternatives must survive a fresh route query.
+    // A resumed or rerouted active walk retains the existing singular
+    // provider behaviour, not an old preview selection.
+    final reviewed =
+        begin && state == NavigationState.preview && _mustMatchPreview
+        ? route
+        : null;
     final generation = ++_generation;
     _calculationGeneration = generation;
     state = NavigationState.locating;
@@ -265,25 +405,31 @@ class NavigationController extends ChangeNotifier {
       state = NavigationState.calculating;
       message = '正在計算步行路線。';
       _changed();
-      final found = await routeService.calculate(current.coordinate, place);
-      if (!_valid(generation)) return;
-      if (found.provider != place.provider) {
-        throw const NavigationFailure('invalid_data', '路線來源不符，請重新搜尋。');
-      }
-      if ((place.id.startsWith('mall/') || place.id.startsWith('entrance/')) &&
-          (found.polyline.isEmpty ||
-              found.polyline.last.distanceTo(place.coordinate) >
-                  rules.linkedEntranceRadius)) {
-        throw const NavigationFailure('invalid_data', '步行路線未能到達已錄入口，請重新搜尋。');
-      }
-      route = found;
-      progress = RouteProgress(
-        found,
-        place.coordinate,
-        rules: rules,
-        linkedEntrance:
-            place.id.startsWith('mall/') || place.id.startsWith('entrance/'),
+      final candidates = await _candidateRoutes(
+        current.coordinate,
+        place,
+        alternatives: !begin || reviewed != null,
       );
+      if (!_valid(generation)) return;
+      routeCandidates = candidates;
+      if (!begin) _mustMatchPreview = candidates.length > 1;
+      var found = candidates.first;
+      if (reviewed != null) {
+        final matches = candidates
+            .where((candidate) => _sameRoute(reviewed, candidate))
+            .toList();
+        if (matches.length != 1) {
+          _useRoute(found, place);
+          _started = false;
+          _mustMatchPreview = true;
+          state = NavigationState.preview;
+          message = '路線已更新，請重新核對再開始。';
+          _say(message);
+          return;
+        }
+        found = matches.single;
+      }
+      _useRoute(found, place);
       if (begin) {
         final latest = await location.current();
         if (!_valid(generation)) return;
@@ -294,6 +440,7 @@ class NavigationController extends ChangeNotifier {
           throw const NavigationFailure('origin_changed', '計算期間起點已改變，請重新取得路線。');
         }
         fix = latest;
+        _mustMatchPreview = false;
         session = NavigationSession(
           id: generation,
           destination: place,

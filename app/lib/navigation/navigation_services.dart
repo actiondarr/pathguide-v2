@@ -13,6 +13,15 @@ abstract interface class WalkingRouteService {
   Future<void> cancelRoute();
 }
 
+/// Optional capability: only a provider with actual alternatives implements
+/// this. Existing singular services and gate ranking remain compatible.
+abstract interface class AlternativeWalkingRouteService {
+  Future<List<WalkingRoute>> calculateAlternatives(
+    Coordinate origin,
+    Place destination,
+  );
+}
+
 abstract interface class LocationService {
   Future<LocationFix> current();
   Stream<LocationFix> get updates;

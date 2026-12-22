@@ -45,6 +45,7 @@ import '../vision/platform_vision.dart';
 import 'navigation_camera_preview.dart';
 import '../vision/result_summary.dart';
 import 'destination_store.dart';
+import 'destination_input.dart';
 import 'navigation_controller.dart';
 import 'navigation_models.dart';
 import 'navigation_help.dart';
@@ -1417,16 +1418,108 @@ class _NavigationPageState extends State<NavigationPage>
     );
   }
 
-  Future<void> _search(String text) {
+  Future<void> _search(String text) async {
     FocusManager.instance.primaryFocus?.unfocus();
-    if (_choosing || _nav.hasTask) return Future.value();
+    if (_choosing || _nav.hasTask) return;
+    final input = DestinationInput.parse(text);
+    final ticket = ++_searchTicket;
     setState(() {
       _shops = const [];
       _linkNotice = null;
     });
-    return _nav.search(
-      text,
-      localMatches: _findShops(text.trim(), ++_searchTicket),
+    switch (input) {
+      case DestinationQuery(:final text):
+        if (text.isEmpty) return;
+        await _nav.search(text, localMatches: _findShops(text, ticket));
+      case DestinationCoordinate(:final coordinate):
+        if (_nav.searchService.provider != MapProvider.apple) {
+          await _nav.rejectDestinationInput(
+            _text(
+              '此地圖服務需要地點資料，請貼上地址或名稱搜尋。',
+              'This map provider requires a place. Paste its address or name to search.',
+            ),
+          );
+          return;
+        }
+        final lat = coordinate.latitude.toStringAsFixed(6);
+        final lng = coordinate.longitude.toStringAsFixed(6);
+        await _nav.select(
+          Place(
+            provider: MapProvider.apple,
+            id: 'coordinate/$lat,$lng',
+            name: _text(
+              '地圖座標（未核實地名）',
+              'Map coordinate (place name unverified)',
+            ),
+            address: '$lat, $lng',
+            coordinate: coordinate,
+          ),
+        );
+      case DestinationRejected(:final issue):
+        await _nav.rejectDestinationInput(switch (issue) {
+          DestinationInputIssue.shortLink => _text(
+            '無法直接讀取短連結，請貼上完整地圖連結或地址。',
+            'Cannot read a shortened link directly. Paste the full map link or address.',
+          ),
+          DestinationInputIssue.outsidePilot => _text(
+            '座標超出香港試行範圍，請核對目的地。',
+            'Coordinate is outside the Hong Kong pilot area. Check the destination.',
+          ),
+          DestinationInputIssue.invalid => _text(
+            '目的地資料無效或不完整，請核對後再搜尋。',
+            'Destination data is invalid or incomplete. Check it and search again.',
+          ),
+          DestinationInputIssue.unsupportedLink => _text(
+            '此連結未提供可核對目的地，請貼上地址或名稱。',
+            'This link does not supply a verifiable destination. Paste the address or name.',
+          ),
+        });
+    }
+  }
+
+  Widget _routeComparison(WalkingRoute selected) {
+    final choices = _nav.routeCandidates;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Semantics(
+          header: true,
+          child: Text(_text('比較候選路線', 'Compare walking routes')),
+        ),
+        Text(
+          _text(
+            '只比較步行距離同時間；無障礙狀態未經核實。',
+            'Compare distance and time only. Accessibility is unverified.',
+          ),
+        ),
+        for (var i = 0; i < choices.length; i++)
+          Semantics(
+            selected: identical(choices[i], selected),
+            child: ListTile(
+              leading: Icon(
+                identical(choices[i], selected)
+                    ? Icons.radio_button_checked
+                    : Icons.radio_button_unchecked,
+              ),
+              title: Text(
+                _text(
+                  '路線 ${i + 1}${i == 0 ? '（建議）' : ''}',
+                  'Route ${i + 1}${i == 0 ? ' (suggested)' : ''}',
+                ),
+              ),
+              subtitle: Text(
+                _text(
+                  '${choices[i].distance.round()} 米 · ${(choices[i].duration / 60).ceil()} 分鐘${identical(choices[i], selected) ? ' · 已選擇' : ''}',
+                  '${choices[i].distance.round()} m · ${(choices[i].duration / 60).ceil()} min${identical(choices[i], selected) ? ' · selected' : ''}',
+                ),
+              ),
+              onTap: () {
+                unawaited(_stop());
+                _nav.selectRouteCandidate(i);
+              },
+            ),
+          ),
+      ],
     );
   }
 
@@ -1885,7 +1978,10 @@ class _NavigationPageState extends State<NavigationPage>
                     enabled: _canChooseDestination,
                     decoration: InputDecoration(
                       labelText: context.tr('搜尋目的地'),
-                      hintText: context.tr('輸入地點、地址或已錄店名'),
+                      hintText: _text(
+                        '輸入地點、地址、已錄店名或貼上地圖連結',
+                        'Enter a place, address, recorded shop or paste a map link',
+                      ),
                     ),
                     textInputAction: TextInputAction.search,
                     onSubmitted: _search,
@@ -1969,6 +2065,8 @@ class _NavigationPageState extends State<NavigationPage>
                       ),
                   ],
                   if (route != null) ...[
+                    if (previewReady && nav.routeCandidates.length > 1)
+                      _routeComparison(route),
                     if (_target != null)
                       Text(
                         _text(
@@ -2004,13 +2102,31 @@ class _NavigationPageState extends State<NavigationPage>
                       ExpansionTile(
                         title: const AppText('路線詳情'),
                         children: [
-                          for (final step in route.steps)
+                          for (final (index, step) in route.steps.indexed)
                             if (step.instructions.trim().isNotEmpty)
                               ListTile(
                                 title: Text(step.instructions),
                                 subtitle: step.notice.isEmpty
                                     ? null
                                     : Text(step.notice),
+                                trailing:
+                                    previewReady &&
+                                        nav.routeCandidates.length > 1
+                                    ? IconButton(
+                                        tooltip: _text(
+                                          '試聽第 ${index + 1} 步',
+                                          'Listen to step ${index + 1}',
+                                        ),
+                                        icon: const Icon(Icons.volume_up),
+                                        onPressed: () => _say(
+                                          [
+                                            step.instructions,
+                                            if (step.notice.isNotEmpty)
+                                              step.notice,
+                                          ].join('。'),
+                                        ),
+                                      )
+                                    : null,
                               ),
                         ],
                       ),

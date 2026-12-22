@@ -37,7 +37,11 @@ Future<bool> _configureNavigationFirebase() async {
 }
 
 class NativeNavigationServices
-    implements PlaceSearchService, WalkingRouteService, LocationService {
+    implements
+        PlaceSearchService,
+        WalkingRouteService,
+        AlternativeWalkingRouteService,
+        LocationService {
   NativeNavigationServices(
     this.provider, {
     MethodChannel? channel,
@@ -130,6 +134,24 @@ class NativeNavigationServices
         _ => '未能取得路線，請檢查網絡或稍後重試。',
       });
     }
+  }
+
+  @override
+  Future<List<WalkingRoute>> calculateAlternatives(
+    Coordinate origin,
+    Place destination,
+  ) async {
+    if (provider != MapProvider.apple) {
+      // The Google backend has a singular route contract.
+      return [await calculate(origin, destination)];
+    }
+    final response = await _invoke<List>('calculateRouteAlternatives', {
+      'origin': origin.toMap(),
+      'destination': destination.toMap(),
+    });
+    return [
+      for (final value in response ?? []) WalkingRoute.fromMap(value as Map),
+    ];
   }
 
   @override
