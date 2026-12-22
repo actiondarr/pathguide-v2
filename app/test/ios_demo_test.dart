@@ -18,6 +18,7 @@ import 'package:pathguide/ui/app_theme.dart';
 import 'package:pathguide/ui/demo_page.dart';
 import 'package:pathguide/vision/vision_preview.dart';
 import 'package:pathguide/vision/question_intent.dart';
+import 'package:pathguide/vision/pilot_frame_capabilities.dart';
 
 void main() {
   late Directory models;
@@ -26,6 +27,23 @@ void main() {
   final testerBinding = TestWidgetsFlutterBinding.ensureInitialized();
   final visionCalls = <String>[];
   final loadedModels = <Map<Object?, Object?>>[];
+  // Legacy UI fixtures deliberately simulate a successful mixed10 fallback
+  // when the pilot compile flag is enabled. Real dual-capability transitions
+  // are exercised separately by pilot_frame_capabilities_test.
+  Map<String, Object> fallbackMetadata({bool loaded = false}) {
+    if (loadedModels.isEmpty || loadedModels.last['dualTrialPaths'] == null) {
+      return const {};
+    }
+    return {
+      'modelMode': 'mixed10_fallback',
+      'supportedClassIds': PilotFrameCapabilities.mixed10.toList(),
+      'observedClassIds': loaded
+          ? <int>[]
+          : PilotFrameCapabilities.mixed10.toList(),
+      'modelEvidenceAgeMs': 0,
+    };
+  }
+
   final speechCalls = <MethodCall>[];
   var failSpeechSetup = false;
   var denyCamera = false;
@@ -116,6 +134,7 @@ void main() {
           'startPreview' => <String, Object>{'started': true},
           'modelDir' => models.path,
           'loadModel' => <String, Object>{
+            ...fallbackMetadata(loaded: true),
             'loaded': true,
             'classes':
                 (call.arguments as Map)['model'].toString().contains(
@@ -168,7 +187,7 @@ void main() {
             visionCalls.lastIndexOf('loadModel') &&
         visionCalls.lastIndexOf('modelDir') >
             visionCalls.lastIndexOf('release');
-    for (var i = 0; i < 4 || (i < 150 && verifyingModel()); i++) {
+    for (var i = 0; i < 4 || (i < 600 && verifyingModel()); i++) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 20)),
       );
@@ -409,6 +428,7 @@ void main() {
             .handlePlatformMessage(
               'hk.pathguide/vision/frame',
               const StandardMethodCodec().encodeSuccessEnvelope({
+                ...fallbackMetadata(),
                 'detections': [
                   {'id': 7, 'score': .95, 'cx': .5, 'cy': .5, 'w': .2, 'h': .2},
                 ],
@@ -645,6 +665,7 @@ void main() {
             .handlePlatformMessage(
               'hk.pathguide/vision/frame',
               const StandardMethodCodec().encodeSuccessEnvelope({
+                ...fallbackMetadata(),
                 'detections': [
                   if (withObject)
                     {
@@ -1262,6 +1283,7 @@ void main() {
     ServicesBinding.instance.channelBuffers.push(
       'hk.pathguide/vision/frame',
       const StandardMethodCodec().encodeSuccessEnvelope({
+        ...fallbackMetadata(),
         'detections': [
           {'id': 7, 'score': .95, 'cx': x, 'cy': .5, 'w': .1, 'h': .2},
         ],
@@ -1626,6 +1648,7 @@ void main() {
       ServicesBinding.instance.channelBuffers.push(
         'hk.pathguide/vision/frame',
         const StandardMethodCodec().encodeSuccessEnvelope({
+          ...fallbackMetadata(),
           'detections': [
             {'id': 7, 'score': .85, 'cx': .5, 'cy': .5, 'w': .2, 'h': .2},
           ],
@@ -1672,6 +1695,7 @@ void main() {
         ServicesBinding.instance.channelBuffers.push(
           'hk.pathguide/vision/frame',
           const StandardMethodCodec().encodeSuccessEnvelope({
+            ...fallbackMetadata(),
             'observedAtMs': base + offset,
             'cameraHealth': health,
             'detections': [
@@ -1717,6 +1741,7 @@ void main() {
         ServicesBinding.instance.channelBuffers.push(
           'hk.pathguide/vision/frame',
           const StandardMethodCodec().encodeSuccessEnvelope({
+            ...fallbackMetadata(),
             'observedAtMs': DateTime.now().millisecondsSinceEpoch - ageMs,
             'detections': [
               {'id': 7, 'score': .95, 'cx': .5, 'cy': .5, 'w': .2, 'h': .2},

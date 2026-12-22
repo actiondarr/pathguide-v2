@@ -133,6 +133,7 @@ struct RouteCameraFrame {
   let hostTime: CMTime?
   let rotation: Int
   var health: String? = nil
+  var viewEpoch: Int64 = 0
 
   func header(requestID: String, now: CMTime) -> [String: Any] {
     let width = CVPixelBufferGetWidth(pixels), height = CVPixelBufferGetHeight(pixels)
@@ -190,8 +191,10 @@ final class RouteFrameMailbox {
     lock.lock(); defer { lock.unlock() }
     guard let context, context.epoch == epoch else { return }
     sequence += 1
+    let health = healthMonitor?.sample(pixels)
     latest = RouteCameraFrame(pixels: pixels, context: context, sequence: sequence,
-      pts: pts, hostTime: hostTime, rotation: rotation, health: healthMonitor?.sample(pixels))
+      pts: pts, hostTime: hostTime, rotation: rotation, health: health,
+      viewEpoch: healthMonitor?.viewEpoch ?? -sequence)
   }
   func snapshot(epoch: UUID) -> RouteCameraFrame? {
     lock.lock(); defer { lock.unlock() }
@@ -349,6 +352,8 @@ final class RouteObjectTask {
   let id: String
   let epoch: UUID
   var lastSequence: Int64
+  var dual: IOSDualDetector?
+  var lastViewEpoch: Int64?
   init(id: String, epoch: UUID, after sequence: Int64) {
     self.id = id; self.epoch = epoch; lastSequence = sequence
   }
@@ -627,18 +632,29 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
     let load = loadObjects
     objectQueue.async { [weak task] in
       guard let task else { DispatchQueue.main.async { result(["loaded": false]) }; return }
-      let loaded = try? load(path, ids.map(\.intValue), threshold, tensorContract)
+      let loaded: (Int, Int, RouteObjectTask.Detect)?
+      if let pilotPaths = args["dualTrialPaths"] as? [String: String] {
+        if let base = try? IOSObjectModel(path: path, ids: ids.map(\.intValue), threads: 2, tensorContract: tensorContract) {
+          task.dual = IOSDualDetector(fallback: base, ids: ids.map(\.intValue), pilotPaths: pilotPaths)
+          loaded = (base.modelClassCount, base.inputSize, { pixels, rotation in
+            let (_, _, _, boxes, ms) = try base.detect(pixels, rotation: rotation, threshold: threshold)
+            return (boxes, ms)
+          })
+        } else { loaded = nil }
+      } else { loaded = try? load(path, ids.map(\.intValue), threshold, tensorContract) }
       DispatchQueue.main.async { [weak self] in
         guard let self, self.objects === task, let (count, side, detect) = loaded else {
           result(["loaded": false]); return
         }
-        result(["loaded": true, "classes": count, "inputSize": side])
-        self.scheduleObjects(task, detect: detect)
+        var response: [String: Any] = ["loaded": true, "classes": count, "inputSize": side]
+        if let dual = task.dual { response.merge(dual.metadata) { _, new in new } }
+        result(response)
+        self.scheduleObjects(task, detect: detect, threshold: threshold)
       }
     }
   }
 
-  private func scheduleObjects(_ task: RouteObjectTask, detect: @escaping RouteObjectTask.Detect) {
+  private func scheduleObjects(_ task: RouteObjectTask, detect: @escaping RouteObjectTask.Detect, threshold: Float) {
     // Back off on thermal pressure. Neither preview nor landmark work waits here.
     let hot = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
     DispatchQueue.main.asyncAfter(deadline: .now() + (hot ? 0.8 : 0.18)) { [weak self, weak task] in
@@ -650,10 +666,14 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
       guard self.isActive(), let frame = self.mailbox.snapshot(epoch: task.epoch),
             frame.sequence > task.lastSequence, frame.rotation == 90,
             self.valid(frame.header(requestID: task.id, now: self.now())) else {
-        self.scheduleObjects(task, detect: detect); return
+        self.scheduleObjects(task, detect: detect, threshold: threshold); return
       }
       task.lastSequence = frame.sequence
-      if let health = frame.health, health != "clear" {
+      let turned = task.dual != nil && task.lastViewEpoch != nil &&
+        task.lastViewEpoch != frame.viewEpoch && frame.viewEpoch >= 0
+      task.lastViewEpoch = frame.viewEpoch
+      if (frame.health != nil && frame.health != "clear") || turned {
+        let health = turned && frame.health == "clear" ? "shake" : (frame.health ?? "unavailable")
         let header = frame.header(requestID: task.id, now: self.now())
         if let age = header["ageMs"] as? Double {
           var event = self.failure("objects")
@@ -665,22 +685,41 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
           event["cameraHealth"] = health; event["detections"] = []; event["inferenceMs"] = 0
           self.sink?(event)
         }
-        self.scheduleObjects(task, detect: detect); return
+        self.scheduleObjects(task, detect: detect, threshold: threshold); return
       }
       self.objectQueue.async { [weak task] in
         guard let task else { return }
-        let observation = autoreleasepool { try? detect(frame.pixels, frame.rotation) }
+        let observation: ([IOSDetection], Double)?
+        var skipped = false
+        var metadata: [String: Any] = [:]
+        if let dual = task.dual, let host = frame.hostTime {
+          let previousMode = dual.mode
+          do {
+            if let value = try dual.infer(frame.pixels, rotation: frame.rotation, threshold: threshold,
+                                           at: ProcessInfo.processInfo.systemUptime - max(0, CMTimeGetSeconds(self.now()) - CMTimeGetSeconds(host)),
+                                           view: frame.viewEpoch) {
+              observation = (value.3, value.4)
+            } else if previousMode != dual.mode { observation = ([], 0) }
+            else { observation = nil; skipped = true }
+          } catch { observation = nil }
+          metadata = dual.metadata
+        } else { observation = autoreleasepool { try? detect(frame.pixels, frame.rotation) } }
+        let wasSkipped = skipped
+        let modelMetadata = metadata
         DispatchQueue.main.async { [weak self] in
           guard let self, self.objects === task, self.access?.isCurrent == true,
                 self.context?.epoch == task.epoch else { return }
           let header = frame.header(requestID: task.id, now: self.now())
           guard self.isActive(), self.valid(header),
                 let age = header["ageMs"] as? Double,
-                self.mailbox.snapshot(epoch: task.epoch)?.rotation == frame.rotation else {
-            self.scheduleObjects(task, detect: detect); return
+                let latest = self.mailbox.snapshot(epoch: task.epoch),
+                latest.rotation == frame.rotation,
+                task.dual == nil || latest.viewEpoch == frame.viewEpoch else {
+            self.scheduleObjects(task, detect: detect, threshold: threshold); return
           }
           var event = self.failure("objects")
           event["objectId"] = task.id
+          if wasSkipped { self.scheduleObjects(task, detect: detect, threshold: threshold); return }
           guard let (boxes, ms) = observation else {
             self.objects = nil; event["error"] = "model_failed"; self.sink?(event); return
           }
@@ -691,9 +730,10 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
           event["frameHeight"] = CVPixelBufferGetHeight(frame.pixels)
           event["inferenceMs"] = ms
           event["detections"] = boxes.map(\.dictionary)
+          event.merge(modelMetadata) { _, new in new }
           if let health = frame.health { event["cameraHealth"] = health }
           self.sink?(event)
-          self.scheduleObjects(task, detect: detect)
+          self.scheduleObjects(task, detect: detect, threshold: threshold)
         }
       }
     }

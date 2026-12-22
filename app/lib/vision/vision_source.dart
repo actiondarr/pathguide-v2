@@ -14,14 +14,35 @@ class VisionFrame {
     this.sceneSignal,
     this.observedAtMs,
     this.cameraHealth,
+    this.modelMode,
+    this.modelEvidenceAgeMs = 0,
+    this.observedClassIds,
   });
 
   final List<Detection> detections;
+
+  /// Ramp is queryable in the pilot, but automatic ramp announcements await
+  /// domain validation (known false-positive concern). Legacy is unchanged.
+  List<Detection> get automaticDetections => modelMode == 'dual_trial'
+      ? detections.where((d) => d.id != 4).toList(growable: false)
+      : detections;
   final LiveSceneSignal? sceneSignal;
   final CameraViewIssue? cameraHealth;
+  final String? modelMode;
+  final double modelEvidenceAgeMs;
+  final Set<int>? observedClassIds;
 
   /// Native camera callback time, before inference. Older sources omit it.
   final int? observedAtMs;
+
+  /// The oldest model evidence cannot gain lifetime by merging into a
+  /// newer camera frame. Unknown/malformed age is never valid for a query.
+  int? get oldestEvidenceAtMs {
+    final observed = observedAtMs;
+    final age = modelEvidenceAgeMs;
+    if (observed == null || !age.isFinite || age < 0) return null;
+    return observed - age.ceil();
+  }
 
   /// 单帧推理耗时（毫秒）。**不含**取帧与格式转换。
   final double inferenceMs;
@@ -47,7 +68,10 @@ class FrameFreshness {
     if (age < 0 || age >= lifetime.inMilliseconds) return null;
     if (_last != null && observed <= _last!) return null;
     _last = observed;
-    return lifetime - Duration(milliseconds: age);
+    final modelAge = frame.modelEvidenceAgeMs;
+    if (!modelAge.isFinite || modelAge < 0) return null;
+    final remaining = lifetime.inMilliseconds - age - modelAge.ceil();
+    return remaining > 0 ? Duration(milliseconds: remaining) : null;
   }
 }
 

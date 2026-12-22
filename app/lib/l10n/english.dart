@@ -1,5 +1,6 @@
 // Product copy. Keep user and provider content unchanged.
 const english = <String, String>{
+  "雙模型試驗已回退至基本辨識，支援類別較少。": "Dual-model trial reverted to basic recognition with fewer supported object classes.",
   "AI 配對可能有誤，請核對原文。只顯示部分菜式。":
       "AI matches may be wrong. Check the original. Only some items are shown.",
   "已返回本機菜單。": "Showing the on-device menu.",

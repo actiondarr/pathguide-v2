@@ -55,6 +55,10 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
   private weak var previewView: VisionPreviewUIView?
   private var eventSink: FlutterEventSink?
   private var interpreter: IOSObjectModel?
+  private var dualDetector: IOSDualDetector?
+  private var cameraFrameSerial: Int64 = 0
+  private var currentViewEpoch: Int64 = 0
+  private var dualCaptureEnabled = false // captureQueue
   private var modelPath: String?
   private var inputSize = 0
   private var modelClassCount = 0
@@ -452,6 +456,7 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
         DispatchQueue.main.async { pending.result(nil) }
       }
       self?.interpreter = nil
+      self?.dualDetector = nil
       self?.modelPath = nil
       self?.busy = false
       self?.analyzedFrames = 0
@@ -493,6 +498,11 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
       do {
         let next = try IOSObjectModel(path: path, ids: ids, threads: 4, tensorContract: tensorContract)
         self.interpreter = next
+        self.dualDetector = (args["dualTrialPaths"] as? [String: String]).map {
+          IOSDualDetector(fallback: next, ids: ids, pilotPaths: $0)
+        }
+        let pilot = self.dualDetector != nil
+        self.captureQueue.async { self.dualCaptureEnabled = pilot }
         self.modelPath = path
         self.inputSize = next.inputSize
         self.modelClassCount = next.modelClassCount
@@ -501,14 +511,17 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
         self.transposed = next.transposed
         self.skippedReason = "等待相機畫面"
         self.bufferState = next.bufferState
-        let reply: [String: Any] = [
+        var reply: [String: Any] = [
           "loaded": true,
           "classes": next.modelClassCount,
           "inputSize": next.inputSize,
         ]
-        DispatchQueue.main.async { result(reply) }
+        if let dual = self.dualDetector { reply.merge(dual.metadata) { _, new in new } }
+        let response = reply
+        DispatchQueue.main.async { result(response) }
       } catch {
         self.interpreter = nil
+        self.dualDetector = nil
         self.modelPath = nil
         DispatchQueue.main.async {
           result(["loaded": false, "error": error.localizedDescription])
@@ -607,12 +620,17 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
       }
     }
     let health = viewHealth?.sample(pixelBuffer)
-    if let health, health != "clear" {
+    cameraFrameSerial += 1
+    let frameView = viewHealth?.viewEpoch ?? -cameraFrameSerial
+    let turned = dualCaptureEnabled && viewHealth != nil && currentViewEpoch != frameView
+    currentViewEpoch = frameView
+    let captured = ProcessInfo.processInfo.systemUptime
+    if (health != nil && health != "clear") || turned {
       // Deliver unusable evidence immediately, even while old model work runs.
       // The Dart timestamp watermark rejects an older inference result.
       let generation = activeCaptureGeneration
       let event: [String: Any] = [
-        "cameraHealth": health, "observedAtMs": observedAtMs,
+        "cameraHealth": (health == "clear" && turned) ? "shake" : (health ?? "unavailable"), "observedAtMs": observedAtMs,
         "detections": [], "inferenceMs": 0,
         "frameWidth": CVPixelBufferGetWidth(pixelBuffer),
         "frameHeight": CVPixelBufferGetHeight(pixelBuffer),
@@ -631,12 +649,12 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
       defer { self.captureQueue.async { self.recognitionPending = false } }
       guard DispatchQueue.main.sync(execute: { self.cameraGeneration == generation }) else { return }
       if let work = self.recognitionWork { work(pixelBuffer) }
-      else { self.processRecognition(pixelBuffer, generation: generation, observedAtMs: observedAtMs, health: health) }
+      else { self.processRecognition(pixelBuffer, generation: generation, observedAtMs: observedAtMs, health: health, captured: captured, view: frameView) }
     }
   }
 
   private func processRecognition(
-    _ pixelBuffer: CVPixelBuffer, generation: Int, observedAtMs: Int64, health: String?
+    _ pixelBuffer: CVPixelBuffer, generation: Int, observedAtMs: Int64, health: String?, captured: Double, view: Int64
   ) {
     analyzedFrames += 1
     guard !busy else { skippedReason = "上一幀仍在推理"; return }
@@ -645,11 +663,32 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
     defer { busy = false }
 
     do {
-      let (prepared, values, decoded, candidates, inferenceMs) = try interpreter.detect(
-        pixelBuffer, rotation: 90, threshold: pendingPhoto == nil ? threshold : min(threshold, 0.20))
+      let requestedThreshold = pendingPhoto == nil ? threshold : min(threshold, 0.20)
+      let previousMode = dualDetector?.mode
+      let observation: IOSDualDetector.Result?
+      if let dualDetector {
+        observation = try dualDetector.infer(pixelBuffer, rotation: 90, threshold: requestedThreshold, at: captured, view: view)
+      } else {
+        observation = try interpreter.detect(pixelBuffer, rotation: 90, threshold: requestedThreshold)
+      }
+      guard let (prepared, values, decoded, candidates, inferenceMs) = observation else {
+        if let dualDetector, previousMode != dualDetector.mode {
+          var transition = dualDetector.metadata
+          transition["detections"] = []; transition["inferenceMs"] = 0
+          transition["observedAtMs"] = observedAtMs
+          transition["frameWidth"] = CVPixelBufferGetWidth(pixelBuffer)
+          transition["frameHeight"] = CVPixelBufferGetHeight(pixelBuffer)
+          let event = transition
+          DispatchQueue.main.async { [weak self] in
+            guard let self, self.cameraGeneration == generation else { return }
+            self.eventSink?(event)
+          }
+        }
+        return
+      }
       inputStats = prepared.stats
       let detections = candidates.filter { $0.score >= threshold }
-      if let pending = pendingPhoto {
+      if let pending = pendingPhoto, dualDetector?.mode != "dual_trial" {
         let now = CFAbsoluteTimeGetCurrent()
         var ready = pending.trigger != "low_confidence"
         if pending.trigger == "low_confidence" {
@@ -732,7 +771,10 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
         "frameFormat": frameFormat,
       ]
       if let health { payload["cameraHealth"] = health }
+      if let dualDetector { payload.merge(dualDetector.metadata) { _, new in new } }
       let event = payload
+      if dualDetector != nil,
+         !captureQueue.sync(execute: { self.viewHealth == nil || self.currentViewEpoch == view }) { return }
       DispatchQueue.main.async { [weak self] in
         guard let self, self.cameraGeneration == generation else { return }
         self.eventSink?(event)
@@ -965,6 +1007,98 @@ final class IOSObjectModel {
     )
 
     return (prepared, values, decoded, candidates, inferenceMs)
+  }
+}
+
+/// Owns all three interpreters on the caller's serial inference queue.
+final class IOSDualDetector {
+  typealias Result = (IOSPreparedFrame, [Float32], IOSDecodeResult, [IOSDetection], Double)
+  private let fallback: IOSObjectModel
+  private let fallbackIds: [Int]
+  private var pilots: [IOSObjectModel] = []
+  private var next = 0
+  private var snapshots: [Int: (at: Double, view: Int64, boxes: [IOSDetection])] = [:]
+  private var lastFrame = -Double.infinity
+  private var lastCompleted = -Double.infinity
+  private var overload = 0
+  private(set) var mode = "mixed10"
+  private(set) var evidenceAgeMs = 0.0
+  private var fallbackObserved = false
+  var supportedIds: [Int] {
+    mode == "dual_trial" ? Array(Set(IOSObjectModelContract.primary.ids + [6, 11])).sorted() : fallbackIds
+  }
+  var metadata: [String: Any] {
+    let observed = mode == "dual_trial" ? snapshots.keys.flatMap {
+      $0 == 0 ? IOSObjectModelContract.primary.ids : [6, 11]
+    } : (fallbackObserved ? fallbackIds : [])
+    return ["modelMode": mode, "supportedClassIds": supportedIds,
+            "observedClassIds": Array(Set(observed)).sorted(), "modelEvidenceAgeMs": evidenceAgeMs]
+  }
+  init(fallback: IOSObjectModel, ids: [Int], pilotPaths: [String: String]?) {
+    self.fallback = fallback; fallbackIds = ids
+    guard let paths = pilotPaths else { return }
+    do {
+      for contract in [IOSObjectModelContract.primary, .auxiliary] {
+        guard let path = paths[contract.file] else { throw VisionError.runtime("缺少試驗模型") }
+        pilots.append(try IOSObjectModel(path: path, ids: contract.ids, threads: 2, tensorContract: contract.wire))
+      }
+      mode = "dual_trial"
+    } catch { degrade() }
+  }
+  func invalidate() { snapshots.removeAll() }
+  private func degrade() {
+    pilots.removeAll(); invalidate(); mode = "mixed10_fallback"; evidenceAgeMs = 0; fallbackObserved = false
+  }
+  func infer(_ pixels: CVPixelBuffer, rotation: Int, threshold: Float, at: Double,
+             view: Int64, thermal: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState) throws -> Result? {
+    guard at > lastFrame else { return nil }
+    let now = ProcessInfo.processInfo.systemUptime
+    guard (0...0.85).contains(now - at) else { return nil }
+    let hot = thermal.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+    if mode == "dual_trial" && thermal == .critical { degrade() }
+    let interval = mode == "dual_trial" ? (hot || overload > 0 ? 0.65 : 0.12) : (hot ? 0.65 : 0.0)
+    // Count completed scheduled work, not camera callbacks skipped while cooling.
+    guard now - lastCompleted >= interval || thermal == .critical else { return nil }
+    if mode == "dual_trial" && hot {
+      overload += 1
+      if overload >= 4 { degrade() }
+    }
+    lastFrame = at
+    defer { lastCompleted = ProcessInfo.processInfo.systemUptime }
+    guard mode == "dual_trial" else {
+      let result = try fallback.detect(pixels, rotation: rotation, threshold: threshold)
+      fallbackObserved = ProcessInfo.processInfo.systemUptime - at <= 0.85
+      return fallbackObserved ? result : nil
+    }
+    let index = next; next = (next + 1) % 2
+    let started = ProcessInfo.processInfo.systemUptime
+    let value: Result
+    do {
+      // Separate thresholds: auxiliary pedestrian/cycle confidence is stricter.
+      value = try pilots[index].detect(pixels, rotation: rotation, threshold: max(threshold, index == 0 ? 0.30 : 0.45))
+    } catch {
+      degrade()
+      // A failed pilot never leaves its previous snapshots in circulation.
+      // Do not invoke fallback twice if it also throws.
+      let result = try fallback.detect(pixels, rotation: rotation, threshold: threshold)
+      fallbackObserved = ProcessInfo.processInfo.systemUptime - at <= 0.85
+      return fallbackObserved ? result : nil
+    }
+    if (ProcessInfo.processInfo.systemUptime - started) > 0.7 { overload += 2 }
+    else if !hot { overload = max(0, overload - 1) }
+    if overload >= 4 {
+      degrade()
+      // Degrade on the next fresh frame instead of delaying this one twice.
+      return nil
+    }
+    let completed = ProcessInfo.processInfo.systemUptime
+    guard completed - at <= 0.85 else { invalidate(); return nil }
+    // Missing motion evidence is represented by a distinct view on every frame.
+    snapshots[index] = (at, view, value.3)
+    snapshots = snapshots.filter { $0.value.view == view && completed - $0.value.at <= 0.85 && completed >= $0.value.at }
+    evidenceAgeMs = (completed - (snapshots.values.map { $0.at }.min() ?? at)) * 1000
+    let boxes = IOSYoloDecoder.nonMaximumSuppression(snapshots.values.flatMap { $0.boxes }, iouThreshold: 0.45, maximum: 100)
+    return (value.0, value.1, value.2, boxes, value.4)
   }
 }
 
@@ -1552,6 +1686,8 @@ enum CameraViewHealth {
 
 final class CameraViewHealthMonitor {
   private let motion = CMMotionManager()
+  private var reference: CMQuaternion?
+  private(set) var viewEpoch: Int64 = 0
   init() {
     if motion.isDeviceMotionAvailable {
       motion.deviceMotionUpdateInterval = 0.1
@@ -1564,10 +1700,19 @@ final class CameraViewHealthMonitor {
     let value = motion.deviceMotion
     let now = ProcessInfo.processInfo.systemUptime
     guard let value, (0...0.5).contains(now - value.timestamp) else {
+      viewEpoch += 1; reference = nil
       return CameraViewHealth.classify(luma: luma, gravity: nil, rate: nil)
     }
     let r = value.rotationRate
-    return CameraViewHealth.classify(luma: luma, gravity: value.gravity,
+    let health = CameraViewHealth.classify(luma: luma, gravity: value.gravity,
       rate: sqrt(r.x*r.x + r.y*r.y + r.z*r.z))
+    let q = value.attitude.quaternion
+    if let previous = reference {
+      let dot = abs(previous.x*q.x + previous.y*q.y + previous.z*q.z + previous.w*q.w)
+      if dot < cos(8 * Double.pi / 360) || health != "clear" {
+        viewEpoch += 1; reference = q
+      }
+    } else { viewEpoch += 1; reference = q }
+    return health
   }
 }

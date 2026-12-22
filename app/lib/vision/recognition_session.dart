@@ -14,7 +14,9 @@ class RecognitionSession extends ChangeNotifier {
     required this.createSource,
     required this.announcer,
     this.speakObjects,
-  });
+    DateTime Function()? clock,
+  }) : clock = clock ?? DateTime.now;
+  final DateTime Function() clock;
   static const _unavailable = '辨識暫時不可用，請停止後重試。';
   final bool Function()? speakObjects;
   final VisionSource Function() createSource;
@@ -137,7 +139,7 @@ class RecognitionSession extends ChangeNotifier {
           _subscription = next.frames.listen(
             (value) {
               if (!_isCurrent(generation) || !_initialized) return;
-              final remaining = freshness.accept(value, DateTime.now());
+              final remaining = freshness.accept(value, clock());
               if (remaining == null) return;
               final previousNotice = cameraHealthNotice;
               final previousStatus = status;
@@ -161,14 +163,24 @@ class RecognitionSession extends ChangeNotifier {
                 return;
               }
               _expired = false;
+              if (frame != null && frame!.modelMode != value.modelMode) {
+                ++_evidenceEpoch;
+                _cancelSpeech();
+                announcer.reset();
+              }
               frame = value;
-              status = value.detections.isEmpty
+              status = value.modelMode == 'mixed10_fallback'
+                  ? '雙模型試驗已回退至基本辨識，支援類別較少。'
+                  : value.detections.isEmpty
                   ? '暫未辨識到支援的物件。可繼續觀察或停止；不代表前方暢通。'
                   : '辨識中';
               _armFreshness(generation, remaining);
               announcer.enabled = speakObjects?.call() ?? true;
               if (announcer.enabled) {
-                announcer.onFrame(value.detections, validFor: remaining);
+                announcer.onFrame(
+                  value.automaticDetections,
+                  validFor: remaining,
+                );
               }
               _notify();
             },

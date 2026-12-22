@@ -18,6 +18,7 @@ import 'platform_contract.dart';
 import 'model_class_map.dart';
 import 'model_manifest.dart';
 import 'model_cache.dart';
+import 'pilot_frame_capabilities.dart';
 import 'vision_source.dart';
 
 /// 模型在 **Flutter AssetBundle** 中的 key，与 pubspec.yaml 里声明的一致。
@@ -30,6 +31,10 @@ import 'vision_source.dart';
 /// 实测某些 ROM（Redmi / Android 16 / HyperOS）上 `AssetManager.open()`
 /// 读该路径**必然 FileNotFoundException**，而同一次运行里 `assets.list()`
 /// 递归又能列出它。
+const bool dualModelTrialEnabled = bool.fromEnvironment(
+  'DUAL_MODEL_TRIAL_ENABLED',
+);
+
 const String defaultModelAssetKey = 'assets/models/detector.tflite';
 
 /// 模型清单的资源 key。清单与模型**一起**下发，缺一不可。
@@ -88,6 +93,8 @@ class PlatformVision implements VisionSource {
   bool _disposed = false;
   Set<int> _acceptedClassIds = const <int>{};
   String? _loadError;
+  String? _modelMode;
+  Set<int> _trialIds = const {};
   int _inputSize = 0;
   int _modelClassCount = 0;
   String? _startError;
@@ -222,7 +229,7 @@ class PlatformVision implements VisionSource {
         error: '模型尺寸、類別數或映射不符，已停止輸出辨識結果。',
       );
     }
-    _acceptedClassIds = mapping.enabledIds;
+    _acceptedClassIds = _modelMode == null ? mapping.enabledIds : _trialIds;
     _classIds = List.unmodifiable(_acceptedClassIds);
     _ready = true;
     return VisionSourceStatus(
@@ -329,6 +336,7 @@ class PlatformVision implements VisionSource {
     final classIds = manifest.modelClassIds;
     _classIds = List.unmodifiable(classIds.where((id) => id >= 0));
     final String filePath;
+    Map<String, String>? dualPaths;
     try {
       final dir = await _method.invokeMethod<String>(VisionMethods.modelDir);
       if (dir == null || dir.isEmpty || _disposed) {
@@ -340,6 +348,29 @@ class PlatformVision implements VisionSource {
         manifest: manifest,
         bundle: rootBundle,
       );
+      if (dualModelTrialEnabled &&
+          !kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.iOS &&
+          modelAssetKey == defaultModelAssetKey) {
+        dualPaths = {};
+        try {
+          for (final name in ['yolo26s-pathguide', 'yolo26n-coco']) {
+            final parsed = parseModelManifest(
+              await rootBundle.loadString('assets/models/$name.json'),
+            );
+            if (!parsed.ok) throw StateError('Pilot manifest invalid');
+            final spec = parsed.manifest!;
+            dualPaths[spec.file] = await prepareVisionModel(
+              directory: dir,
+              assetKey: 'assets/models/$name.tflite',
+              manifest: spec,
+              bundle: rootBundle,
+            );
+          }
+        } catch (_) {
+          dualPaths.clear();
+        } // explicit native mixed10 fallback
+      }
     } catch (e) {
       _loadError = '模型檔案核對或儲存失敗：${e.runtimeType}';
       return false;
@@ -351,6 +382,7 @@ class PlatformVision implements VisionSource {
         VisionKeys.model: filePath,
         VisionKeys.classIds: classIds,
         VisionKeys.tensorContract: ?manifest.tensorContract,
+        'dualTrialPaths': ?dualPaths,
         if (routeFeed != null) VisionKeys.threshold: _threshold,
       };
       final reply = routeFeed != null
@@ -361,6 +393,10 @@ class PlatformVision implements VisionSource {
             );
       if (_disposed) return false;
       final loaded = reply?[VisionKeys.loaded] == true;
+      if (dualPaths != null && loaded && !_applyModelMetadata(reply!)) {
+        _loadError = '試驗模型能力資料缺失';
+        return false;
+      }
       _modelClassCount = parseVisionInt(reply?[VisionKeys.classes]) ?? 0;
       _inputSize = parseVisionInt(reply?[VisionKeys.inputSize]) ?? 0;
       _loadError = loaded ? null : (reply?['error'] as String? ?? '未知原因');
@@ -423,7 +459,25 @@ class PlatformVision implements VisionSource {
     return _method.invokeMethod<Uint8List>(VisionMethods.captureSceneFrame);
   }
 
+  bool _applyModelMetadata(Map<Object?, Object?> raw) {
+    final capabilities = PilotFrameCapabilities.parse(raw);
+    if (capabilities == null) return false;
+    _modelMode = capabilities.mode;
+    _trialIds = capabilities.supported;
+    _acceptedClassIds = _trialIds;
+    _classIds = List.unmodifiable(_trialIds);
+    return true;
+  }
+
   VisionFrame _parseFrame(Map<Object?, Object?> raw) {
+    if (_modelMode != null &&
+        (raw.containsKey('modelMode') ||
+            raw['cameraHealth'] == null ||
+            raw['cameraHealth'] == 'clear')) {
+      if (!_applyModelMetadata(raw)) {
+        throw PlatformException(code: 'model_failed');
+      }
+    }
     final w = parseVisionInt(raw[VisionKeys.frameWidth]) ?? 0;
     final h = parseVisionInt(raw[VisionKeys.frameHeight]) ?? 0;
     if (w > 0 && h > 0) {
@@ -435,12 +489,29 @@ class PlatformVision implements VisionSource {
       observedAtMs: raw.containsKey('observedAtMs')
           ? (observed is int ? observed : 0)
           : null,
-      detections: _parseDetections(raw[VisionKeys.detections]),
+      detections: _parseDetections(raw[VisionKeys.detections])
+          .where(
+            (d) =>
+                _modelMode == null ||
+                (raw['observedClassIds'] is List &&
+                    (raw['observedClassIds'] as List).contains(d.id)),
+          )
+          .toList(growable: false),
       inferenceMs: parseVisionDouble(raw[VisionKeys.inferenceMs]) ?? 0,
       frameWidth: w,
       frameHeight: h,
       sceneSignal: LiveSceneSignal.parse(raw[VisionKeys.sceneSignal]),
       cameraHealth: CameraViewIssue.parse(raw['cameraHealth']),
+      modelMode: _modelMode,
+      modelEvidenceAgeMs: parseVisionDouble(raw['modelEvidenceAgeMs']) ?? 0,
+      observedClassIds: _modelMode == null
+          ? null
+          : (raw['observedClassIds'] is List
+                ? (raw['observedClassIds'] as List)
+                      .whereType<int>()
+                      .where(_acceptedClassIds.contains)
+                      .toSet()
+                : const <int>{}),
     );
   }
 

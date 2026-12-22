@@ -540,6 +540,8 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
   Timer? _answerExpiry;
 
   List<Detection>? _questionEvidence;
+  String? _lastModelMode;
+  Set<int>? _observedModelClasses;
   bool _timestampedResult = false;
 
   bool Function()? _watchQuestionView() {
@@ -617,6 +619,21 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
           ? 'This model does not support that object.'
           : '目前模型未支援呢類物件。';
     }
+    if (question.label != null &&
+        _observedModelClasses != null &&
+        !_observedModelClasses!.contains(question.label!.id)) {
+      return english
+          ? 'No fresh result for that object yet.'
+          : '暫時未有呢類物件嘅最新辨識結果。';
+    }
+    if (question.label == null &&
+        _lastModelMode != null &&
+        source is PlatformVision &&
+        _observedModelClasses?.length != source.classIds.length) {
+      return english
+          ? 'The two models have not both checked a fresh view yet. Hold the phone steady and try again.'
+          : '兩個模型未有齊最新畫面結果，請保持手機穩定再試。';
+    }
     final prefix = _mode == SourceMode.mock
         ? (english ? 'Simulated result. ' : '模擬結果：')
         : '';
@@ -673,14 +690,44 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
       } else {
         setState(() => _readback = text);
       }
-      if (evidenceCurrent == null) {
-        await output.speak(text);
-      } else {
-        final completed = await output.trySpeak(
-          text,
-          isCurrent: () => stillObserving() && evidenceCurrent(),
+      final initialMode = _lastModelMode;
+      final initialEvidence = recognitionEvidence(
+        _detections,
+        widget.settings.speakThreshold,
+      );
+      final initialThreshold = widget.settings.speakThreshold;
+      // Fixed-button answers also need an absolute evidence deadline; a
+      // later matching image must not extend the earlier answer's lifetime.
+      bool currentAnswer() {
+        if (!stillObserving() || (evidenceCurrent?.call() == false)) {
+          return false;
+        }
+        if (time == null ||
+            DateTime.now().difference(time) >= FrameFreshness.lifetime) {
+          return false;
+        }
+        return _lastResultAt != null &&
+            _lastModelMode == initialMode &&
+            widget.settings.speakThreshold == initialThreshold &&
+            sameRecognitionView(
+              initialEvidence,
+              recognitionEvidence(_detections, initialThreshold),
+            );
+      }
+
+      if (time == null ||
+          DateTime.now().difference(time) >= FrameFreshness.lifetime) {
+        // No evidence at the start of a fixed-button question is distinct
+        // from evidence changing while an answer waits to speak.
+        await output.trySpeak(
+          '暫時未有最新結果，請保持手機穩定再試。',
+          isCurrent: stillObserving,
         );
-        if (!completed && !evidenceCurrent()) await explainExpiredView();
+      } else {
+        final completed = await output.trySpeak(text, isCurrent: currentAnswer);
+        if (!completed && question != null && !currentAnswer()) {
+          await explainExpiredView();
+        }
       }
     } catch (error) {
       if (mounted) {
@@ -1013,6 +1060,15 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     final now = DateTime.now();
     final remaining = _freshness.accept(frame, now);
     if (remaining == null) return;
+    final modeChanged = _lastModelMode != frame.modelMode;
+    _lastModelMode = frame.modelMode;
+    _observedModelClasses = frame.observedClassIds;
+    if (modeChanged) {
+      _questionEvidence = null;
+      _clearAnswer();
+      _announcer.reset();
+      unawaited(_voice.stopOwned(SpeechChannel.environment));
+    }
     final wasBlocked = _cameraHealth.blocked;
     if (!_cameraHealth.accept(frame.cameraHealth, frame.observedAtMs)) {
       _clearAnswer();
@@ -1103,7 +1159,8 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     if (_announcer.enabled &&
         !_announcer.isSpeaking &&
         widget.settings.objectSpeech &&
-        _announcer.onFrame(frame.detections) != null) {
+        _announcer.onFrame(frame.automaticDetections, validFor: remaining) !=
+            null) {
       unawaited(
         _announcer.lastSpeech!.catchError((Object e) {
           if (!mounted) return;
@@ -1118,7 +1175,9 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
 
     setState(() {
       _detections = frame.detections;
-      _readback = summary;
+      _readback = frame.modelMode == 'mixed10_fallback'
+          ? '雙模型試驗已回退至基本辨識，支援類別較少。 $summary'
+          : summary;
       _inferenceMs = frame.inferenceMs;
       if (dt > 0) {
         // 指数平滑：瞬时值抖动太大，看不出真实帧率。

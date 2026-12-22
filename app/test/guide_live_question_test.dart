@@ -41,13 +41,14 @@ void main() {
     (tester) async {
       final camera = Camera()
         ..ready.complete(const VisionSourceStatus(ok: true, message: 'ready'));
+      const base = 100000;
       final session = RecognitionSession(
         createSource: () => camera,
         announcer: Announcer(speaker: NullSpeaker()),
         speakObjects: () => false,
+        clock: () => DateTime.fromMillisecondsSinceEpoch(base),
       );
       await session.setRunning(true);
-      final base = DateTime.now().millisecondsSinceEpoch;
       Future<void> frame(CameraViewIssue issue, int offset) async {
         camera.events.add(
           VisionFrame(
@@ -81,6 +82,7 @@ void main() {
                     settings: settings,
                     voiceAvailable: false,
                     taskCurrent: () => snapshot == routeEpoch,
+                    clock: () => base,
                   );
                 },
                 child: const Text('Ask guide'),

@@ -1595,6 +1595,80 @@ class RunnerTests: XCTestCase {
     }
   }
 
+  func testDualRouteFeedUsesExistingLeaseAndReportsActualCapabilities() throws {
+    let folder = Bundle.main.bundleURL.appendingPathComponent("Frameworks/App.framework/flutter_assets/assets/models")
+    let ids = [6,11,7,8,9,24,1,49,26,18]
+    let driver = RouteTestDriver()
+    let capture = CMTime(seconds: ProcessInfo.processInfo.systemUptime, preferredTimescale: 1000000)
+    let plugin = RouteCameraPlugin(messenger: NavigationTestMessenger(),
+      coordinator: CameraCoordinator(), driver: driver, authorization: { .authorized },
+      now: { capture }, isActive: { true })
+    var args = routeArgs(); args["trackWalking"] = true
+    let started = expectation(description: "walking already active")
+    plugin.handle(FlutterMethodCall(methodName: "start", arguments: args)) { _ in started.fulfill() }
+    wait(for: [started], timeout: 3)
+    args["model"] = folder.appendingPathComponent("detector.tflite").path
+    args["classIds"] = ids; args["threshold"] = 0.3; args["objectId"] = "pilot"
+    args["dualTrialPaths"] = Dictionary(uniqueKeysWithValues: [IOSObjectModelContract.primary, .auxiliary].map {
+      ($0.file, folder.appendingPathComponent($0.file).path)
+    })
+    let loaded = expectation(description: "actual dual loaded")
+    plugin.handle(FlutterMethodCall(methodName: "startObjects", arguments: args)) { value in
+      let reply = value as? [String: Any]
+      XCTAssertEqual(reply?["loaded"] as? Bool, true)
+      XCTAssertEqual(reply?["modelMode"] as? String, "dual_trial")
+      XCTAssertEqual((reply?["supportedClassIds"] as? [Int])?.count, 20)
+      loaded.fulfill()
+    }
+    wait(for: [loaded], timeout: 10)
+    let event = expectation(description: "actual shared feed result")
+    _ = plugin.onListen(withArguments: nil) { value in
+      guard let result = value as? [String: Any], result["status"] as? String == "objects" else { return }
+      XCTAssertEqual(result["modelMode"] as? String, "dual_trial")
+      XCTAssertEqual((result["observedClassIds"] as? [Int])?.count, 18)
+      XCTAssertNil(result["jpeg"])
+      event.fulfill()
+    }
+    let pixels = try gradientBuffer(width: 8, height: 6, fullRange: true)
+    driver.frames[0](pixels, capture, capture)
+    wait(for: [event], timeout: 5)
+    XCTAssertEqual(driver.starts, 1)
+    XCTAssertEqual(driver.stops, 0)
+    plugin.handle(FlutterMethodCall(methodName: "stopObjects", arguments: args)) { _ in }
+    stopRoute(plugin)
+  }
+
+  func testDualTrialAlternatesAndFallsBackUsingBundledModels() throws {
+    let folder = Bundle.main.bundleURL.appendingPathComponent("Frameworks/App.framework/flutter_assets/assets/models")
+    let ids = [6,11,7,8,9,24,1,49,26,18]
+    let base = try IOSObjectModel(path: folder.appendingPathComponent("detector.tflite").path, ids: ids, threads: 2)
+    let paths = Dictionary(uniqueKeysWithValues: [IOSObjectModelContract.primary, .auxiliary].map {
+      ($0.file, folder.appendingPathComponent($0.file).path)
+    })
+    let detector = IOSDualDetector(fallback: base, ids: ids, pilotPaths: paths)
+    XCTAssertEqual(detector.mode, "dual_trial")
+    XCTAssertEqual(detector.supportedIds.count, 20)
+    let pixels = try gradientBuffer(width: 8, height: 6, fullRange: true)
+    let now = ProcessInfo.processInfo.systemUptime
+    let a = try XCTUnwrap(detector.infer(pixels, rotation: 90, threshold: 0.3, at: now, view: 1, thermal: .nominal))
+    XCTAssertEqual(a.1.count, 22 * 8400)
+    XCTAssertNil(try detector.infer(pixels, rotation: 90, threshold: 0.3, at: now, view: 1, thermal: .nominal))
+    Thread.sleep(forTimeInterval: 0.15)
+    let b = try XCTUnwrap(detector.infer(pixels, rotation: 90, threshold: 0.3,
+      at: ProcessInfo.processInfo.systemUptime, view: 2, thermal: .nominal))
+    XCTAssertEqual(b.1.count, 84 * 8400)
+    let c = try XCTUnwrap(detector.infer(pixels, rotation: 90, threshold: 0.3,
+      at: ProcessInfo.processInfo.systemUptime, view: 3, thermal: .critical))
+    XCTAssertEqual(c.1.count, 14 * 8400)
+    XCTAssertEqual(detector.mode, "mixed10_fallback")
+    XCTAssertEqual(detector.supportedIds, ids)
+    let missing = IOSDualDetector(fallback: base, ids: ids, pilotPaths: [:])
+    XCTAssertEqual(missing.mode, "mixed10_fallback")
+    let d = try XCTUnwrap(missing.infer(pixels, rotation: 90, threshold: 0.3,
+      at: ProcessInfo.processInfo.systemUptime, view: 1, thermal: .nominal))
+    XCTAssertEqual(d.1.count, 14 * 8400)
+  }
+
   func testBundledModelShape() throws {
     let modelURL = Bundle.main.bundleURL
       .appendingPathComponent("Frameworks/App.framework/flutter_assets/assets/models/detector.tflite")
