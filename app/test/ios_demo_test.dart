@@ -1434,6 +1434,7 @@ void main() {
       const {'intent': 'objects', 'labelId': 7, 'region': 'forward'},
       '暫時未能分析',
     ),
+    ('denied', 'permission-denied', '暫時未能分析'),
     ('offline', 'unavailable', '暫時未能分析'),
     ('quota', 'resource-exhausted', '額度暫不可用'),
     ('deadline', 'deadline-exceeded', '暫時未能分析'),
