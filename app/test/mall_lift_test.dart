@@ -58,6 +58,84 @@ Future<MallSavedMap> recordLift(MallStore store, MallFork f) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'same recorded lift leads independently to either upper-floor shop',
+    () async {
+      final root = await Directory.systemTemp.createTemp(
+        'mall-lift-two-shops-',
+      );
+      addTearDown(() => root.delete(recursive: true));
+      final vault = TestVault();
+      final f = MallFork();
+      final store = await MallStore.open(root: root, vault: vault);
+      final saved = await recordLift(store, f);
+      final first = saved.map.search('Cafe').single;
+      final firstPath = saved.map.itinerary(f.start.id, first.id)!;
+      final exit = saved.map.starts[firstPath.lift!.exitId]!;
+      final upper = MallRecording(
+        id: saved.map.id,
+        name: saved.map.name,
+        floor: const MallFloor('upper', 'L7'),
+        existing: saved,
+      );
+      upper.continueFrom(exit.id);
+      upper.beginSegment(MallDirection.left);
+      upper.recordApproach(mallCapture(upper.id, 17));
+      upper.finishSegment(
+        name: 'Bakery door',
+        capture: mallCapture(upper.id, 18),
+        door: const MallDoorDetails(
+          name: 'Bakery',
+          side: MallSide.right,
+          detail: '702',
+        ),
+      );
+      final revised = await store.saveRecording(upper);
+      final reopened = await MallStore.open(root: root, vault: vault);
+      final map = (await reopened.readCurrent(revised.map.id)).map;
+      for (final (name, direction, side) in [
+        ('Cafe', MallDirection.right, MallSide.left),
+        ('Bakery', MallDirection.left, MallSide.right),
+      ]) {
+        final shop = map.search(name).single;
+        final path = map.itinerary(f.start.id, shop.id)!;
+        expect(path.lift!.exitId, firstPath.lift!.exitId);
+        final wait = path.before.last;
+        final door = path.after.single;
+        final r = Replay(f, map: map, shop: shop.id);
+        r.see(f.start.viewId, 0);
+        r.see(f.start.viewId, 0);
+        r.see(f.corridor.approachViewId, 3);
+        r.see(f.corridor.endViewId, 6);
+        r.see(wait.approachViewId, 9);
+        r.see(wait.endViewId, 12);
+        expect(r.navigation.cue.kind, MallCueKind.lift);
+        r.now += const Duration(seconds: 45);
+        r.navigation.tick(r.now);
+        r.see(
+          exit.viewId,
+          12,
+          stationarySample: 1,
+          aligned: true,
+          text: ['L7'],
+        );
+        r.see(
+          exit.viewId,
+          12,
+          stationarySample: 2,
+          aligned: true,
+          text: ['L7'],
+        );
+        expect(r.navigation.cue.direction, direction);
+        r.see(door.approachViewId, 15);
+        r.see(door.endViewId, 18, stationarySample: 3, aligned: true);
+        r.see(door.endViewId, 18, stationarySample: 4, aligned: true);
+        expect(r.navigation.cue.kind, MallCueKind.arrived);
+        expect(r.navigation.cue.side, side);
+      }
+    },
+  );
+
   test('directed lift survives encrypted reopen and gates the upper walk on sign, exit and facing', () async {
     final root = await Directory.systemTemp.createTemp('mall-lift-');
     addTearDown(() => root.delete(recursive: true));

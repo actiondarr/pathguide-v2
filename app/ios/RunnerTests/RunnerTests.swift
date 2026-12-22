@@ -1599,7 +1599,7 @@ class RunnerTests: XCTestCase {
     let folder = Bundle.main.bundleURL.appendingPathComponent("Frameworks/App.framework/flutter_assets/assets/models")
     let ids = [6,11,7,8,9,24,1,49,26,18]
     let driver = RouteTestDriver()
-    let capture = CMTime(seconds: ProcessInfo.processInfo.systemUptime, preferredTimescale: 1000000)
+    var capture = CMTime(seconds: ProcessInfo.processInfo.systemUptime, preferredTimescale: 1000000)
     let plugin = RouteCameraPlugin(messenger: NavigationTestMessenger(),
       coordinator: CameraCoordinator(), driver: driver, authorization: { .authorized },
       now: { capture }, isActive: { true })
@@ -1607,6 +1607,9 @@ class RunnerTests: XCTestCase {
     let started = expectation(description: "walking already active")
     plugin.handle(FlutterMethodCall(methodName: "start", arguments: args)) { _ in started.fulfill() }
     wait(for: [started], timeout: 3)
+    let pixels = try gradientBuffer(width: 8, height: 6, fullRange: true)
+    // Preview already streams while both models are loading.
+    driver.frames[0](pixels, capture, capture)
     args["model"] = folder.appendingPathComponent("detector.tflite").path
     args["classIds"] = ids; args["threshold"] = 0.3; args["objectId"] = "pilot"
     args["dualTrialPaths"] = Dictionary(uniqueKeysWithValues: [IOSObjectModelContract.primary, .auxiliary].map {
@@ -1629,7 +1632,8 @@ class RunnerTests: XCTestCase {
       XCTAssertNil(result["jpeg"])
       event.fulfill()
     }
-    let pixels = try gradientBuffer(width: 8, height: 6, fullRange: true)
+    // A camera frame is captured after model startup, never before loading.
+    capture = CMTime(seconds: ProcessInfo.processInfo.systemUptime, preferredTimescale: 1000000)
     driver.frames[0](pixels, capture, capture)
     wait(for: [event], timeout: 5)
     XCTAssertEqual(driver.starts, 1)

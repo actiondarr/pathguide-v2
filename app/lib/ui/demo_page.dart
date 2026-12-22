@@ -1402,6 +1402,12 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
                   TextButton(
                     key: const ValueKey('ask-recognition'),
                     onPressed: _canObserve ? _ask : null,
+                    style: TextButton.styleFrom(
+                      textStyle: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
                     child: Text(
                       widget.settings.language == AppLanguage.english
                           ? 'Ask'
