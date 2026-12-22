@@ -1,0 +1,24 @@
+path: .
+train: train/images
+val: val/images
+test: test/images
+nc: 18
+names:
+  0: bin
+  1: bollard
+  2: traffic_cone
+  3: caution_slippery
+  4: stairs
+  5: escalator
+  6: temporary_barrier
+  7: fence
+  8: push_cart
+  9: cargo
+  10: ramp
+  11: tactile_directional_tiles
+  12: tactile_positional_tiles
+  13: tactile_warning_tiles
+  14: zebra_crossing
+  15: door
+  16: sign_pictogram
+  17: fixed_pole
