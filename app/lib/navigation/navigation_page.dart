@@ -1322,8 +1322,47 @@ class _NavigationPageState extends State<NavigationPage>
     final camera = _walkingCamera;
     final revealCamera =
         camera?.running == true || (camera == null && _recognition.ready);
+    final icon = recovery
+        ? Icons.location_searching
+        : guiding &&
+              nav.progress!.turnPrompt != null &&
+              RegExp(
+                r'左轉|轉左|turn left|bear left',
+                caseSensitive: false,
+              ).hasMatch(instruction)
+        ? Icons.turn_left_rounded
+        : guiding &&
+              nav.progress!.turnPrompt != null &&
+              RegExp(
+                r'右轉|轉右|turn right|bear right',
+                caseSensitive: false,
+              ).hasMatch(instruction)
+        ? Icons.turn_right_rounded
+        : guiding &&
+              (instruction.contains('沿目前路線前進') || instruction.contains('直行'))
+        ? Icons.arrow_upward_rounded
+        : Icons.directions_walk;
+    final location = AppText(
+      nav.locationStatus,
+      key: const ValueKey('navigation-location-status'),
+      textAlign: TextAlign.center,
+    );
+    final result = _recognition.ready ? _recognition.frame : null;
     return GuideCameraStage(
-      title: Text(_text('戶外導航', 'Outdoor guidance')),
+      navigationStyle: true,
+      title: GuideRouteHeading(
+        title: _text('戶外導航', 'Outdoor guidance'),
+        destination: nav.destination?.name,
+      ),
+      statusRibbon: result == null
+          ? location
+          : AppText(
+              resultSummary(
+                result.detections,
+                minScore: widget.settings.speakThreshold,
+              ),
+              textAlign: TextAlign.center,
+            ),
       preview: revealCamera
           ? ExcludeSemantics(
               child: ListenableBuilder(
@@ -1342,26 +1381,16 @@ class _NavigationPageState extends State<NavigationPage>
           : const ColoredBox(color: AppColors.background),
       guidance: Column(
         children: [
-          if (nav.destination case final place?) Text(place.name),
           GuideStatus(
             message: appText(instruction, widget.settings.language),
-            icon: recovery ? Icons.location_searching : Icons.directions_walk,
-            tone: recovery ? GuideTone.yellow : GuideTone.blue,
+            icon: icon,
+            navigationCard: true,
+            tone: recovery ? GuideTone.yellow : GuideTone.green,
             announce: context.needsLiveRegion,
           ),
-          AppText(
-            nav.locationStatus,
-            key: const ValueKey('navigation-location-status'),
-          ),
+          if (result != null) location,
           if (_guideAnswer case final answer? when answer.isCurrent())
             Semantics(liveRegion: true, child: Text(answer.text)),
-          if (_recognition.ready && _recognition.frame != null)
-            AppText(
-              resultSummary(
-                _recognition.frame!.detections,
-                minScore: widget.settings.speakThreshold,
-              ),
-            ),
         ],
       ),
       end: GuideRoundAction(
@@ -1370,10 +1399,13 @@ class _NavigationPageState extends State<NavigationPage>
           nearby ? (!_manualIndoorAvailable ? '確認入口並結束' : '核對入口或結束') : '結束導航',
         ),
         size: GuideActionSize.compact,
+        visibleLabel: nearby ? null : _text('結束', 'End'),
+        boldLabel: true,
         tone: GuideTone.secondary,
         onPressed: _end,
       ),
       help: NavigationHelpButton(
+        onCameraStage: true,
         pause: _pauseForHelp,
         onClose: () {
           if (mounted && _foreground) {
@@ -1386,12 +1418,15 @@ class _NavigationPageState extends State<NavigationPage>
         icon: Icons.mic,
         label: _text('問一下', 'Ask'),
         size: GuideActionSize.camera,
+        labelPill: true,
+        boldLabel: true,
         onPressed:
             _recognition.ready && _nav.walkingTask && !_crossing && !_blocked
             ? _askGuide
             : null,
       ),
       scene: GuideSceneAction(
+        onCameraStage: true,
         input: _guideSceneInput,
         settings: widget.settings,
         voice: _voiceOutput,
@@ -1410,12 +1445,14 @@ class _NavigationPageState extends State<NavigationPage>
       ),
       repeat: GuideRoundAction(
         icon: Icons.volume_up,
+        boldLabel: true,
         label: context.tr(nearby ? '重播到達提示' : '重播下一步'),
         onPressed: nav.busy || recovery
             ? null
             : () => _say(_repeatInstruction()),
       ),
       pause: GuideRoundAction(
+        boldLabel: true,
         focusNode: recovery ? _recoveryFocus : null,
         icon: recovery ? Icons.my_location : Icons.pause,
         label: context.tr(
@@ -1435,7 +1472,8 @@ class _NavigationPageState extends State<NavigationPage>
       more: GuideRoundAction(
         icon: Icons.more_horiz,
         label: _text('更多操作', 'More actions'),
-        tone: GuideTone.secondary,
+        tone: GuideTone.guideMore,
+        boldLabel: true,
         onPressed: _showActiveOptions,
       ),
     );

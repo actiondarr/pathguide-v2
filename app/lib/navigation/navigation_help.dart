@@ -30,11 +30,13 @@ class NavigationHelpButton extends StatelessWidget {
     required this.pause,
     required this.resumeHint,
     this.onClose,
+    this.onCameraStage = false,
   });
 
   final VoidCallback pause;
   final VoidCallback? onClose;
   final String resumeHint;
+  final bool onCameraStage;
 
   Future<void> _open(BuildContext context) async {
     if (ModalRoute.of(context)?.isCurrent != true) return;
@@ -58,13 +60,43 @@ class NavigationHelpButton extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => IconButton(
-    key: const ValueKey('navigation-help'),
-    tooltip: context.tr('暫停導航並求助'),
-    style: IconButton.styleFrom(minimumSize: const Size.square(52)),
-    onPressed: () => _open(context),
-    icon: const Icon(Icons.phone_in_talk_outlined),
-  );
+  Widget build(BuildContext context) {
+    const key = ValueKey('navigation-help');
+    final label = context.tr('暫停導航並求助');
+    if (onCameraStage) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton.filled(
+            key: key,
+            tooltip: label,
+            style: IconButton.styleFrom(
+              minimumSize: const Size.square(52),
+              backgroundColor: const Color(0xFF622C34),
+              foregroundColor: const Color(0xFFFFD3C7),
+            ),
+            onPressed: () => _open(context),
+            icon: const Icon(Icons.call_rounded),
+          ),
+          const SizedBox(height: 6),
+          ExcludeSemantics(
+            child: Text(
+              context.tr('求助'),
+              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ],
+      );
+    }
+    return IconButton(
+      key: key,
+      tooltip: label,
+      style: IconButton.styleFrom(minimumSize: const Size.square(52)),
+      onPressed: () => _open(context),
+      icon: const Icon(Icons.phone_in_talk_outlined),
+    );
+  }
 }
 
 class _ContactDialog extends StatefulWidget {

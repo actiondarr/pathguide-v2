@@ -329,6 +329,9 @@ void main() {
         await t.pumpAndSettle();
         expect(find.byType(MallGuidancePage), findsNothing);
         expect(nav.state, NavigationState.navigating);
+        if (scenario == 'same floor') {
+          await captureG15(t, '07-outdoor-guidance');
+        }
         for (final metres in [190, 194]) {
           service.now += const Duration(seconds: 10);
           service.emit(metres.toDouble());

@@ -41,6 +41,7 @@ GuideSceneInput guideRouteScene(RouteSceneFeed feed) => (
 class GuideSceneAction extends StatefulWidget {
   const GuideSceneAction({
     super.key,
+    this.onCameraStage = false,
     required this.input,
     required this.settings,
     required this.voice,
@@ -49,6 +50,7 @@ class GuideSceneAction extends StatefulWidget {
     this.backend,
   });
 
+  final bool onCameraStage;
   final GuideSceneInput? input;
   final AppSettings settings;
   final SpeechCoordinator voice;
@@ -231,6 +233,8 @@ class _GuideSceneActionState extends State<GuideSceneAction>
         GuideRoundAction(
           icon: running ? Icons.stop : Icons.center_focus_strong,
           size: GuideActionSize.camera,
+          labelPill: widget.onCameraStage,
+          boldLabel: widget.onCameraStage,
           tone: running ? GuideTone.yellow : GuideTone.green,
           label: running
               ? t('停止描述', 'Stop descriptions')

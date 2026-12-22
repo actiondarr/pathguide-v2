@@ -5,6 +5,10 @@ import 'package:flutter/material.dart';
 import 'app_theme.dart';
 
 enum GuideActionSize {
+  hero(156),
+  homeSecondary(136),
+  hubSearch(128),
+  hubIndoor(116),
   home(132),
   primary(88),
   camera(68),
@@ -19,12 +23,17 @@ enum GuideTone {
   green(AppColors.success),
   yellow(AppColors.warning),
   secondary(AppColors.surfaceRaised),
-  danger(AppColors.danger);
+  danger(AppColors.danger),
+  help(Color(0xFF622C34)),
+  guideMore(Color(0xFF1A374A));
 
   const GuideTone(this.background);
   final Color background;
-  Color get foreground =>
-      this == GuideTone.secondary ? AppColors.text : AppColors.onPrimary;
+  Color get foreground => switch (this) {
+    GuideTone.secondary || GuideTone.guideMore => AppColors.text,
+    GuideTone.help => const Color(0xFFFFD3C7),
+    _ => AppColors.onPrimary,
+  };
 }
 
 /// A single accessible target for an icon and its visible label, not two
@@ -39,10 +48,17 @@ class GuideRoundAction extends StatelessWidget {
     this.tone = GuideTone.blue,
     this.selected,
     this.focusNode,
+    this.visibleLabel,
+    this.boldLabel = false,
+    this.labelPill = false,
+    this.overlayIcon,
   });
 
   final IconData icon;
+  final IconData? overlayIcon;
   final String label;
+  final String? visibleLabel;
+  final bool boldLabel, labelPill;
   final VoidCallback? onPressed;
   final GuideActionSize size;
   final GuideTone tone;
@@ -70,7 +86,15 @@ class GuideRoundAction extends StatelessWidget {
               focusNode: focusNode,
               isSelected: selected,
               onPressed: onPressed,
-              icon: Icon(icon, size: diameter * .39),
+              icon: overlayIcon == null
+                  ? Icon(icon, size: diameter * .39)
+                  : Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        Icon(icon, size: diameter * .49),
+                        Icon(overlayIcon, size: diameter * .29),
+                      ],
+                    ),
               style: IconButton.styleFrom(
                 minimumSize: Size.square(diameter),
                 maximumSize: Size.square(diameter),
@@ -79,6 +103,9 @@ class GuideRoundAction extends StatelessWidget {
                 foregroundColor: tone.foreground,
                 disabledBackgroundColor: AppColors.surfaceRaised,
                 disabledForegroundColor: AppColors.textMuted,
+                side: labelPill
+                    ? const BorderSide(color: AppColors.background, width: 3)
+                    : null,
                 shape: const CircleBorder(),
               ),
             ),
@@ -86,10 +113,32 @@ class GuideRoundAction extends StatelessWidget {
             GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: onPressed,
-              child: Text(
-                label,
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodyLarge,
+              child: Container(
+                padding: labelPill
+                    ? const EdgeInsets.symmetric(horizontal: 10, vertical: 3)
+                    : null,
+                decoration: labelPill
+                    ? BoxDecoration(
+                        color: AppColors.background,
+                        borderRadius: BorderRadius.circular(16),
+                      )
+                    : null,
+                child: Text(
+                  visibleLabel ?? label,
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                    fontWeight: boldLabel ? FontWeight.w800 : null,
+                    fontSize:
+                        const {
+                          GuideActionSize.hero,
+                          GuideActionSize.homeSecondary,
+                          GuideActionSize.hubSearch,
+                          GuideActionSize.hubIndoor,
+                        }.contains(size)
+                        ? 21
+                        : null,
+                  ),
+                ),
               ),
             ),
           ],
@@ -106,32 +155,45 @@ class GuideStatus extends StatelessWidget {
     required this.icon,
     this.tone = GuideTone.blue,
     this.announce = false,
+    this.navigationCard = false,
   });
 
   final String message;
   final IconData icon;
   final GuideTone tone;
-  final bool announce;
+  final bool announce, navigationCard;
 
   @override
   Widget build(BuildContext context) => Semantics(
     liveRegion: announce,
     child: DecoratedBox(
       decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.border),
+        color: navigationCard ? const Color(0xFF0D3441) : AppColors.surface,
+        borderRadius: BorderRadius.circular(navigationCard ? 23 : 16),
+        border: navigationCard ? null : Border.all(color: AppColors.border),
       ),
       child: Padding(
-        padding: const EdgeInsets.all(12),
+        padding: EdgeInsets.symmetric(
+          horizontal: navigationCard ? 22 : 12,
+          vertical: navigationCard ? 18 : 12,
+        ),
         child: Row(
           children: [
-            ExcludeSemantics(child: Icon(icon, color: tone.background)),
+            ExcludeSemantics(
+              child: Icon(
+                icon,
+                color: tone.background,
+                size: navigationCard ? 37 : 24,
+              ),
+            ),
             const SizedBox(width: 12),
             Expanded(
               child: Text(
                 message,
-                style: Theme.of(context).textTheme.titleMedium,
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                  fontSize: navigationCard ? 21 : null,
+                  fontWeight: navigationCard ? FontWeight.w800 : null,
+                ),
               ),
             ),
           ],
@@ -180,6 +242,45 @@ class GuideActionGrid extends StatelessWidget {
   );
 }
 
+/// Presentation-only heading; does not determine navigation state.
+class GuideRouteHeading extends StatelessWidget {
+  const GuideRouteHeading({super.key, required this.title, this.destination});
+  final String title;
+  final String? destination;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Semantics(
+        header: true,
+        child: Text(
+          title,
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            color: AppColors.text,
+            fontSize: 24,
+            fontWeight: FontWeight.w800,
+            height: 1.12,
+          ),
+        ),
+      ),
+      if (destination case final name? when name.isNotEmpty) ...[
+        const SizedBox(height: 5),
+        Text(
+          name,
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            color: AppColors.textMuted,
+            fontWeight: FontWeight.w700,
+            fontSize: 15,
+          ),
+        ),
+      ],
+    ],
+  );
+}
+
 /// Layout only. Each feature retains its camera and navigation owner and
 /// supplies the existing live preview and real callbacks.
 class GuideCameraStage extends StatelessWidget {
@@ -195,6 +296,8 @@ class GuideCameraStage extends StatelessWidget {
     this.help,
     this.question,
     this.scene,
+    this.navigationStyle = false,
+    this.statusRibbon,
   });
 
   final Widget preview;
@@ -207,6 +310,8 @@ class GuideCameraStage extends StatelessWidget {
   final Widget repeat;
   final Widget pause;
   final Widget more;
+  final bool navigationStyle;
+  final Widget? statusRibbon;
 
   @override
   Widget build(BuildContext context) => SafeArea(
@@ -245,6 +350,25 @@ class GuideCameraStage extends StatelessWidget {
               )
             else
               const Spacer(),
+            if (navigationStyle && statusRibbon != null)
+              Flexible(
+                flex: 2,
+                child: Center(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: AppColors.background,
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      child: statusRibbon!,
+                    ),
+                  ),
+                ),
+              ),
             if (scene != null)
               Expanded(
                 child: Align(alignment: Alignment.topRight, child: scene!),
@@ -252,11 +376,12 @@ class GuideCameraStage extends StatelessWidget {
           ],
         );
         final largeText = MediaQuery.textScalerOf(context).scale(16) > 24;
+        final horizontal = navigationStyle ? 24.0 : 12.0;
         if (!limits.hasBoundedHeight || limits.maxHeight < 580 || largeText) {
           return Column(
             children: [
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
+                padding: EdgeInsets.symmetric(horizontal: horizontal),
                 child: visibleTitle,
               ),
               Expanded(
@@ -303,26 +428,34 @@ class GuideCameraStage extends StatelessWidget {
               ),
             ),
             Positioned(
-              top: 8,
-              left: 12,
-              right: 12,
+              top: navigationStyle ? limits.maxHeight * .065 : 8,
+              left: horizontal,
+              right: horizontal,
               child: Column(
                 children: [
                   visibleTitle,
                   if (guidance != null) ...[
-                    const SizedBox(height: 8),
+                    SizedBox(height: navigationStyle ? 30 : 8),
                     guidance!,
                   ],
                 ],
               ),
             ),
             Positioned(
-              left: 12,
-              right: 12,
-              bottom: math.max(120, limits.maxHeight * .22),
+              left: horizontal,
+              right: horizontal,
+              bottom: math.max(
+                120,
+                limits.maxHeight * (navigationStyle ? .267 : .22),
+              ),
               child: sides,
             ),
-            Positioned(left: 12, right: 12, bottom: 8, child: bottom),
+            Positioned(
+              left: horizontal,
+              right: horizontal,
+              bottom: navigationStyle ? limits.maxHeight * .10 : 8,
+              child: bottom,
+            ),
           ],
         );
       },
@@ -382,8 +515,10 @@ class GuideManagementEntry extends StatelessWidget {
     required this.icon,
     required this.onPressed,
     this.subtitle,
+    this.emphasized = false,
   });
 
+  final bool emphasized;
   final String title;
   final String? subtitle;
   final IconData icon;
@@ -394,8 +529,22 @@ class GuideManagementEntry extends StatelessWidget {
     minTileHeight: 56,
     enabled: onPressed != null,
     onTap: onPressed,
-    leading: ExcludeSemantics(child: Icon(icon, color: AppColors.primary)),
-    title: Text(title),
+    leading: ExcludeSemantics(
+      child: emphasized
+          ? CircleAvatar(
+              radius: 24,
+              foregroundColor: AppColors.text,
+              backgroundColor: GuideTone.guideMore.background,
+              child: Icon(icon),
+            )
+          : Icon(icon, color: AppColors.primary),
+    ),
+    title: Text(
+      title,
+      style: emphasized
+          ? const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)
+          : null,
+    ),
     subtitle: subtitle == null ? null : Text(subtitle!),
     trailing: const ExcludeSemantics(child: Icon(Icons.chevron_right)),
   );

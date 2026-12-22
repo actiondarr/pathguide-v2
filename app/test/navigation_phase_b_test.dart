@@ -124,7 +124,7 @@ void main() {
       });
       await tester.pumpAndSettle();
       expect(nav.state, NavigationState.navigating);
-      await tester.tap(find.text('結束導航'));
+      await tester.tap(find.byTooltip('結束導航'));
       await tester.pumpAndSettle();
       expect(
         tester
@@ -135,7 +135,7 @@ void main() {
       await tester.tap(find.text('繼續導航'));
       await tester.pumpAndSettle();
       expect(nav.state, NavigationState.navigating);
-      await tester.tap(find.text('結束導航'));
+      await tester.tap(find.byTooltip('結束導航'));
       await tester.pumpAndSettle();
       await tester.runAsync(() async {
         await tester.tap(find.text('確認結束'));

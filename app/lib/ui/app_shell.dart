@@ -259,6 +259,7 @@ class _AppShellState extends State<AppShell> {
       onNavigation: () =>
           _openTask(AppTask.navigation, () => _select(AppSection.navigation)),
       onSettings: () => _select(AppSection.settings),
+      onHelp: () => showUsageGuide(context),
       onMenu: () => setState(() {
         _menuVisible = true;
       }),

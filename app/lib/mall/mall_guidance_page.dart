@@ -611,7 +611,10 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     required String? cameraStatus,
   }) {
     final feed = _camera.sceneFeed();
+    final floor = _saved.map.floors[shop.floorId]?.label;
+    final direction = _displayCue.direction;
     return GuideCameraStage(
+      navigationStyle: true,
       preview: ListenableBuilder(
         listenable: _vision,
         child: MallPreview(
@@ -622,32 +625,39 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         builder: (_, preview) =>
             NavigationCameraPreview(session: _vision, preview: preview),
       ),
-      title: Text(t('室內導航', 'Indoor guidance')),
+      title: GuideRouteHeading(
+        title: t('室內導航', 'Indoor guidance'),
+        destination: floor == null ? shop.name : '${shop.name} · $floor',
+      ),
+      statusRibbon: ListenableBuilder(
+        listenable: _vision,
+        builder: (_, _) => Text(switch (_vision.frame) {
+          final frame? => appText(
+            resultSummary(frame.detections, minScore: settings.speakThreshold),
+            settings.language,
+          ),
+          null => t('路線定位中', 'Checking route position'),
+        }, textAlign: TextAlign.center),
+      ),
       guidance: Column(
         children: [
-          Text(shop.name),
           GuideStatus(
             message: _message(_displayCue),
-            icon: recover ? Icons.location_searching : Icons.directions_walk,
-            tone: recover ? GuideTone.yellow : GuideTone.blue,
+            icon: recover
+                ? Icons.location_searching
+                : switch (direction) {
+                    MallDirection.left => Icons.turn_left_rounded,
+                    MallDirection.right => Icons.turn_right_rounded,
+                    MallDirection.straight => Icons.arrow_upward_rounded,
+                    null => Icons.center_focus_strong_rounded,
+                  },
+            navigationCard: true,
+            tone: recover || direction == null
+                ? GuideTone.yellow
+                : GuideTone.green,
             announce: context.needsLiveRegion,
           ),
           if (cameraStatus != null) Text(cameraStatus),
-          ListenableBuilder(
-            listenable: _vision,
-            builder: (_, _) => switch (_vision.frame) {
-              final frame? => Text(
-                appText(
-                  resultSummary(
-                    frame.detections,
-                    minScore: settings.speakThreshold,
-                  ),
-                  settings.language,
-                ),
-              ),
-              null => const SizedBox.shrink(),
-            },
-          ),
           if (_guideAnswer case final answer? when answer.isCurrent())
             Semantics(liveRegion: true, child: Text(answer.text)),
         ],
@@ -656,10 +666,13 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         icon: Icons.close,
         label: t('結束導航並返回', 'End guidance and go back'),
         size: GuideActionSize.compact,
+        visibleLabel: t('結束', 'End'),
+        boldLabel: true,
         tone: GuideTone.secondary,
         onPressed: _back,
       ),
       help: NavigationHelpButton(
+        onCameraStage: true,
         pause: _pauseForHelp,
         onClose: _closeHelp,
         resumeHint: '關閉求助後，按「重新定位並繼續」重新核對位置同面向。',
@@ -668,9 +681,12 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         icon: Icons.mic,
         label: t('問一下', 'Ask'),
         size: GuideActionSize.camera,
+        labelPill: true,
+        boldLabel: true,
         onPressed: _vision.ready && speechAllowed ? _askGuide : null,
       ),
       scene: GuideSceneAction(
+        onCameraStage: true,
         input: feed == null ? null : guideRouteScene(feed),
         settings: settings,
         voice: _voice,
@@ -689,10 +705,12 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       ),
       repeat: GuideRoundAction(
         icon: Icons.volume_up,
+        boldLabel: true,
         label: t('重聽下一步', 'Repeat next instruction'),
         onPressed: _ending ? null : _repeatGuidance,
       ),
       pause: GuideRoundAction(
+        boldLabel: true,
         focusNode: recover ? _recoveryFocus : null,
         icon: recover ? Icons.my_location : Icons.pause,
         tone: recover ? GuideTone.yellow : GuideTone.blue,
@@ -709,7 +727,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       more: GuideRoundAction(
         icon: Icons.more_horiz,
         label: t('更多操作', 'More actions'),
-        tone: GuideTone.secondary,
+        tone: GuideTone.guideMore,
+        boldLabel: true,
         onPressed: _showGuideOptions,
       ),
     );

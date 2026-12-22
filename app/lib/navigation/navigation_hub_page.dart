@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../l10n/app_language.dart';
 import '../settings/app_settings.dart';
 import '../ui/guide_design.dart';
+import '../ui/app_theme.dart';
 
 class NavigationHubPage extends StatelessWidget {
   const NavigationHubPage({
@@ -21,53 +22,98 @@ class NavigationHubPage extends StatelessWidget {
   String t(String zh, String en) =>
       settings.language == AppLanguage.english ? en : zh;
 
+  Widget _caption(BuildContext context, String text) => Padding(
+    padding: const EdgeInsets.only(top: 6),
+    child: Text(
+      text,
+      textAlign: TextAlign.center,
+      style: Theme.of(context).textTheme.bodyMedium
+          ?.copyWith(color: AppColors.textMuted, fontWeight: FontWeight.w600),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) => SafeArea(
-    child: ListView(
-      key: const ValueKey('navigation-hub'),
-      padding: const EdgeInsets.all(20),
-      children: [
-        Align(
-          alignment: Alignment.centerLeft,
-          child: IconButton(
-            onPressed: onBack,
-            tooltip: t('返回首頁', 'Back to home'),
-            icon: const Icon(Icons.arrow_back),
-          ),
-        ),
-        Semantics(
-          header: true,
-          child: Text(
-            t('路線導航', 'Navigation'),
-            style: Theme.of(context).textTheme.headlineMedium,
-          ),
-        ),
-        const SizedBox(height: 16),
-        GuideActionGrid(
+    child: LayoutBuilder(
+      builder: (context, viewport) {
+        final roomy =
+            viewport.maxHeight >= 700 &&
+            MediaQuery.textScalerOf(context).scale(16) <= 19;
+        final h = viewport.maxHeight;
+        return ListView(
+          key: const ValueKey('navigation-hub'),
+          padding: EdgeInsets.fromLTRB(24, roomy ? h * .067 : 12, 24, 24),
           children: [
+            Row(
+              children: [
+                IconButton.filled(
+                  onPressed: onBack,
+                  tooltip: t('返回首頁', 'Back to home'),
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size.square(48),
+                    backgroundColor: AppColors.surfaceRaised,
+                    foregroundColor: AppColors.text,
+                  ),
+                  icon: const Icon(Icons.chevron_left),
+                ),
+                Expanded(
+                  child: Center(
+                    child: Semantics(
+                      header: true,
+                      child: Text(
+                        t('路線導航', 'Navigation'),
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.headlineMedium,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 48),
+              ],
+            ),
+            SizedBox(height: roomy ? h * .106 : 20),
             GuideRoundAction(
-              icon: Icons.search,
+              icon: Icons.search_rounded,
+              size: roomy ? GuideActionSize.hubSearch : GuideActionSize.primary,
+              boldLabel: true,
               label: t('搜尋目的地', 'Search destination'),
               onPressed: onOutdoor,
             ),
+            _caption(
+              context,
+              t('地點、店舖、已錄戶外路線', 'Places, shops and recorded outdoor routes'),
+            ),
+            SizedBox(height: roomy ? h * .092 : 24),
             GuideRoundAction(
-              icon: Icons.storefront_outlined,
+              icon: Icons.apartment_rounded,
+              size: roomy ? GuideActionSize.hubIndoor : GuideActionSize.primary,
+              tone: GuideTone.green,
+              boldLabel: true,
               label: t('室內導航', 'Indoor navigation'),
               onPressed: onIndoor,
             ),
+            _caption(
+              context,
+              onIndoor == null
+                  ? t(
+                      '室內導航目前先支援 iPhone。',
+                      'Indoor navigation is available on iPhone.',
+                    )
+                  : t('已經喺商場？由呢度出發。', 'Already inside a mall? Start here.'),
+            ),
+            if (onManage != null) ...[
+              SizedBox(height: roomy ? h * .08 : 20),
+              const Divider(color: AppColors.border),
+              GuideManagementEntry(
+                emphasized: true,
+                icon: Icons.route_rounded,
+                title: t('錄製路線及管理', 'Record and manage routes'),
+                onPressed: onManage,
+              ),
+            ],
           ],
-        ),
-        if (onIndoor == null)
-          Text(
-            t('室內導航目前先支援 iPhone。', 'Indoor navigation is available on iPhone.'),
-          ),
-        if (onManage != null)
-          GuideManagementEntry(
-            icon: Icons.folder_outlined,
-            title: t('錄製路線及管理', 'Record and manage routes'),
-            onPressed: onManage,
-          ),
-      ],
+        );
+      },
     ),
   );
 }

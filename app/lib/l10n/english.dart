@@ -214,6 +214,7 @@ const english = <String, String>{
   "閱讀首次使用教學": "Read the getting started guide",
   "結束導航並離開？": "End navigation and leave?",
   "繼續導航": "Resume navigation",
+  "求助": "Help",
   "確認結束": "End navigation",
   "播報速度": "Speech speed",
   "只會調整粵語播報的速度；不會改變音量或音調。":
