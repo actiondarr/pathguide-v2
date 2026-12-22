@@ -20,6 +20,7 @@ import 'captured_route_store_test.dart' show TestVault;
 import 'recognition_session_test.dart' as vision;
 import 'route_camera_fixture.dart';
 import 'support/mall_fixture.dart';
+import 'support/g15_capture.dart';
 
 Future<void> waitFor(WidgetTester tester, Finder target) async {
   for (var attempt = 0; attempt < 1200; attempt++) {
@@ -150,6 +151,8 @@ void main() {
       await settings.rememberIndoorDestination(key);
       await tester.pumpWidget(
         MaterialApp(
+          theme: await g15CaptureTheme(tester),
+          debugShowCheckedModeBanner: g15CaptureFolder.isEmpty,
           home: MallPage(
             settings: settings,
             openStore: () async => store,
@@ -172,6 +175,7 @@ void main() {
       await tapLabel(tester, label);
       await waitFor(tester, find.text('開始導航'));
       expect(find.text('去書店嘅路線已計好。'), findsOneWidget);
+      await captureG15(tester, '11-indoor-destination-confirm');
       expect(
         find.byType(MallGuidancePage),
         findsNothing,
@@ -313,7 +317,10 @@ void main() {
       );
 
       final settings = AppSettings.memory();
+      final screenshotTheme = await g15CaptureTheme(tester);
       Widget app() => MaterialApp(
+        theme: screenshotTheme,
+        debugShowCheckedModeBanner: g15CaptureFolder.isEmpty,
         home: MallPage(
           settings: settings,
           openStore: () => MallStore.open(root: root, vault: vault),
@@ -349,6 +356,7 @@ void main() {
         expect(find.text('記錄地標或分叉'), findsNothing);
         expect(find.text('拍攝目的地店門'), findsNothing);
         expect(find.text('完成錄路'), findsNothing);
+        await captureG15(tester, '13-indoor-record-approach');
         await tapLabel(tester, '記錄接近位置');
         await waitFor(tester, find.text('記錄地標或分叉'));
         expect(find.text('拍攝目的地店門'), findsOneWidget);

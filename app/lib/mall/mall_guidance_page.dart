@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../ui/guide_live_question.dart';
 import '../ui/guide_scene_action.dart';
+import '../ui/app_theme.dart';
 import '../ui/guide_design.dart';
 import '../ui/guide_reading.dart';
 
@@ -845,6 +846,19 @@ class _MallGuidancePageState extends State<MallGuidancePage>
             padding: const EdgeInsets.all(16),
             children: [
               if (cameraStatus != null) Text(cameraStatus),
+              if (arrived) ...[
+                const ExcludeSemantics(
+                  child: Center(
+                    child: CircleAvatar(
+                      radius: 44,
+                      backgroundColor: AppColors.success,
+                      foregroundColor: AppColors.onPrimary,
+                      child: Icon(Icons.check_rounded, size: 48),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+              ],
               Semantics(
                 liveRegion: context.needsLiveRegion,
                 child: Text(
@@ -878,49 +892,51 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                         : t('重新定位並繼續', 'Recheck position and resume'),
                   ),
                 ),
-              OutlinedButton.icon(
-                onPressed: _ending ? null : _repeatGuidance,
-                icon: const Icon(Icons.replay),
-                label: Text(t('重聽下一步', 'Repeat next instruction')),
-              ),
-              TextButton(
-                onPressed:
-                    _vision.ready &&
-                        (mounted && _camera.running && speechAllowed)
-                    ? _askGuide
-                    : null,
-                child: Text(t('問一下', 'Ask')),
-              ),
-              if (_guideAnswer case final answer? when answer.isCurrent())
-                Semantics(liveRegion: true, child: Text(answer.text)),
-              if (_camera.sceneFeed() case final feed?)
-                GuideSceneAction(
-                  input: guideRouteScene(feed),
-                  settings: settings,
-                  voice: _voice,
-                  taskCurrent: () =>
-                      mounted &&
-                      _camera.running &&
-                      speechAllowed &&
-                      _displayCue.kind != MallCueKind.arrived &&
-                      !_invalidRoute,
-                  allowObjects: (allow) {
-                    _allowSceneObjectSpeech = allow;
-                    if (!allow && mounted) {
-                      unawaited(_vision.announcer.cancel());
-                    }
-                  },
+              if (arrived && _camera.running)
+                OutlinedButton(
+                  onPressed: _ending
+                      ? null
+                      : () {
+                          _navigation.recheckEntrance(_camera.now);
+                          _refresh();
+                        },
+                  child: Text(t('再確認入口', 'Check entrance again')),
                 ),
-              if (_camera.running) ...[
-                if (arrived)
-                  OutlinedButton(
-                    onPressed: () {
-                      _navigation.recheckEntrance(_camera.now);
-                      _refresh();
+              if (!arrived) ...[
+                OutlinedButton.icon(
+                  onPressed: _ending ? null : _repeatGuidance,
+                  icon: const Icon(Icons.replay),
+                  label: Text(t('重聽下一步', 'Repeat next instruction')),
+                ),
+                TextButton(
+                  onPressed:
+                      _vision.ready &&
+                          (mounted && _camera.running && speechAllowed)
+                      ? _askGuide
+                      : null,
+                  child: Text(t('問一下', 'Ask')),
+                ),
+                if (_guideAnswer case final answer? when answer.isCurrent())
+                  Semantics(liveRegion: true, child: Text(answer.text)),
+                if (_camera.sceneFeed() case final feed?)
+                  GuideSceneAction(
+                    input: guideRouteScene(feed),
+                    settings: settings,
+                    voice: _voice,
+                    taskCurrent: () =>
+                        mounted &&
+                        _camera.running &&
+                        speechAllowed &&
+                        _displayCue.kind != MallCueKind.arrived &&
+                        !_invalidRoute,
+                    allowObjects: (allow) {
+                      _allowSceneObjectSpeech = allow;
+                      if (!allow && mounted) {
+                        unawaited(_vision.announcer.cancel());
+                      }
                     },
-                    child: Text(t('再確認入口', 'Check entrance again')),
-                  )
-                else ...[
+                  ),
+                if (_camera.running) ...[
                   if (!recoverWithCamera)
                     OutlinedButton(
                       onPressed: () {
@@ -929,43 +945,43 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                       },
                       child: Text(t('重新辨認位置', 'Recheck position')),
                     ),
-                ],
-                OutlinedButton(
-                  onPressed: () =>
-                      _camera.stop(reason: RouteCaptureStatus.paused),
-                  child: Text(t('暫停室內導航', 'Pause indoor navigation')),
-                ),
-              ],
-              if (!arrived)
-                OutlinedButton(
-                  onPressed: _showGuideOptions,
-                  child: Text(t('更多操作', 'More actions')),
-                ),
-              if (_camera.running)
-                ListenableBuilder(
-                  listenable: _vision,
-                  builder: (_, _) => Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      WalkingRecognitionControls(
-                        session: _vision,
-                        settings: settings,
-                        enabled: _recognize,
-                        onChanged: (_) => _syncVision(),
-                      ),
-                      if (_vision.frame case final frame?)
-                        Text(
-                          appText(
-                            resultSummary(
-                              frame.detections,
-                              minScore: settings.speakThreshold,
-                            ),
-                            settings.language,
-                          ),
-                        ),
-                    ],
+                  OutlinedButton(
+                    onPressed: () =>
+                        _camera.stop(reason: RouteCaptureStatus.paused),
+                    child: Text(t('暫停室內導航', 'Pause indoor navigation')),
                   ),
-                ),
+                ],
+                if (!arrived)
+                  OutlinedButton(
+                    onPressed: _showGuideOptions,
+                    child: Text(t('更多操作', 'More actions')),
+                  ),
+                if (_camera.running)
+                  ListenableBuilder(
+                    listenable: _vision,
+                    builder: (_, _) => Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        WalkingRecognitionControls(
+                          session: _vision,
+                          settings: settings,
+                          enabled: _recognize,
+                          onChanged: (_) => _syncVision(),
+                        ),
+                        if (_vision.frame case final frame?)
+                          Text(
+                            appText(
+                              resultSummary(
+                                frame.detections,
+                                minScore: settings.speakThreshold,
+                              ),
+                              settings.language,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+              ],
               if (!arrived)
                 FilledButton(
                   onPressed: _ending ? null : _end,

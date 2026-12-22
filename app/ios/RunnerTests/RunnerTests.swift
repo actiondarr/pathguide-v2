@@ -921,6 +921,15 @@ class RunnerTests: XCTestCase {
     guard actions.count == 3 else { return }
     XCTAssertFalse(actions[1].isEnabled, "Do not take a picture before the native session starts")
     XCTAssertFalse(actions[2].isEnabled, "Torch remains disabled before capability verification")
+    camera.view.frame = CGRect(x: 0, y: 0, width: 430, height: 932)
+    camera.view.setNeedsLayout()
+    camera.view.layoutIfNeeded()
+    let renderer = UIGraphicsImageRenderer(bounds: camera.view.bounds)
+    let rendered = renderer.image { camera.view.layer.render(in: $0.cgContext) }
+    let screenshot = XCTAttachment(image: rendered)
+    screenshot.name = "Reading camera native controls (simulator, preview inactive)"
+    screenshot.lifetime = .keepAlways
+    add(screenshot)
     actions[0].sendActions(for: .touchUpInside)
     XCTAssertTrue(albumRequested, "Album opens directly from the camera instead of a cancel action")
   }

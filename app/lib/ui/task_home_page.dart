@@ -42,23 +42,27 @@ class TaskHomePage extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 24),
+        GuideRoundAction(
+          size: GuideActionSize.home,
+          icon: Icons.visibility_rounded,
+          label: context.tr('即時物件辨識'),
+          onPressed: onExplore,
+        ),
+        const SizedBox(height: 22),
         GuideActionGrid(
+          maxColumns: 2,
           minCellWidth: 124,
           children: [
             GuideRoundAction(
-              size: GuideActionSize.home,
-              icon: Icons.visibility_rounded,
-              label: context.tr('即時物件辨識'),
-              onPressed: onExplore,
-            ),
-            GuideRoundAction(
-              size: GuideActionSize.home,
+              size: GuideActionSize.primary,
+              tone: GuideTone.green,
               icon: Icons.navigation_outlined,
               label: context.tr('路線導航'),
               onPressed: onNavigation,
             ),
             GuideRoundAction(
-              size: GuideActionSize.home,
+              size: GuideActionSize.primary,
+              tone: GuideTone.yellow,
               icon: Icons.text_snippet_outlined,
               label: context.tr('AI 智能閱讀'),
               onPressed: onMenu,

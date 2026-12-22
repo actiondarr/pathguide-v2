@@ -26,6 +26,8 @@ import 'recognition_session_test.dart' show Camera;
 import 'route_camera_fixture.dart';
 import 'support/mall_fixture.dart';
 
+import 'support/g15_capture.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test(
@@ -197,6 +199,8 @@ void main() {
           AppLanguageScope(
             language: settings.language,
             child: MaterialApp(
+              theme: await g15CaptureTheme(t),
+              debugShowCheckedModeBanner: g15CaptureFolder.isEmpty,
               home: Scaffold(
                 body: NavigationPage(
                   settings: settings,
@@ -265,6 +269,9 @@ void main() {
           return;
         }
         await waitFor(t, find.text('開始導航'));
+        if (scenario == 'same floor') {
+          await captureG15(t, '08-linked-walk-confirm');
+        }
         expect(find.textContaining('未計室內路程'), findsOneWidget);
         expect(find.text('其他選項：手動接續室內'), findsNothing);
         expect(native.current, isNull);
@@ -363,6 +370,7 @@ void main() {
             return;
           }
           if (enabled) {
+            await captureG15(t, '09-indoor-navigation');
             expect(spoken.last, contains('左轉'));
             await frame(11, 9);
             await frame(12, 12);
@@ -384,11 +392,16 @@ void main() {
             await frame(6, 12);
           }
           expect(spoken.last, contains('已到'));
+          if (scenario == 'same floor') {
+            await captureG15(t, '10-indoor-arrival');
+          }
           expect(native.calls.where((c) => c == 'start'), hasLength(1));
           expect(native.calls, isNot(contains('stop')));
           expect(settings.navigationRecognition, enabled);
           expect(find.widgetWithText(FilledButton, '完成導航'), findsOneWidget);
           expect(find.widgetWithText(OutlinedButton, '再確認入口'), findsOneWidget);
+          expect(find.text('重聽下一步'), findsNothing);
+          expect(find.text('暫停室內導航'), findsNothing);
           expect(finishedTrips, 0);
           await tapLabel(t, '完成導航');
           await t.pumpAndSettle();

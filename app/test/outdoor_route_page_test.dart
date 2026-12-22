@@ -24,6 +24,7 @@ import 'recognition_session_test.dart' as camera_fixture;
 
 import 'outdoor_route_fixtures.dart';
 import 'support/route_audio_fixture.dart';
+import 'support/g15_capture.dart';
 
 class TestLocation implements LocationService {
   final events = StreamController<LocationFix>.broadcast(
@@ -191,6 +192,8 @@ void main() {
       });
       await t.pumpWidget(
         MaterialApp(
+          theme: await g15CaptureTheme(t),
+          debugShowCheckedModeBanner: g15CaptureFolder.isEmpty,
           home: AppShell(
             settings: AppSettings.memory(),
             initialSection: AppSection.navigation,
@@ -198,6 +201,7 @@ void main() {
         ),
       );
       expect(find.text('錄製路線及管理'), findsOneWidget);
+      await captureG15(t, '04-navigation-hub');
       expect(find.text('錄製戶外路線'), findsNothing);
       expect(find.text('已錄戶外路線'), findsNothing);
       expect(find.text('我的路線'), findsNothing);
@@ -206,15 +210,18 @@ void main() {
       await t.pumpAndSettle();
       expect(methods, isNot(contains('startLocation')));
       expect(find.byKey(const ValueKey('navigation-home')), findsOneWidget);
+      await captureG15(t, '05-destination-search');
       await t.tap(find.text('返回路線導航'));
       await t.pumpAndSettle();
 
       await t.tap(find.text('錄製路線及管理'));
       await t.pumpAndSettle();
+      await captureG15(t, '06-route-management');
       final outdoor = find.text('錄製戶外路線');
       await t.tap(outdoor);
       await t.pumpAndSettle();
       expect(find.byType(OutdoorRecordingPage), findsOneWidget);
+      await captureG15(t, '07-outdoor-recording');
       expect(find.byType(UiKitView), findsNothing);
       expect(methods, contains('startLocation'));
       await t.pageBack();

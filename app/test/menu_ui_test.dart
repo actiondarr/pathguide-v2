@@ -14,6 +14,7 @@ import 'package:pathguide/settings/app_settings.dart';
 import 'package:pathguide/ui/app_theme.dart';
 
 import 'support/fake_menu.dart';
+import 'support/g15_capture.dart';
 
 class _HeldMenuSpeaker extends MenuTestSpeaker {
   final finished = Completer<void>();
@@ -277,6 +278,7 @@ void main() {
       final local = find.byKey(const ValueKey('reading-local-primary'));
       expect(local, findsOneWidget);
       expect(find.text('讀手機原文'), findsOneWidget);
+      await captureG15(tester, '12-local-reading');
       await openOptions(tester);
       final original = find.text('查看本機 OCR 原文');
       await tester.scrollUntilVisible(original, 120);
