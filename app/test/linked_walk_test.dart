@@ -78,10 +78,13 @@ void main() {
     'closure',
     'entrance only',
     'temporary closure',
+    'familiar handoff',
   ]) {
     final enabled = scenario == 'lift';
     testWidgets(
-      enabled || scenario == 'same floor'
+      scenario == 'familiar handoff'
+          ? 'opted-in familiar walk never adds a mandatory save or gate-as-shop shortcut'
+          : enabled || scenario == 'same floor'
           ? 'zero taps after start through gate, fork and door ($scenario)'
           : 'no stale directions after $scenario',
       (t) async {
@@ -212,6 +215,9 @@ void main() {
                   speech: gps.SilentSpeech(),
                   speaker: gps.RecordingNavigationSpeaker(),
                   openMallStore: () async => store,
+                  onRecordedRoutes: scenario == 'familiar handoff'
+                      ? () {}
+                      : null,
                   routePreview: (_) => const SizedBox(),
                   mapBuilder: (_, _) => const SizedBox(),
                   visionFactory: () {
@@ -297,6 +303,26 @@ void main() {
         await tapLabel(t, '開始導航');
         await t.pumpAndSettle();
         expect(nav.hasTask, isTrue);
+        if (scenario == 'familiar handoff') {
+          await tapLabel(t, '更多操作');
+          await tapLabel(t, '記住今次熟路');
+          await tapLabel(t, '同意暫存熟路');
+          expect(nav.familiarRecorder, isNotNull);
+          // Timestamped synthetic GPS: actual local capture, not the plan.
+          service.now += const Duration(seconds: 1);
+          service.stream.add(
+            LocationFix(
+              coordinate: gps.point(0),
+              accuracy: 3,
+              receivedAt: service.now,
+              sampledAt: DateTime.now().toUtc().add(
+                const Duration(milliseconds: 10),
+              ),
+            ),
+          );
+          await t.pumpAndSettle();
+          expect(nav.familiarRecorder!.pointCount, 1);
+        }
         if (!enabled) {
           expect(settings.linkedRecent, [shortcut]);
           expect(
@@ -397,6 +423,11 @@ void main() {
         } else {
           await frame(1, 0);
           expect(nav.state, NavigationState.idle);
+          if (scenario == 'familiar handoff') {
+            expect(nav.familiarRecorder, isNull);
+            expect(find.text('覆核熟路'), findsNothing);
+            expect(nav.recent, isEmpty);
+          }
           expect(spoken.where((s) => s.contains('開始去')), hasLength(1));
           await frame(2, 3);
           await frame(3, 6);

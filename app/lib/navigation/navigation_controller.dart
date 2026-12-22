@@ -2,6 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../outdoor_routes/outdoor_recorder.dart';
+import '../outdoor_routes/outdoor_track.dart';
+
 import 'navigation_models.dart';
 import 'navigation_services.dart';
 import 'route_progress.dart';
@@ -14,12 +17,66 @@ class NavigationController extends ChangeNotifier {
     required this.store,
     required this.clock,
     this.rules = const NavigationRules(),
-  });
+    DateTime Function()? wallClock,
+  }) : wallClock = wallClock ?? DateTime.now;
   final PlaceSearchService searchService;
   final WalkingRouteService routeService;
   final LocationService location;
   final DestinationStore store;
   final Duration Function() clock;
+  final DateTime Function() wallClock;
+
+  // A private recording is strictly voluntary and in memory. This uses the
+  // navigation subscription (never a second location stream or planned line).
+  OutdoorRecorder? _familiar;
+  DateTime? _familiarConsent;
+  Duration? _familiarStart;
+  OutdoorRecorder? get familiarRecorder => _familiar;
+
+  bool startFamiliar() {
+    if (!walkingTask || session == null || _familiar != null) return false;
+    _familiarConsent = wallClock().toUtc();
+    _familiarStart = clock();
+    _familiar = OutdoorRecorder();
+    _changed();
+    return true;
+  }
+
+  void _observeFamiliar(LocationFix value) {
+    final recorder = _familiar;
+    final consent = _familiarConsent;
+    final started = _familiarStart;
+    final sample = value.sampledAt;
+    if (recorder == null || consent == null || started == null) return;
+    if (sample == null) {
+      recorder.unavailable(permission: false);
+      return;
+    }
+    // Never reuse the preview/starting fix or a queued pre-consent sample.
+    if (!sample.isAfter(consent) || value.receivedAt < started) return;
+    recorder.fix(value, clock(), wallClock().toUtc());
+  }
+
+  OutdoorTrack? takeFamiliarForReview() {
+    final recorder = _familiar;
+    if (recorder == null) return null;
+    final track = recorder.finish(clock());
+    _clearFamiliar();
+    _changed();
+    return track;
+  }
+
+  void _clearFamiliar() {
+    _familiar = null;
+    _familiarConsent = null;
+    _familiarStart = null;
+  }
+
+  void discardFamiliar() {
+    _clearFamiliar();
+    _changed();
+  }
+
   final NavigationRules rules;
   NavigationState state = NavigationState.idle;
   String message = '搜尋香港目的地，或選取此手機收藏。';
@@ -105,6 +162,7 @@ class NavigationController extends ChangeNotifier {
   }
 
   void _setDestination(Place? place) {
+    if (!identical(destination, place)) _clearFamiliar();
     destination = place;
     route = null;
     progress = null;
@@ -306,10 +364,12 @@ class NavigationController extends ChangeNotifier {
           progress?.resetEvidence();
         }
         fix = value;
+        _observeFamiliar(value);
         _update(value);
       },
       onError: (Object e) {
         if (_valid(generation)) {
+          _familiar?.unavailable(permission: false);
           fix = null;
           state = NavigationState.locationPoor;
           _error(e);
@@ -319,6 +379,7 @@ class NavigationController extends ChangeNotifier {
       },
       onDone: () {
         if (!_valid(generation)) return;
+        _familiar?.unavailable(permission: false);
         fix = null;
         _poor();
       },
@@ -335,7 +396,9 @@ class NavigationController extends ChangeNotifier {
     }
     _staleTimer?.cancel();
     _staleTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (_valid(generation) && fix != null && !fix!.usable(clock(), rules)) {
+      if (!_valid(generation)) return;
+      _familiar?.tick(clock());
+      if (fix != null && !fix!.usable(clock(), rules)) {
         _poor();
       }
     });
@@ -473,6 +536,7 @@ class NavigationController extends ChangeNotifier {
   }
 
   Future<void> end() async {
+    _clearFamiliar();
     await pause();
     _setDestination(null);
     fix = null;
@@ -483,6 +547,9 @@ class NavigationController extends ChangeNotifier {
   }
 
   Future<void> _stopLocation() async {
+    // If GPS stops for pause, background, failure or reroute, do not bridge
+    // the unobserved segment. It can only be reviewed/saved as a draft.
+    _familiar?.unavailable(permission: false);
     _staleTimer?.cancel();
     _staleTimer = null;
     final subscription = _subscription;
@@ -547,6 +614,7 @@ class NavigationController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _clearFamiliar();
     _disposed = true;
     ++_generation;
     unawaited(_stopLocation());

@@ -19,6 +19,13 @@ import 'package:flutter/foundation.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../route_memory/route_observation_source.dart' show RouteCaptureStatus;
+import '../route_memory/route_audio_note_dialog.dart';
+import '../route_memory/route_media.dart';
+import '../route_memory/route_package.dart' show RoutePoint;
+import '../outdoor_routes/outdoor_route_store.dart';
+import '../outdoor_routes/outdoor_recorder.dart';
+import '../outdoor_routes/outdoor_track.dart';
+import 'familiar_walk_review.dart';
 import '../mall/mall_camera.dart';
 import '../mall/mall_store.dart';
 import '../mall/mall_map.dart';
@@ -44,7 +51,7 @@ import 'navigation_help.dart';
 import 'navigation_services.dart';
 import 'platform_navigation.dart';
 
-enum _EndChoice { finish, indoor }
+enum _EndChoice { finish, indoor, review }
 
 class NavigationPage extends StatefulWidget {
   const NavigationPage({
@@ -64,8 +71,10 @@ class NavigationPage extends StatefulWidget {
     this.onBack,
     this.onRecordedRoutes,
     this.onFinished,
+    this.openOutdoorStore,
   });
   final VoidCallback? onBack, onRecordedRoutes, onFinished;
+  final Future<OutdoorRouteStore> Function()? openOutdoorStore;
   final Future<MallPlan?> Function()? chooseIndoor;
   final void Function(MallPlan?, bool recognize)? onIndoor;
   final AppSettings settings;
@@ -392,7 +401,9 @@ class _NavigationPageState extends State<NavigationPage>
   }
 
   Future<void> _checkGate(MallDestination target, MallGate gate) async {
-    if (_crossing || _blocked || !_nav.canConfirmEntrance) return;
+    if (_crossing || _blocked || _familiarDialog || !_nav.canConfirmEntrance) {
+      return;
+    }
     _crossing = true;
     final destination = _nav.destination;
     final ticket = ++_searchTicket;
@@ -854,6 +865,183 @@ class _NavigationPageState extends State<NavigationPage>
     });
   }
 
+  bool get _familiarAvailable =>
+      widget.onRecordedRoutes != null || widget.openOutdoorStore != null;
+  bool _familiarDialog = false;
+
+  Future<void> _familiarStatus(String message) async {
+    if (!mounted || !_foreground) return;
+    ScaffoldMessenger.maybeOf(context)
+        ?.showSnackBar(SnackBar(content: Text(message)));
+    if (!MediaQuery.accessibleNavigationOf(context)) {
+      await _voiceOutput.speakStatus(
+        message,
+        isCurrent: () => mounted && _foreground && !_blocked,
+      );
+    }
+  }
+
+  void _familiarClosed() {
+    _familiarDialog = false;
+    // Closing an optional dialog must not leave an otherwise verified
+    // automatic mall transfer waiting for user intervention.
+    if (mounted && _nav.canConfirmEntrance) _changed();
+  }
+
+  Future<void> _startFamiliar() async {
+    if (_familiarDialog || _crossing || !_nav.walkingTask) return;
+    _familiarDialog = true;
+    try {
+      final allowed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(_text('記住今次熟路？', 'Remember this walk?')),
+          content: Text(
+            _text(
+              '同意後先喺手機記憶體暫存實際戶外 GPS 軌跡。唔會上傳，唔會自動保存。可自行覆核另存；完成或略過會清除未保存暫存。商場入口唔等於店門。',
+              'After consent, actual outdoor GPS is kept temporarily in phone memory. Nothing is uploaded or saved automatically. Review to save; finishing or skipping discards unsaved data. A mall entrance is not the shop door.',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(_text('唔記錄', 'Do not record')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(_text('同意暫存熟路', 'Agree to temporary recording')),
+            ),
+          ],
+        ),
+      );
+      if (allowed == true && mounted && _foreground && !_crossing) {
+        _nav.startFamiliar();
+      }
+    } finally {
+      _familiarClosed();
+    }
+  }
+
+  Future<void> _familiarMark(OutdoorMarkKind kind) async {
+    final recorder = _nav.familiarRecorder;
+    if (recorder == null || _familiarDialog || _crossing) return;
+    final position = recorder.makeMark(kind, _nav.clock());
+    if (position == null) {
+      await _familiarStatus(
+        _text(
+          '未能標記位置，請等候精確定位再試。',
+          'Could not mark the position. Wait for a precise fix and retry.',
+        ),
+      );
+      return;
+    }
+    _familiarDialog = true;
+    try {
+      if (!mounted ||
+          !_foreground ||
+          !identical(_nav.familiarRecorder, recorder)) {
+        return;
+      }
+      String? note;
+      RouteAudioNote? audio;
+      if (kind == OutdoorMarkKind.audio) {
+        await showDialog<void>(
+          context: context,
+          builder: (_) => RouteAudioNoteDialog(
+            markName: _text('目前位置', 'Current position'),
+            initial: null,
+            translate: _text,
+            apply: (clip) {
+              if (clip == null) return false;
+              audio = clip;
+              return true;
+            },
+          ),
+        );
+        if (audio == null) return;
+      } else {
+        var text = '';
+        note = await showDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(_text('文字備註', 'Text note')),
+            scrollable: true,
+            content: TextField(
+              autofocus: true,
+              maxLength: RoutePoint.maxTextNoteLength,
+              maxLines: 3,
+              onChanged: (value) => text = value,
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(_text('取消', 'Cancel')),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, text.trim()),
+                child: Text(_text('加文字路標', 'Add text landmark')),
+              ),
+            ],
+          ),
+        );
+        if (note == null) return;
+      }
+      if (!mounted ||
+          !_foreground ||
+          _crossing ||
+          !identical(_nav.familiarRecorder, recorder)) {
+        return;
+      }
+      final result = recorder.addMark(
+        position,
+        _nav.clock(),
+        text: note,
+        audio: audio,
+      );
+      await _familiarStatus(
+        result == OutdoorMarkResult.added
+            ? _text('已加私人路標。', 'Private landmark added.')
+            : _text(
+                '未能加路標，請核對定位同內容後再試。',
+                'Could not add landmark. Check location and content, then retry.',
+              ),
+      );
+    } finally {
+      _familiarClosed();
+    }
+  }
+
+  Future<void> _reviewFamiliar() async {
+    if (_familiarDialog || _crossing) return;
+    _familiarDialog = true;
+    try {
+      final track = _nav.takeFamiliarForReview();
+      if (track == null) return;
+      if (!mounted || !_foreground) return;
+      final result = await showDialog<String>(
+        barrierDismissible: false,
+        context: context,
+        builder: (_) => FamiliarWalkReview(
+          track: track,
+          english: widget.settings.language == AppLanguage.english,
+          openStore: widget.openOutdoorStore ?? OutdoorRouteStore.open,
+        ),
+      );
+      if (mounted && _foreground && result != null) {
+        await _familiarStatus(
+          result == 'ready'
+              ? _text(
+                  '已另存熟路，仍待實地驗證。',
+                  'Familiar walk saved. Field verification pending.',
+                )
+              : _text('已另存草稿，唔可以重行。', 'Saved as draft. Replay unavailable.'),
+        );
+      }
+    } finally {
+      _familiarClosed();
+    }
+  }
+
   Future<void> _end() async {
     if (_confirmingEnd) return;
     if (_crossing) ++_searchTicket;
@@ -900,6 +1088,11 @@ class _NavigationPageState extends State<NavigationPage>
                 onPressed: () => Navigator.pop(context, _EndChoice.indoor),
                 child: const AppText('已核對入口，接續室內導航'),
               ),
+            if (_nav.familiarRecorder != null)
+              TextButton(
+                onPressed: () => Navigator.pop(context, _EndChoice.review),
+                child: Text(_text('覆核並另存熟路', 'Review and save familiar walk')),
+              ),
             FilledButton(
               onPressed: () => Navigator.pop(context, _EndChoice.finish),
               child: Text(
@@ -918,6 +1111,9 @@ class _NavigationPageState extends State<NavigationPage>
     final recognize = _recognize;
     var finished = false;
     try {
+      if (choice == _EndChoice.review) {
+        await _reviewFamiliar();
+      }
       if (choice != null && (!indoor || (_foreground && validEntrance()))) {
         // Keep recognition suspended through teardown. Cancelling is the only
         // path that may resume the outdoor camera.
@@ -1399,6 +1595,18 @@ class _NavigationPageState extends State<NavigationPage>
             announce: context.needsLiveRegion,
           ),
           if (result != null || healthNotice != null) location,
+          if (_nav.familiarRecorder case final recorder?)
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                recorder.hasGap
+                    ? _text(
+                        '熟路暫存中：有缺口，只可存草稿。',
+                        'Temporary walk: gap; draft only.',
+                      )
+                    : _text('熟路暫存中（未保存）', 'Temporary walk (not saved)'),
+              ),
+            ),
           if (_guideAnswer case final answer? when answer.isCurrent())
             Semantics(liveRegion: true, child: Text(answer.text)),
         ],
@@ -1510,6 +1718,62 @@ class _NavigationPageState extends State<NavigationPage>
           ),
           if (widget.settings.feedbackEnabled)
             CaptureFeedbackButton(trace: _feedback),
+          if (_familiarAvailable && !_crossing) ...[
+            if (_nav.familiarRecorder == null)
+              _button(
+                _text('記住今次熟路', 'Remember this walk'),
+                !_nav.walkingTask || _nav.session == null
+                    ? null
+                    : () {
+                        Navigator.pop(sheetContext);
+                        unawaited(_startFamiliar());
+                      },
+              )
+            else ...[
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  _text(
+                    '熟路暫存中（只喺手機記憶體）',
+                    'Temporary familiar walk (phone memory only)',
+                  ),
+                ),
+              ),
+              _button(_text('加文字路標', 'Add text landmark'), () {
+                Navigator.pop(sheetContext);
+                unawaited(_familiarMark(OutdoorMarkKind.text));
+              }),
+              if (RouteNoteAudio.supported)
+                _button(_text('加錄音路標', 'Add audio landmark'), () {
+                  Navigator.pop(sheetContext);
+                  unawaited(_familiarMark(OutdoorMarkKind.audio));
+                }),
+              _button(
+                _text('撤銷上個路標', 'Undo last landmark'),
+                _nav.familiarRecorder!.markCount == 0
+                    ? null
+                    : () {
+                        Navigator.pop(sheetContext);
+                        final removed = _nav.familiarRecorder?.undo();
+                        if (removed != null) {
+                          unawaited(
+                            _familiarStatus(
+                              _text('已撤銷上個路標。', 'Last landmark removed.'),
+                            ),
+                          );
+                        }
+                      },
+              ),
+              _button(_text('覆核並另存熟路', 'Review and save familiar walk'), () {
+                Navigator.pop(sheetContext);
+                unawaited(_reviewFamiliar());
+              }),
+              _button(_text('略過並清除暫存', 'Skip and discard temporary walk'), () {
+                Navigator.pop(sheetContext);
+                _nav.discardFamiliar();
+              }),
+            ],
+          ],
           if (_walkingCamera case final camera? when !camera.running) ...[
             if (mallCameraStatus(widget.settings, camera.status)
                 case final status?)
@@ -1580,6 +1844,13 @@ class _NavigationPageState extends State<NavigationPage>
                   ),
                 ),
                 const AppText('香港戶外步行輔助；樓梯、升降機及入口未經核實。'),
+                if (_familiarAvailable)
+                  Text(
+                    _text(
+                      '重新算路：搜尋或選擇目的地。',
+                      'Recalculate route: search or choose a destination.',
+                    ),
+                  ),
                 if (nav.searchService.provider == MapProvider.google)
                   const AppText('Google Maps 步行路線仍屬測試功能，可能缺少行人路或步行通道資料。'),
                 TextButton(
@@ -1807,7 +2078,10 @@ class _NavigationPageState extends State<NavigationPage>
                 if (place == null && widget.onRecordedRoutes != null)
                   GuideManagementEntry(
                     title: context.tr('已錄戶外路線'),
-                    subtitle: _text('重行已保存嘅路線', 'Retrace a saved walk'),
+                    subtitle: _text(
+                      '照熟路行：重行已保存嘅路線',
+                      'Follow a familiar walk: retrace a saved route',
+                    ),
                     icon: Icons.map_outlined,
                     onPressed: widget.onRecordedRoutes,
                   ),
