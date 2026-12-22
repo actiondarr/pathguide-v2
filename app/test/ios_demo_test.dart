@@ -1328,6 +1328,9 @@ void main() {
   testWidgets(
     'trial and fallback status visible on actual Flutter shared recognition screen',
     (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(430, 932);
+      addTearDown(tester.view.reset);
       simulateDual = true;
       await start(tester, initialSection: AppSection.explore);
       questionFrame(.15);
