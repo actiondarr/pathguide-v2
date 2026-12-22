@@ -95,17 +95,23 @@ class _MallGuidancePageState extends State<MallGuidancePage>
 
   bool _allowSceneObjectSpeech = true;
   bool _guideQuestionOpen = false;
+  int _guideCueEpoch = 0;
   GuideQuestionAnswer? _guideAnswer;
   Future<void> _askGuide() async {
     if (_guideQuestionOpen) return;
     _guideQuestionOpen = true;
+    final cueEpoch = _guideCueEpoch;
     try {
       final answer = await askLiveGuideQuestion(
         context,
         session: _vision,
         settings: settings,
         voiceAvailable: Theme.of(context).platform == TargetPlatform.iOS,
-        taskCurrent: () => mounted && _camera.running && speechAllowed,
+        taskCurrent: () =>
+            mounted &&
+            _camera.running &&
+            speechAllowed &&
+            cueEpoch == _guideCueEpoch,
       );
       if (!mounted || answer == null || !answer.isCurrent()) return;
       setState(() => _guideAnswer = answer);
@@ -127,13 +133,29 @@ class _MallGuidancePageState extends State<MallGuidancePage>
 
   void _settingsChanged() {
     _vision.announcer.minSpeakScore = settings.speakThreshold;
-    if (!settings.objectSpeech) unawaited(_vision.announcer.cancel());
+    if (!settings.objectSpeech) {
+      _vision.announcer.enabled = false;
+      unawaited(_voice.stopOwned(SpeechChannel.environment));
+    }
     setState(() {});
   }
 
+  bool get _canAnnounceCameraNotice =>
+      const {
+        MallCueKind.located,
+        MallCueKind.recovered,
+        MallCueKind.checking,
+      }.contains(_displayCue.kind) &&
+      !_viewBlocked;
+
   void _visionChanged() {
     final notice = _vision.failureNotice;
-    if (notice == null || !speechAllowed || !_camera.running) return;
+    if (notice == null ||
+        !speechAllowed ||
+        !_camera.running ||
+        !_canAnnounceCameraNotice) {
+      return;
+    }
     unawaited(
       _voice.speakStatus(
         appText(notice, settings.language),
@@ -141,6 +163,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
             mounted &&
             speechAllowed &&
             _camera.running &&
+            _canAnnounceCameraNotice &&
             notice == _vision.failureNotice,
       ),
     );
@@ -149,6 +172,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   @override
   Future<void> say(String message, {bool Function()? isCurrent}) async {
     if (!mounted || !speechAllowed) return;
+    ++_guideCueEpoch;
     final cue = _displayCue;
     await _voice.speakNavigation(
       message,
@@ -461,6 +485,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         'segment': _navigation.passageToReport,
     };
     _feedback.event('state');
+    ++_guideCueEpoch;
     final oldDirection = _displayCue.direction;
     setState(() => _displayCue = next);
     if (oldDirection != null && next.kind == MallCueKind.checking) {
@@ -523,14 +548,26 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         '未認到起點。錄製資料係${startLabel()}。請停低，核對樓層同面向，確保鏡頭冇遮擋。可以按重新辨認位置，或者返回再揀起點。',
         'Start not confirmed. Recorded start: ${startLabel()}. Stop, check the floor and facing, and uncover the camera. Recheck position or go back to choose another start.',
       ),
-      MallCueKind.recovered => t(
-        '已重新確認 $point 同面向。恢復去 ${shop.name} 嘅導航。',
-        'Position and facing confirmed again at $point. Guidance to ${shop.name} resumed.',
-      ),
-      MallCueKind.located => t(
-        '已確認 $point。開始去 ${shop.name}，沿已錄通道直行。',
-        'Confirmed $point. Go straight along the recorded passage to ${shop.name}.',
-      ),
+      MallCueKind.recovered =>
+        settings.detailedNavigation
+            ? t(
+                '已重新確認 $point 同面向。恢復去 ${shop.name} 嘅導航。',
+                'Position and facing confirmed again at $point. Guidance to ${shop.name} resumed.',
+              )
+            : t(
+                '已重新確認 $point 同面向。恢復導航。',
+                'Position and facing confirmed again at $point. Guidance resumed.',
+              ),
+      MallCueKind.located =>
+        settings.detailedNavigation
+            ? t(
+                '已確認 $point。開始去 ${shop.name}，沿已錄通道直行。',
+                'Confirmed $point. Go straight along the recorded passage to ${shop.name}.',
+              )
+            : t(
+                '已確認 $point。沿已錄通道直行。',
+                'Confirmed $point. Go straight along the recorded passage.',
+              ),
       MallCueKind.checking => t('正核對沿途畫面。', 'Checking the recorded views.'),
       MallCueKind.prepareTurn => t(
         '就到 $point，準備$turn。',
@@ -540,10 +577,16 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         '到 $point，喺呢度$turn。',
         'At $point. ${turn.substring(0, 1).toUpperCase()}${turn.substring(1)} here.',
       ),
-      MallCueKind.rerouted => t(
-        '已確認 $point，改用另一條已錄路線去 ${shop.name}。喺呢度$turn。',
-        'Confirmed $point. Using another recorded route to ${shop.name}. ${turn.substring(0, 1).toUpperCase()}${turn.substring(1)} here.',
-      ),
+      MallCueKind.rerouted =>
+        settings.detailedNavigation
+            ? t(
+                '已確認 $point，改用另一條已錄路線去 ${shop.name}。喺呢度$turn。',
+                'Confirmed $point. Using another recorded route to ${shop.name}. ${turn.substring(0, 1).toUpperCase()}${turn.substring(1)} here.',
+              )
+            : t(
+                '已確認 $point，改用另一條已錄路線。喺呢度$turn。',
+                'Confirmed $point. Using another recorded route. ${turn.substring(0, 1).toUpperCase()}${turn.substring(1)} here.',
+              ),
       MallCueKind.unmapped =>
         point == null
             ? t(
@@ -796,6 +839,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                 onChanged: (_) => _syncVision(),
               ),
             ),
+            NavigationDetailControl(settings: settings),
             OutlinedButton(
               onPressed: () {
                 Navigator.pop(sheetContext);

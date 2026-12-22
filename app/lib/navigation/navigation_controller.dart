@@ -78,6 +78,7 @@ class NavigationController extends ChangeNotifier {
   }
 
   final NavigationRules rules;
+  bool detailedGuidance = true;
   NavigationState state = NavigationState.idle;
   String message = '搜尋香港目的地，或選取此手機收藏。';
   String _lastQuery = '';
@@ -480,7 +481,10 @@ class NavigationController extends ChangeNotifier {
     if (state == NavigationState.nearby) return '已接近目的地，請確認入口。確認入口後可結束導航。';
     final p = progress!;
     if (p.turnPrompt case final turn?) return turn;
-    return '${p.instruction} 距離下一步約 ${p.nextDistance.round()} 米，路線剩餘約 ${p.remaining.round()} 米。';
+    final essential = '${p.instruction} 距離下一步約 ${p.nextDistance.round()} 米。';
+    return detailedGuidance
+        ? '${p.instruction} 距離下一步約 ${p.nextDistance.round()} 米，路線剩餘約 ${p.remaining.round()} 米。'
+        : essential;
   }
 
   Future<String> currentPosition() async {
@@ -504,7 +508,7 @@ class NavigationController extends ChangeNotifier {
         !current.usable(clock(), rules)) {
       return '定位已變更或導航已暫停，請重新查詢目前位置。';
     }
-    return '${address == null || address.trim().isEmpty ? '已取得目前位置' : address}。定位誤差約 ${current.accuracy.round()} 米。${progress == null || state == NavigationState.locationPoor ? '' : '路線剩餘約 ${progress!.remaining.round()} 米。'}';
+    return '${address == null || address.trim().isEmpty ? '已取得目前位置' : address}。定位誤差約 ${current.accuracy.round()} 米。${progress == null || state == NavigationState.locationPoor || !detailedGuidance ? '' : '路線剩餘約 ${progress!.remaining.round()} 米。'}';
   }
 
   Future<void> pause({bool background = false}) async {

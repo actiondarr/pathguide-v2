@@ -35,6 +35,8 @@ class RecognitionSession extends ChangeNotifier {
       ? status
       : null;
   int _generation = 0;
+  int _evidenceEpoch = 0;
+  int get evidenceEpoch => _evidenceEpoch;
   StreamSubscription<VisionFrame>? _subscription;
   Future<void> _transition = Future<void>.value();
   Timer? _freshness;
@@ -49,6 +51,7 @@ class RecognitionSession extends ChangeNotifier {
     if (!_isCurrent(generation)) return;
     // A terminal stream event invalidates pending initialization too.
     ++_generation;
+    ++_evidenceEpoch;
     _freshness?.cancel();
     _initialized = false;
     _health = CameraHealthGate();
@@ -72,6 +75,7 @@ class RecognitionSession extends ChangeNotifier {
     _freshness = Timer(remaining, () {
       if (!_isCurrent(generation)) return;
       _expired = true;
+      ++_evidenceEpoch;
       frame = null;
       _cancelSpeech();
       status = '結果已過期，正在重新取得。可停止後重試或返回。';
@@ -107,6 +111,7 @@ class RecognitionSession extends ChangeNotifier {
     if (_disposed || value == requested) return _transition;
     requested = value;
     final generation = ++_generation;
+    ++_evidenceEpoch;
     _cancelSpeech();
     _freshness?.cancel();
     frame = null;
@@ -143,7 +148,10 @@ class RecognitionSession extends ChangeNotifier {
                 frame = null;
                 status = _health.issue?.message ?? '正在重新取得新畫面。';
                 // Invalidate speech immediately on entry, not once per bad camera frame.
-                if (!wasBlocked || hadFrame) _cancelSpeech();
+                if (!wasBlocked || hadFrame) {
+                  ++_evidenceEpoch;
+                  _cancelSpeech();
+                }
                 _armFreshness(generation, remaining);
                 if (hadFrame ||
                     previousStatus != status ||

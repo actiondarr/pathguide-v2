@@ -492,6 +492,7 @@ class _NavigationPageState extends State<NavigationPage>
   @override
   void initState() {
     super.initState();
+    _nav.detailedGuidance = widget.settings.detailedNavigation;
     unawaited(_refreshLinkedSaved());
     WidgetsBinding.instance.addObserver(this);
     _voiceOutput = SpeechCoordinator(_NavigationOutput(this));
@@ -525,6 +526,8 @@ class _NavigationPageState extends State<NavigationPage>
     final notice = _cameraNotice;
     if (notice == null ||
         _blocked ||
+        _nav.state != NavigationState.navigating ||
+        _nav.progress?.turnPrompt != null ||
         _voiceOutput.owner == SpeechChannel.navigation) {
       return;
     }
@@ -535,6 +538,8 @@ class _NavigationPageState extends State<NavigationPage>
         isCurrent: () =>
             mounted &&
             !_blocked &&
+            _nav.state == NavigationState.navigating &&
+            _nav.progress?.turnPrompt == null &&
             (_recognition.cameraHealthNotice ?? _recognition.failureNotice) ==
                 notice,
       ),
@@ -583,6 +588,7 @@ class _NavigationPageState extends State<NavigationPage>
   }
 
   void _settingsChanged() {
+    _nav.detailedGuidance = widget.settings.detailedNavigation;
     _recognition.announcer.minSpeakScore = widget.settings.speakThreshold;
     if (!widget.settings.objectSpeech) {
       _recognition.announcer.enabled = false;
@@ -1487,6 +1493,7 @@ class _NavigationPageState extends State<NavigationPage>
   Future<void> _askGuide() async {
     if (_guideQuestionOpen) return;
     _guideQuestionOpen = true;
+    final cueEpoch = _outputGeneration;
     try {
       final answer = await askLiveGuideQuestion(
         context,
@@ -1497,6 +1504,7 @@ class _NavigationPageState extends State<NavigationPage>
             mounted &&
             _foreground &&
             _nav.walkingTask &&
+            cueEpoch == _outputGeneration &&
             !_crossing &&
             !_blocked,
       );
@@ -1716,6 +1724,7 @@ class _NavigationPageState extends State<NavigationPage>
               onChanged: (_) => _syncRecognition(),
             ),
           ),
+          NavigationDetailControl(settings: widget.settings),
           if (widget.settings.feedbackEnabled)
             CaptureFeedbackButton(trace: _feedback),
           if (_familiarAvailable && !_crossing) ...[

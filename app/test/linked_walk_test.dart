@@ -15,6 +15,7 @@ import 'package:pathguide/navigation/navigation_models.dart';
 import 'package:pathguide/navigation/navigation_page.dart';
 import 'package:pathguide/settings/app_settings.dart';
 import 'package:pathguide/vision/vision_source.dart';
+import 'package:pathguide/vision/detection.dart';
 
 import 'captured_route_store_test.dart' show TestVault;
 import 'indoor_transfer_test.dart' show approach;
@@ -126,6 +127,10 @@ void main() {
           await settings.rememberLinkedDestination(shortcut, favorite: true);
         }
         if (!enabled) await settings.setNavigationRecognition(false);
+        if (enabled) {
+          // Mute must survive automatic lift handoff.
+          await settings.setObjectSpeech(false);
+        }
         final cameras = <Camera>[];
         var finishedTrips = 0;
         final grid = File(
@@ -305,6 +310,8 @@ void main() {
         expect(nav.hasTask, isTrue);
         if (scenario == 'familiar handoff') {
           await tapLabel(t, '更多操作');
+          await tapLabel(t, '精簡導航');
+          expect(settings.navigationDetail, NavigationDetail.concise);
           await tapLabel(t, '記住今次熟路');
           await tapLabel(t, '同意暫存熟路');
           expect(nav.familiarRecorder, isNotNull);
@@ -367,6 +374,22 @@ void main() {
         expect(nav.state, NavigationState.paused);
         expect(nav.destination?.name, label);
         expect(cameras.isNotEmpty, enabled);
+        if (enabled) {
+          expect(settings.objectSpeech, isFalse);
+          cameras.last.events.add(
+            const VisionFrame(
+              detections: [
+                Detection(id: 7, score: .95, cx: .5, cy: .5, w: .1, h: .1),
+              ],
+              inferenceMs: 1,
+              frameWidth: 100,
+              frameHeight: 100,
+            ),
+          );
+          await t.pumpAndSettle();
+          expect(spoken.where((s) => s.contains('垃圾桶')), isEmpty);
+          expect(cameras.last.disposed, 0);
+        }
 
         Future<void> frame(int id, int steps, {String? floor}) async {
           final n = compares, before = emptyPolls;
@@ -428,7 +451,13 @@ void main() {
             expect(find.text('覆核熟路'), findsNothing);
             expect(nav.recent, isEmpty);
           }
-          expect(spoken.where((s) => s.contains('開始去')), hasLength(1));
+          if (scenario == 'familiar handoff') {
+            expect(settings.navigationDetail, NavigationDetail.concise);
+            expect(spoken.where((s) => s.contains('沿已錄通道直行')), hasLength(1));
+            expect(spoken.where((s) => s.contains('開始去')), isEmpty);
+          } else {
+            expect(spoken.where((s) => s.contains('開始去')), hasLength(1));
+          }
           await frame(2, 3);
           await frame(3, 6);
           if (scenario == 'temporary closure') {

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/tts/announcer.dart';
+import 'package:pathguide/ui/guide_live_question.dart';
 import 'package:pathguide/tts/speech_coordinator.dart';
 import 'package:pathguide/vision/detection.dart';
 
@@ -32,6 +33,55 @@ class Output implements Speaker {
 
 Future<void> tick() => Future<void>.delayed(Duration.zero);
 void main() {
+  test('expired live answer waiting on output cannot replay after lost-position cue', () async {
+    final out = Output()..stopping = Completer<void>();
+    final voice = SpeechCoordinator(out);
+    var clock = 1000;
+    var routeCurrent = true;
+    final validity = expiringGuideValidity(
+      observedAtMs: 1000,
+      current: () => routeCurrent,
+      clock: () => clock,
+    );
+    final answer = voice
+        .channel(SpeechChannel.environment)
+        .trySpeak('old answer', isCurrent: validity);
+    await tick();
+    clock = 4001;
+    final stop = voice.speakNavigation(
+      'Directions paused. Stop.',
+      isCurrent: () => true,
+    );
+    await tick();
+    out.stopping!.complete();
+    await tick();
+    expect(await answer, isFalse);
+    expect(out.words, ['Directions paused. Stop.']);
+    out.finish();
+    await stop;
+    expect(validity(), isFalse);
+    clock = 1500;
+    routeCurrent = true;
+    expect(validity(), isFalse);
+  });
+
+  test('already expired answer does not claim the output lane', () async {
+    final out = Output();
+    final voice = SpeechCoordinator(out);
+    final scene = voice.channel(SpeechChannel.scene).speak('current scene');
+    await tick();
+    expect(
+      await voice
+          .channel(SpeechChannel.environment)
+          .trySpeak('expired query', isCurrent: () => false),
+      isFalse,
+    );
+    expect(voice.owner, SpeechChannel.scene);
+    expect(out.words, ['current scene']);
+    out.finish();
+    await scene;
+  });
+
   test(
     'a newer observation cannot renew speech blocked on a slow stop',
     () async {

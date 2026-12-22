@@ -142,6 +142,7 @@ class SpeechCoordinator {
     void Function(SceneSpeechEvent)? onSceneEvent,
   }) async {
     if (_suspended ||
+        isCurrent?.call() == false ||
         (channel != SpeechChannel.navigation && _clock.elapsed < _quietUntil) ||
         (_owner != null &&
             channel.index <= _owner!.index &&

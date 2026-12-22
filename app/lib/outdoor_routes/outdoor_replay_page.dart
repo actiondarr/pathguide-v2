@@ -235,6 +235,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   void _settingsChanged() {
     _vision.announcer.minSpeakScore = settings.speakThreshold;
     if (!settings.objectSpeech) {
+      _vision.announcer.enabled = false;
       unawaited(_voice.stopOwned(SpeechChannel.environment));
     }
     _refresh();
@@ -256,9 +257,19 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
 
   String _localized(String text) => appText(text, settings.language);
 
+  bool get _canAnnounceCameraNotice =>
+      _replay?.state == OutdoorReplayState.waiting ||
+      (_replay?.state == OutdoorReplayState.following &&
+          _replay?.nextTurn == null);
+
   void _announceCameraNotice() {
     final status = _pendingCameraNotice;
-    if (status == null || !_active || _voice.owner != null) return;
+    if (status == null ||
+        !_active ||
+        !_canAnnounceCameraNotice ||
+        _voice.owner != null) {
+      return;
+    }
     _pendingCameraNotice = null;
     unawaited(
       _voice
@@ -266,6 +277,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
             _localized(status),
             isCurrent: () =>
                 _active &&
+                _canAnnounceCameraNotice &&
                 _vision.requested &&
                 !_vision.ready &&
                 _vision.status == status,
@@ -275,17 +287,20 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   }
 
   bool _guideQuestionOpen = false;
+  int _guideCueEpoch = 0;
   GuideQuestionAnswer? _guideAnswer;
   Future<void> _askGuide() async {
     if (_guideQuestionOpen) return;
     _guideQuestionOpen = true;
+    final cueEpoch = _guideCueEpoch;
     try {
       final answer = await askLiveGuideQuestion(
         context,
         session: _vision,
         settings: settings,
         voiceAvailable: Theme.of(context).platform == TargetPlatform.iOS,
-        taskCurrent: () => mounted && _active && !_leaving,
+        taskCurrent: () =>
+            mounted && _active && !_leaving && cueEpoch == _guideCueEpoch,
       );
       if (!mounted || answer == null || !answer.isCurrent()) return;
       setState(() => _guideAnswer = answer);
@@ -437,6 +452,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
 
   @override
   Future<void> say(String message, {bool Function()? isCurrent}) async {
+    ++_guideCueEpoch;
     final text = _localized(message);
     final ticket = _feedback.queue(text);
     try {
@@ -468,6 +484,17 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     await super.say(text);
   }
 
+  String _withReplayDetail(String message) {
+    final replay = _replay;
+    if (!settings.detailedNavigation ||
+        replay == null ||
+        replay.state != OutdoorReplayState.following ||
+        replay.nextTurn != null) {
+      return message;
+    }
+    return '$message ${tr('已錄路線剩餘約 ${outdoorDistanceLabel(replay.remaining, false)}。', 'About ${outdoorDistanceLabel(replay.remaining, true)} of the recorded route remaining.')}';
+  }
+
   void _repeat() {
     final replay = _replay!;
     if (_headingMessage != null) {
@@ -480,14 +507,16 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     final next = replay.nextLandmark;
     unawaited(
       say(
-        turn != null
-            ? _turnText(turn)
-            : next != null
-            ? tr(
-                '下一個已錄路標係${_markName(next)}。',
-                'Next recorded landmark is ${_markName(next)}.',
-              )
-            : _status(state),
+        _withReplayDetail(
+          turn != null
+              ? _turnText(turn)
+              : next != null
+              ? tr(
+                  '下一個已錄路標係${_markName(next)}。',
+                  'Next recorded landmark is ${_markName(next)}.',
+                )
+              : _status(state),
+        ),
         isCurrent: () =>
             replay.state == state && (turn == null || replay.nextTurn == turn),
       ),
@@ -607,6 +636,10 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     final previous = replay.state, cue = replay.cue;
     final previousTurn = replay.nextTurn;
     setState(action);
+    if (previous != replay.state ||
+        previousTurn?.left != replay.nextTurn?.left) {
+      ++_guideCueEpoch;
+    }
     if ((_checkingHeading || _headingMessage != null) &&
         !replay.canCheckFacing(now)) {
       _clearHeading();
@@ -654,7 +687,9 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       final state = replay.state;
       unawaited(
         say(
-          message,
+          announce || previous != replay.state
+              ? _withReplayDetail(message)
+              : message,
           isCurrent: () =>
               replay.state == state &&
               (turn == null || replay.nextTurn?.left == turn.left) &&
@@ -1023,6 +1058,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                 onChanged: (value) => unawaited(_syncVision()),
               ),
             ),
+          NavigationDetailControl(settings: settings),
           PromptSettingsButton(settings: settings),
           if (_showStartNotes) _startClues(),
           if (settings.feedbackEnabled) CaptureFeedbackButton(trace: _feedback),

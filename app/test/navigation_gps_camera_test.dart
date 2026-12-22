@@ -173,6 +173,36 @@ void main() {
       expect(nav.hasDirection, isTrue);
       expect(cameras.length, starts);
 
+      Future<void> tapText(String label) async {
+        final target = find.text(label);
+        await tester.ensureVisible(target);
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      await tapText('關閉物件播報');
+      expect(settings.objectSpeech, isFalse);
+      expect(nav.hasDirection, isTrue);
+      expect(cameras.last.disposed, 0);
+      await tapText('開啟物件播報');
+      await tapText('精簡導航');
+      expect(settings.navigationDetail, NavigationDetail.concise);
+      await tapText('關閉');
+      await tester.tap(find.byTooltip('重播下一步'));
+      await tester.pumpAndSettle();
+      expect(speaker.words.last, contains('距離下一步'));
+      expect(speaker.words.last, isNot(contains('路線剩餘約')));
+      expect(nav.hasDirection, isTrue);
+      await tester.tap(find.byTooltip('更多操作'));
+      await tester.pumpAndSettle();
+      await tapText('詳細導航');
+      await tapText('關閉');
+      await tester.tap(find.byTooltip('重播下一步'));
+      await tester.pumpAndSettle();
+      expect(speaker.words.last, contains('路線剩餘約'));
+      expect(cameras.length, starts);
+      await tester.tap(find.byTooltip('更多操作'));
+      await tester.pumpAndSettle();
       await tester.ensureVisible(toggle);
       await tester.pumpAndSettle();
       checkSwitch(Tristate.isTrue);

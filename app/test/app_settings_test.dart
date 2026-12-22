@@ -7,6 +7,32 @@ void main() {
 
   setUp(() => SharedPreferences.setMockInitialValues(<String, Object>{}));
 
+  test(
+    'guidance detail, object mute and recognition restore independently',
+    () async {
+      final settings = await AppSettings.load();
+      expect(settings.navigationDetail, NavigationDetail.detailed);
+      await settings.setObjectSpeech(false);
+      await settings.setNavigationRecognition(false);
+      await Future.wait([
+        settings.setNavigationDetail(NavigationDetail.concise),
+        settings.setNavigationDetail(NavigationDetail.detailed),
+        settings.setNavigationDetail(NavigationDetail.concise),
+      ]);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      final restored = await AppSettings.load();
+      expect(restored.navigationDetail, NavigationDetail.concise);
+      expect(restored.objectSpeech, isFalse);
+      expect(restored.recognitionForTrip(true), isFalse);
+      await restored.setNavigationRecognition(true);
+      final reopened = await AppSettings.load();
+      expect(reopened.navigationDetail, NavigationDetail.concise);
+      expect(reopened.objectSpeech, isFalse);
+      expect(reopened.navigationRecognition, isTrue);
+    },
+  );
+
   test('speech speed defaults to one times speed', () async {
     final settings = await AppSettings.load();
 

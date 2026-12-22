@@ -967,6 +967,17 @@ void main() {
       expect(announcements.any((s) => s.contains('開始去')), isFalse);
       await frame(1, 0);
       expect(announcements.last, contains('開始去'));
+      await tapLabel(tester, '更多操作');
+      await tapLabel(tester, '精簡導航');
+      await tapLabel(tester, '關閉物件播報');
+      expect(preferences.objectSpeech, isFalse);
+      expect(detectors.last.disposed, 0);
+      await tapLabel(tester, '關閉');
+      await tapLabel(tester, '重聽下一步');
+      expect(announcements.last, contains('沿已錄通道直行'));
+      expect(announcements.last, isNot(contains('開始去')));
+      expect(native.current, same(original));
+      expect(preferences.navigationDetail, NavigationDetail.concise);
       // Walk through the fork with detection off, then restore it in place.
       await tapLabel(tester, '更多操作');
       await tapLabel(tester, '導航時辨識');

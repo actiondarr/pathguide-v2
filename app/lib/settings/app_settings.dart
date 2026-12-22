@@ -18,6 +18,9 @@ enum AppLanguage { chinese, english }
 
 enum SceneDetail { quick, concise, detailed }
 
+/// Only optional guidance context changes; safety cues are always retained.
+enum NavigationDetail { concise, detailed }
+
 /// The three user-facing speech rates map to the values expected by
 /// `flutter_tts`. The labels deliberately describe relative speed rather than
 /// exposing implementation-specific decimal values.
@@ -48,6 +51,7 @@ class AppSettings extends ChangeNotifier {
     SpeechSpeed? speed,
     bool feedback = false,
     SceneDetail sceneDetail = SceneDetail.concise,
+    NavigationDetail navigationDetail = NavigationDetail.detailed,
     bool objectSpeech = true,
     bool? navigationRecognition,
     double? speakThreshold,
@@ -56,6 +60,8 @@ class AppSettings extends ChangeNotifier {
   }) : _feedbackEnabled = feedback,
        // ignore: prefer_initializing_formals
        _sceneDetail = sceneDetail,
+       // ignore: prefer_initializing_formals
+       _navigationDetail = navigationDetail,
        // ignore: prefer_initializing_formals
        _objectSpeech = objectSpeech,
        // ignore: prefer_initializing_formals
@@ -137,6 +143,37 @@ class AppSettings extends ChangeNotifier {
 
   bool _feedbackEnabled, _objectSpeech;
   SceneDetail _sceneDetail;
+  NavigationDetail _navigationDetail;
+  NavigationDetail get navigationDetail => _navigationDetail;
+  bool get detailedNavigation => _navigationDetail == NavigationDetail.detailed;
+  static const navigationDetailKey = 'navigation_detail_v1';
+  bool navigationDetailSaveFailed = false;
+  Future<void> _detailWrites = Future.value();
+  int _detailChoice = 0;
+
+  Future<void> setNavigationDetail(NavigationDetail value) {
+    final choice = ++_detailChoice;
+    _navigationDetail = value;
+    navigationDetailSaveFailed = false;
+    _detailWrites = _detailWrites.then((_) async {
+      if (choice != _detailChoice) return;
+      try {
+        if (await _preferences?.setString(navigationDetailKey, value.name) !=
+            false) {
+          return;
+        }
+      } catch (_) {
+        // Keep the choice for this session if local storage fails.
+      }
+      if (choice == _detailChoice && !_disposed) {
+        navigationDetailSaveFailed = true;
+        notifyListeners();
+      }
+    });
+    notifyListeners();
+    return _detailWrites;
+  }
+
   bool get feedbackEnabled => _feedbackEnabled;
   bool get objectSpeech => _objectSpeech;
   SceneDetail get sceneDetail => _sceneDetail;
@@ -279,6 +316,10 @@ class AppSettings extends ChangeNotifier {
       sceneDetail: SceneDetail.values.firstWhere(
         (detail) => detail.name == preferences.getString('sceneDetail'),
         orElse: () => SceneDetail.concise,
+      ),
+      navigationDetail: NavigationDetail.values.firstWhere(
+        (detail) => detail.name == preferences.getString(navigationDetailKey),
+        orElse: () => NavigationDetail.detailed,
       ),
       navigationRecognition: preferences.getBool(navigationRecognitionKey),
       objectSpeech: preferences.getBool('objectSpeech') ?? true,

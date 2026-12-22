@@ -111,3 +111,56 @@ class WalkingRecognitionControls extends StatelessWidget {
     );
   }
 }
+
+/// Available even when object recognition is off or unsupported.
+class NavigationDetailControl extends StatelessWidget {
+  const NavigationDetailControl({super.key, required this.settings});
+  final AppSettings settings;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: settings,
+    builder: (_, _) {
+      final english = settings.language == AppLanguage.english;
+      String t(String zh, String en) => english ? en : zh;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Semantics(header: true, child: Text(t('導航播報詳略', 'Guidance detail'))),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              for (final detail in NavigationDetail.values)
+                ChoiceChip(
+                  label: Text(
+                    detail == NavigationDetail.concise
+                        ? t('精簡導航', 'Concise guidance')
+                        : t('詳細導航', 'Detailed guidance'),
+                  ),
+                  selected: settings.navigationDetail == detail,
+                  onSelected: (_) => settings.setNavigationDetail(detail),
+                ),
+            ],
+          ),
+          Text(
+            t(
+              '所有轉彎、樓層、停低及重新定位提示都會保留。',
+              'Turn, floor, stop and position recovery cues are always retained.',
+            ),
+          ),
+          if (settings.navigationDetailSaveFailed)
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                t(
+                  '未能儲存。今次選擇會保留至關閉程式。',
+                  'Could not save. This choice applies until you close the app.',
+                ),
+              ),
+            ),
+        ],
+      );
+    },
+  );
+}
