@@ -411,3 +411,9 @@ UI-7 不更換模型，階段 F 比較不在此輪。真機待驗：相機權限
 - 準備單獨 Firebase-only 未簽署候選：只開 `FIREBASE_ENABLED=true`，使用同一專案已有公用 iOS client 配置及回呼；其餘指定六個旗標保持 false。私密本機設定不提交，不帶舊 debug token 或供應商密鑰，不同於已恢復 AI。真機 Google 登入、DeviceCheck token、雲端功能和帳戶資料行為尚待驗證。未安裝、未部署、未向 AI 按量服務發請求。
 
 **Build 41 Firebase-only 工程候選（程式仍為 0cac8a0）**　靜態分析零問題；開 FIREBASE_ENABLED 但不載入真實 client 配置的完整 Flutter 回歸 876 通過、8 預設場景旗標跳過、0 失敗；場景旗標替身另測 59 通過。未重跑原生模擬器（本輪無原生程式修改）。使用已核對公用 client 配置建置 arm64 1.12.4（41）未簽署 iOS Release 75.4 MB；Bundle ID、Google callback、七旗標、無 debug token 及 ZIP 完整性均核對；SHA-256：`f5262ee1fdede59328d022fec76cc165bcfb85b78f2e1febdfcb8998dbf6cddb`。App Check 尚未註冊，保留 AI 關閉；不能把此包稱為 AI 已可用。
+
+### DeviceCheck restoration: recovery regression (2026-12-22)
+
+- Apple Developer authentication / DeviceCheck key availability still requires the owner's signed-in portal access. iOS App Check registration has not been changed. Build 41 remains Firebase-only.
+- A transient false attestation result is no longer retained indefinitely. Concurrent starts share one attempt; a successful result is retained, while failure permits a subsequent caller to retry after a three-second cooldown. No background retries or automatic callable/image requests.
+- Verified offline-to-online fixture (no upload before attestation success), concurrent failure, cancellation and account switching: 13 focused tests passed. Firebase-enabled full Flutter regression: 878 passed, 8 default feature skips, no failures; analyzer clean. No device token, paid service call, backend deployment or phone install.

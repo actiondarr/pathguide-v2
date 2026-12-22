@@ -5,6 +5,57 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/platform/app_attestation.dart';
 
 void main() {
+  test('offline attestation recovers on deliberate online retry', () async {
+    var elapsed = Duration.zero, attempts = 0, uploads = 0;
+    var online = false;
+    final gate = AppAttestationGate(() async {
+      attempts++;
+      return online;
+    }, elapsed: () => elapsed);
+    Future<Map> request() => runAiCallable(
+      account: () => 'tester',
+      attest: gate.activate,
+      send: (_) async {
+        uploads++;
+        return {};
+      },
+    );
+    await expectLater(
+      request(),
+      throwsA(aiFailure('app-check-unavailable', true)),
+    );
+    expect(uploads, 0);
+    online = true;
+    await expectLater(
+      request(),
+      throwsA(aiFailure('app-check-unavailable', true)),
+    );
+    expect(attempts, 1);
+    elapsed += const Duration(seconds: 3);
+    expect(uploads, 0);
+    expect(await request(), {});
+    expect(attempts, 2);
+    expect(await gate.activate(), true);
+    expect(attempts, 2);
+    expect(uploads, 1);
+  });
+
+  test('concurrent failed attestations share a single attempt', () async {
+    final first = Completer<bool>();
+    var attempts = 0;
+    final gate = AppAttestationGate(() {
+      attempts++;
+      return first.future;
+    });
+    final a = gate.activate(), b = gate.activate();
+    expect(identical(a, b), true);
+    first.completeError(StateError('offline'));
+    expect(await a, false);
+    expect(await b, false);
+    expect(await gate.activate(), false);
+    expect(attempts, 1);
+  });
+
   test(
     'cancellation during attestation prevents a later paid upload',
     () async {

@@ -2,7 +2,50 @@ import 'package:firebase_app_check/firebase_app_check.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 
-Future<bool>? _activation;
+final _activation = AppAttestationGate(_activate);
+
+/// Coalesce concurrent attempts and cache a successful activation. A failed
+/// attempt can be retried by a later caller after a short cooldown; never
+/// schedule a retry or initiate a cloud call in the background.
+class AppAttestationGate {
+  AppAttestationGate(
+    this._activate, {
+    Duration Function()? elapsed,
+    this.retryDelay = const Duration(seconds: 3),
+  }) : _elapsed = elapsed ?? _monotonicClock();
+
+  final Future<bool> Function() _activate;
+  final Duration Function() _elapsed;
+  final Duration retryDelay;
+  Future<bool>? _inFlight;
+  Duration? _retryAfter;
+  bool _ready = false;
+
+  static Duration Function() _monotonicClock() {
+    final clock = Stopwatch()..start();
+    return () => clock.elapsed;
+  }
+
+  Future<bool> activate() {
+    if (_ready) return Future.value(true);
+    if (_inFlight != null) return _inFlight!;
+    final retryAfter = _retryAfter;
+    if (retryAfter != null && _elapsed() < retryAfter) {
+      return Future.value(false);
+    }
+    return _inFlight = Future<bool>.microtask(() async {
+      try {
+        _ready = await _activate();
+        return _ready;
+      } catch (_) {
+        return false;
+      } finally {
+        if (!_ready) _retryAfter = _elapsed() + retryDelay;
+        _inFlight = null;
+      }
+    });
+  }
+}
 
 enum AppAttestationMode { device, debug, unavailable }
 
@@ -20,7 +63,7 @@ AppAttestationMode appAttestationMode({
 }
 
 /// App attestation is independent of account sign-in and photo consent.
-Future<bool> activateAppAttestation() => _activation ??= _activate();
+Future<bool> activateAppAttestation() => _activation.activate();
 Future<bool> _activate() async {
   if (kIsWeb || Firebase.apps.isEmpty) return false;
   try {
