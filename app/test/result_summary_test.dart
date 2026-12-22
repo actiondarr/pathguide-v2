@@ -1,4 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pathguide/l10n/app_language.dart';
+import 'package:pathguide/settings/app_settings.dart';
 import 'package:pathguide/vision/detection.dart';
 import 'package:pathguide/vision/result_summary.dart';
 
@@ -6,6 +8,25 @@ Detection box(int id, double score) =>
     Detection(id: id, score: score, cx: .5, cy: .5, w: .2, h: .2);
 
 void main() {
+  test('trial and fallback mode are visible and localized without safety inference', () {
+    final dual = resultSummary([], minScore: .7, modelMode: 'dual_trial');
+    expect(dual, '雙模型試驗辨識中。 暫未辨識到支援的物件');
+    expect(
+      appText(dual, AppLanguage.english),
+      'Dual-model trial recognition. No supported objects detected yet',
+    );
+    final fallback = resultSummary(
+      [box(7, .9)],
+      minScore: .7,
+      modelMode: 'mixed10_fallback',
+    );
+    expect(fallback, '雙模型試驗已回退至基本辨識，支援類別較少。 辨識到：畫面中央，垃圾桶');
+    expect(
+      appText(fallback, AppLanguage.english),
+      'Dual-model trial reverted to basic recognition with fewer supported object classes. Detected: Center of frame, bin',
+    );
+  });
+
   test('frame regions are deduplicated and uncertain boxes omit position', () {
     Detection bin(double x) =>
         Detection(id: 7, score: .98, cx: x, cy: .5, w: .12, h: .3);

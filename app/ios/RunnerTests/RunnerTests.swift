@@ -1569,6 +1569,20 @@ class RunnerTests: XCTestCase {
     XCTAssertEqual(invalid.invalidByReason["invalid_tensor_size"], 1)
   }
 
+  func testDualMergedSyntheticBicycleBarrierAndAdjacentPeopleRemainDistinct() {
+    // This is a deterministic post-processing fixture, not model accuracy.
+    let personLeft = IOSDetection(id: 6, score: 0.97, cx: 0.25, cy: 0.5, width: 0.20, height: 0.5)
+    let personRight = IOSDetection(id: 6, score: 0.96, cx: 0.44, cy: 0.5, width: 0.20, height: 0.5)
+    let duplicate = IOSDetection(id: 6, score: 0.75, cx: 0.26, cy: 0.5, width: 0.20, height: 0.5)
+    let bicycle = IOSDetection(id: 11, score: 0.94, cx: 0.8, cy: 0.5, width: 0.2, height: 0.3)
+    // Geometry overlaps the bicycle but a barrier is a separate class.
+    let barrier = IOSDetection(id: 52, score: 0.89, cx: 0.8, cy: 0.5, width: 0.2, height: 0.3)
+    let merged = IOSYoloDecoder.nonMaximumSuppression(
+      [personLeft, personRight, duplicate, bicycle, barrier], iouThreshold: 0.45, maximum: 100)
+    XCTAssertEqual(merged.map(\.id), [6, 6, 11, 52])
+    XCTAssertEqual(merged.filter { $0.id == 6 }.map(\.cx), [0.25, 0.44])
+  }
+
   func testPilotSanitizedAssetsLoadAndDecodeOnSimulator() throws {
     let base = Bundle.main.bundleURL.appendingPathComponent("Frameworks/App.framework/flutter_assets/assets/models")
     let synthetic = try gradientBuffer(width: 8, height: 6, fullRange: true)
@@ -1640,6 +1654,28 @@ class RunnerTests: XCTestCase {
     XCTAssertEqual(driver.stops, 0)
     plugin.handle(FlutterMethodCall(methodName: "stopObjects", arguments: args)) { _ in }
     stopRoute(plugin)
+  }
+
+  func testDualTrialMergesTwoFreshGroupsOnSameViewAndInvalidatesOldEvidence() throws {
+    let folder = Bundle.main.bundleURL.appendingPathComponent("Frameworks/App.framework/flutter_assets/assets/models")
+    let ids = [6,11,7,8,9,24,1,49,26,18]
+    let base = try IOSObjectModel(path: folder.appendingPathComponent("detector.tflite").path, ids: ids, threads: 2)
+    let paths = Dictionary(uniqueKeysWithValues: [IOSObjectModelContract.primary, .auxiliary].map {
+      ($0.file, folder.appendingPathComponent($0.file).path)
+    })
+    let detector = IOSDualDetector(fallback: base, ids: ids, pilotPaths: paths)
+    let pixels = try gradientBuffer(width: 8, height: 6, fullRange: true)
+    _ = try XCTUnwrap(detector.infer(pixels, rotation: 90, threshold: 0.3,
+      at: ProcessInfo.processInfo.systemUptime, view: 1, thermal: .nominal))
+    XCTAssertEqual((detector.metadata["observedClassIds"] as? [Int])?.count, 18)
+    Thread.sleep(forTimeInterval: 0.15)
+    _ = try XCTUnwrap(detector.infer(pixels, rotation: 90, threshold: 0.3,
+      at: ProcessInfo.processInfo.systemUptime, view: 1, thermal: .nominal))
+    XCTAssertEqual(Set(detector.metadata["observedClassIds"] as? [Int] ?? []), Set(detector.supportedIds))
+    XCTAssertGreaterThan(detector.evidenceAgeMs, 120)
+    XCTAssertLessThanOrEqual(detector.evidenceAgeMs, 850)
+    detector.invalidate()
+    XCTAssertEqual(detector.metadata["observedClassIds"] as? [Int], [])
   }
 
   func testDualTrialAlternatesAndFallsBackUsingBundledModels() throws {

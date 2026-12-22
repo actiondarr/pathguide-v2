@@ -36,12 +36,21 @@ List<FrameObject> frameObjects(
   return best.values.toList();
 }
 
+/// Mark actual model mode in the existing result, not as a direction.
+String modelModeSummary(String summary, String? modelMode) =>
+    switch (modelMode) {
+      'dual_trial' => '雙模型試驗辨識中。 $summary',
+      'mixed10_fallback' => '雙模型試驗已回退至基本辨識，支援類別較少。 $summary',
+      _ => summary,
+    };
+
 /// Describe only supported, sufficiently confident classes. No distance,
 /// escalator direction, safety or instance-count inference comes from boxes.
 String resultSummary(
   List<Detection> detections, {
   required double minScore,
   bool simulated = false,
+  String? modelMode,
 }) {
   final sorted = frameObjects(detections, minScore: minScore)
     ..sort((a, b) {
@@ -51,6 +60,8 @@ String resultSummary(
       return id != 0 ? id : a.region.index.compareTo(b.region.index);
     });
   final prefix = simulated ? '模擬結果：' : '';
-  if (sorted.isEmpty) return '$prefix暫未辨識到支援的物件';
-  return '$prefix辨識到：${sorted.map((entry) => entry.region.zh + entry.label.nameZh).join('、')}';
+  final summary = sorted.isEmpty
+      ? '$prefix暫未辨識到支援的物件'
+      : '$prefix辨識到：${sorted.map((entry) => entry.region.zh + entry.label.nameZh).join('、')}';
+  return modelModeSummary(summary, modelMode);
 }

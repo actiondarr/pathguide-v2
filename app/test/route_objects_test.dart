@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/route_memory/route_observation_source.dart';
@@ -8,6 +9,7 @@ import 'package:pathguide/vision/frame_region.dart';
 import 'package:pathguide/vision/platform_contract.dart';
 import 'package:pathguide/vision/platform_vision.dart';
 import 'package:pathguide/vision/vision_source.dart';
+import 'package:pathguide/vision/pilot_frame_capabilities.dart';
 
 import 'route_camera_fixture.dart';
 
@@ -37,6 +39,8 @@ void main() {
   test(
     'B1 B3 B8 B9 existing route stream, fresh upright boxes and scoped stop',
     () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
       final native = RouteNativeFixture();
       final models = Directory.systemTemp.createTempSync('route-objects-');
       final messenger = native.messenger;
@@ -75,7 +79,28 @@ void main() {
         if (call.method == 'startObjects') {
           expect(args['classIds'], hasLength(10));
           expect(args['threshold'], .3);
-          return {'loaded': true, 'classes': 10, 'inputSize': 640};
+          expect(args.containsKey('dualTrialPaths'), dualModelTrialEnabled);
+          if (dualModelTrialEnabled) {
+            final paths = args['dualTrialPaths'] as Map;
+            expect(paths.keys.toSet(), {
+              'yolo26s-pathguide.tflite',
+              'yolo26n-coco.tflite',
+            });
+            expect(
+              paths.values.every((path) => File(path as String).existsSync()),
+              isTrue,
+            );
+          }
+          return {
+            'loaded': true,
+            'classes': 10,
+            'inputSize': 640,
+            if (dualModelTrialEnabled) ...{
+              'modelMode': 'dual_trial',
+              'supportedClassIds': PilotFrameCapabilities.both.toList(),
+              'observedClassIds': <int>[],
+            },
+          };
         }
         return {...camera, 'status': 'stopped'};
       });
@@ -107,6 +132,11 @@ void main() {
               'frameWidth': 1280,
               'frameHeight': 720,
               'inferenceMs': 1.2,
+              if (dualModelTrialEnabled) ...{
+                'modelMode': 'dual_trial',
+                'supportedClassIds': PilotFrameCapabilities.both.toList(),
+                'observedClassIds': PilotFrameCapabilities.primary.toList(),
+              },
               'detections': [
                 for (final cx in [.2, .5, .8])
                   {'id': 7, 'score': .95, 'cx': cx, 'cy': .5, 'w': .1, 'h': .1},
@@ -126,6 +156,10 @@ void main() {
         send(1);
         await Future<void>.delayed(Duration.zero);
         expect(frames, hasLength(cycle + 1));
+        if (dualModelTrialEnabled) {
+          expect(source.classIds.toSet(), PilotFrameCapabilities.both);
+          expect(frames.last.observedClassIds, PilotFrameCapabilities.primary);
+        }
         expect(frames.last.detections.map(FrameRegion.of), [
           FrameRegion.left,
           FrameRegion.center,

@@ -717,7 +717,11 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         listenable: _vision,
         builder: (_, _) => Text(switch (_vision.frame) {
           final frame? => appText(
-            resultSummary(frame.detections, minScore: settings.speakThreshold),
+            resultSummary(
+              frame.detections,
+              minScore: settings.speakThreshold,
+              modelMode: frame.modelMode,
+            ),
             settings.language,
           ),
           null => t('路線定位中', 'Checking route position'),
@@ -1080,6 +1084,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                               resultSummary(
                                 frame.detections,
                                 minScore: settings.speakThreshold,
+                                modelMode: frame.modelMode,
                               ),
                               settings.language,
                             ),

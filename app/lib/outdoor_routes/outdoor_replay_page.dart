@@ -551,6 +551,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                 resultSummary(
                   _vision.frame?.detections ?? [],
                   minScore: settings.speakThreshold,
+                  modelMode: _vision.frame?.modelMode,
                 ),
           ),
         ),
@@ -969,6 +970,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                   resultSummary(
                     frame.detections,
                     minScore: settings.speakThreshold,
+                    modelMode: frame.modelMode,
                   ),
                 ),
               ),

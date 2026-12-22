@@ -171,6 +171,8 @@ class RecognitionSession extends ChangeNotifier {
               frame = value;
               status = value.modelMode == 'mixed10_fallback'
                   ? '雙模型試驗已回退至基本辨識，支援類別較少。'
+                  : value.modelMode == 'dual_trial'
+                  ? '雙模型試驗辨識中。'
                   : value.detections.isEmpty
                   ? '暫未辨識到支援的物件。可繼續觀察或停止；不代表前方暢通。'
                   : '辨識中';

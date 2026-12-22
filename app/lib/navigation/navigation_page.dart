@@ -1667,6 +1667,7 @@ class _NavigationPageState extends State<NavigationPage>
               resultSummary(
                 result.detections,
                 minScore: widget.settings.speakThreshold,
+                modelMode: result.modelMode,
               ),
               textAlign: TextAlign.center,
             ),

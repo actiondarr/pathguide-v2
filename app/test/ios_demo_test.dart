@@ -19,10 +19,26 @@ import 'package:pathguide/ui/demo_page.dart';
 import 'package:pathguide/vision/vision_preview.dart';
 import 'package:pathguide/vision/question_intent.dart';
 import 'package:pathguide/vision/pilot_frame_capabilities.dart';
+import 'package:pathguide/vision/platform_vision.dart'
+    show dualModelTrialEnabled;
 
 void main() {
   late Directory models;
-  setUpAll(() => models = Directory.systemTemp.createTempSync('pg-vision-'));
+  final modelFixtureAssets = <String, ByteData>{};
+  setUpAll(() {
+    models = Directory.systemTemp.createTempSync('pg-vision-');
+    // Widgets exercise native replies rather than asset-channel scheduling.
+    // Use the exact bundled bytes, loaded outside the fake widget clock;
+    // production SHA-256, size, extraction and manifest checks still run.
+    for (final name in ['yolo26s-pathguide', 'yolo26n-coco']) {
+      for (final suffix in ['json', 'tflite']) {
+        final key = 'assets/models/$name.$suffix';
+        modelFixtureAssets[key] = ByteData.sublistView(
+          File(key).readAsBytesSync(),
+        );
+      }
+    }
+  });
   tearDownAll(() => models.deleteSync(recursive: true));
   final testerBinding = TestWidgetsFlutterBinding.ensureInitialized();
   final visionCalls = <String>[];
@@ -30,16 +46,18 @@ void main() {
   // Legacy UI fixtures deliberately simulate a successful mixed10 fallback
   // when the pilot compile flag is enabled. Real dual-capability transitions
   // are exercised separately by pilot_frame_capabilities_test.
+  bool simulateDual = false;
   Map<String, Object> fallbackMetadata({bool loaded = false}) {
     if (loadedModels.isEmpty || loadedModels.last['dualTrialPaths'] == null) {
       return const {};
     }
+    final classes = simulateDual
+        ? PilotFrameCapabilities.both
+        : PilotFrameCapabilities.mixed10;
     return {
-      'modelMode': 'mixed10_fallback',
-      'supportedClassIds': PilotFrameCapabilities.mixed10.toList(),
-      'observedClassIds': loaded
-          ? <int>[]
-          : PilotFrameCapabilities.mixed10.toList(),
+      'modelMode': simulateDual ? 'dual_trial' : 'mixed10_fallback',
+      'supportedClassIds': classes.toList(),
+      'observedClassIds': loaded ? <int>[] : classes.toList(),
       'modelEvidenceAgeMs': 0,
     };
   }
@@ -60,6 +78,7 @@ void main() {
     visionCalls.clear();
     diagnostics.clear();
     loadedModels.clear();
+    simulateDual = false;
     speechCalls.clear();
     failSpeechSetup = false;
     denyCamera = false;
@@ -68,11 +87,21 @@ void main() {
     pendingCamera = null;
     rootBundle.evict('assets/models/detector.json');
     rootBundle.evict('assets/models/detector.tflite');
+    for (final key in modelFixtureAssets.keys) {
+      rootBundle.evict(key);
+    }
     speechLanguages = <String>['zh-HK', 'yue-HK'];
     speechSetup = null;
     speechStop = null;
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMessageHandler('flutter/assets', (message) {
+      final key = const StringCodec().decodeMessage(message);
+      final fixture = modelFixtureAssets[key];
+      return fixture == null
+          ? messenger.delegate.send('flutter/assets', message)
+          : SynchronousFuture<ByteData?>(fixture);
+    });
     messenger.setMockMethodCallHandler(const MethodChannel('flutter_tts'), (
       call,
     ) async {
@@ -169,6 +198,7 @@ void main() {
     testerBinding.platformDispatcher.clearAccessibilityFeaturesTestValue();
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMessageHandler('flutter/assets', null);
     for (final name in [
       'flutter_tts',
       'hk.pathguide/vision',
@@ -187,7 +217,7 @@ void main() {
             visionCalls.lastIndexOf('loadModel') &&
         visionCalls.lastIndexOf('modelDir') >
             visionCalls.lastIndexOf('release');
-    for (var i = 0; i < 4 || (i < 600 && verifyingModel()); i++) {
+    for (var i = 0; i < 4 || (i < 150 && verifyingModel()); i++) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 20)),
       );
@@ -1296,6 +1326,30 @@ void main() {
   }
 
   testWidgets(
+    'trial and fallback status visible on actual Flutter shared recognition screen',
+    (tester) async {
+      simulateDual = true;
+      await start(tester, initialSection: AppSection.explore);
+      questionFrame(.15);
+      await flushAsync(tester);
+      if (dualModelTrialEnabled) {
+        expect(find.text('雙模型試驗辨識中。'), findsOneWidget);
+        expect(find.text('雙模型試驗辨識中。 辨識到：畫面左邊，垃圾桶'), findsOneWidget);
+        await capture(tester, 'dual-recognition-trial');
+        simulateDual = false;
+        questionFrame(.85);
+        await flushAsync(tester);
+        expect(find.text('雙模型試驗已回退至基本辨識，支援類別較少。 辨識到：畫面右邊，垃圾桶'), findsOneWidget);
+        await capture(tester, 'dual-recognition-fallback');
+      } else {
+        expect(find.text('辨識到：畫面左邊，垃圾桶'), findsOneWidget);
+        expect(find.text('雙模型試驗辨識中。'), findsNothing);
+      }
+      await close(tester);
+    },
+  );
+
+  testWidgets(
     'offline question uses latest frame, cancel ignores late transcript',
     (tester) async {
       final messenger =
@@ -1339,7 +1393,14 @@ void main() {
       questionFrame(.15);
       await flushAsync(tester);
       expect(find.text('畫面右邊，垃圾桶'), findsNothing);
-      expect(find.text('辨識到：畫面左邊，垃圾桶'), findsOneWidget);
+      expect(
+        find.text(
+          loadedModels.last['dualTrialPaths'] == null
+              ? '辨識到：畫面左邊，垃圾桶'
+              : '雙模型試驗已回退至基本辨識，支援類別較少。 辨識到：畫面左邊，垃圾桶',
+        ),
+        findsOneWidget,
+      );
       result = Completer<Object?>();
       await ask();
       await tester.tap(find.text('停止收音'));

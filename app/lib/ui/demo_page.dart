@@ -502,6 +502,8 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
 
   void _resetSourceResults() {
     _questionEvidence = null;
+    _lastModelMode = null;
+    _observedModelClasses = null;
     _timestampedResult = false;
     _sourceReady = false;
     _detections = const [];
@@ -719,10 +721,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
           DateTime.now().difference(time) >= FrameFreshness.lifetime) {
         // No evidence at the start of a fixed-button question is distinct
         // from evidence changing while an answer waits to speak.
-        await output.trySpeak(
-          '暫時未有最新結果，請保持手機穩定再試。',
-          isCurrent: stillObserving,
-        );
+        await output.trySpeak('暫時未有最新結果，請保持手機穩定再試。', isCurrent: stillObserving);
       } else {
         final completed = await output.trySpeak(text, isCurrent: currentAnswer);
         if (!completed && question != null && !currentAnswer()) {
@@ -1175,9 +1174,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
 
     setState(() {
       _detections = frame.detections;
-      _readback = frame.modelMode == 'mixed10_fallback'
-          ? '雙模型試驗已回退至基本辨識，支援類別較少。 $summary'
-          : summary;
+      _readback = modelModeSummary(summary, frame.modelMode);
       _inferenceMs = frame.inferenceMs;
       if (dt > 0) {
         // 指数平滑：瞬时值抖动太大，看不出真实帧率。
@@ -1248,6 +1245,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
   String get _statusLabel {
     if (_statusError != null) return '辨識暫時不可用';
     if (_sourceReady && _cameraHealth.blocked) return '畫面核對中，辨識暫停';
+    if (_sourceReady && _lastModelMode == 'dual_trial') return '雙模型試驗辨識中。';
     if (_sourceReady) return _mode == SourceMode.mock ? '模擬辨識中' : '辨識中';
     if (_requestedRunning) return '準備中';
     return _hasStarted ? '已暫停' : '尚未開始';
