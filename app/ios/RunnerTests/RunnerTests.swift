@@ -12,6 +12,43 @@ import UIKit
 import XCTest
 
 class RunnerTests: XCTestCase {
+  func testOfflineSyntheticLandmarkRepeatedAppearanceDistances() throws {
+    let sign = RouteLandmarkProbe.fixtureJPEG()
+    let format = UIGraphicsImageRendererFormat(); format.scale = 1
+    let other = UIGraphicsImageRenderer(size: CGSize(width: 320, height: 240), format: format)
+      .jpegData(withCompressionQuality: 0.9) { context in
+        UIColor.black.setFill(); context.fill(CGRect(x: 0, y: 0, width: 320, height: 240))
+        for y in 0..<6 {
+          for x in 0..<8 where (x + y).isMultiple(of: 2) {
+            UIColor.white.setFill(); context.fill(CGRect(x: CGFloat(x * 40), y: CGFloat(y * 40), width: 40, height: 40))
+          }
+        }
+      }
+    let a = try RouteLandmarkAnalyzer.analyze(jpeg: sign, width: 320, height: 240, includeText: false)
+    // Separate re-analysis of identical bytes, not just reusing an archive.
+    // This is a measurement-only experiment; a repeatability gate failure
+    // must be reported, not fixed by relaxing production thresholds.
+    let repeated = try (0..<4).map { _ in
+      try RouteLandmarkAnalyzer.analyze(jpeg: sign, width: 320, height: 240, includeText: false)
+    }
+    let distinct = try RouteLandmarkAnalyzer.analyze(jpeg: other, width: 320, height: 240, includeText: false)
+    let values = try RouteLandmarkAnalyzer.distances(a.feature,
+      references: [a.feature] + repeated.map(\.feature) + [distinct.feature], cancelled: { false })
+    XCTAssertEqual(values.count, 6)
+    XCTAssertEqual(values[0], 0, accuracy: 0.001)
+    XCTAssertTrue(values.allSatisfy { $0.isFinite && $0 >= 0 })
+    // The existing Dart candidate threshold is 8.0; this is only a report
+    // against that unchanged value, not a replacement threshold or pass
+    // condition. The first strict self-vs-repeat probe failed on simulator.
+    let repeatDistances = Array(values[1...4])
+    let candidateGatePass = repeatDistances.allSatisfy { $0 <= 8.0 }
+    let adjacentRepeatDistances = try (0..<3).map { i in
+      try Double(RouteLandmarkAnalyzer.distance(repeated[i].feature, repeated[i + 1].feature))
+    }
+    print("H_NATIVE_FEATUREPRINT synthetic-only self=\(values[0]) independently-repeated=\(repeatDistances) adjacent-repeat=\(adjacentRepeatDistances) distinct-pattern=\(values[5]) repeatability-gate-pass=\(candidateGatePass); no physical-position claim")
+
+  }
+
   func testMapKitWalkingRequestsOnlyEnableAlternativesWhenRequested() {
     let origin = CLLocationCoordinate2D(latitude: 22.3, longitude: 114.2)
     let end = CLLocationCoordinate2D(latitude: 22.31, longitude: 114.21)
