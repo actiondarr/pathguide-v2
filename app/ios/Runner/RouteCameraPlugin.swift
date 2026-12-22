@@ -714,7 +714,11 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
                 let age = header["ageMs"] as? Double,
                 let latest = self.mailbox.snapshot(epoch: task.epoch),
                 latest.rotation == frame.rotation,
-                task.dual == nil || latest.viewEpoch == frame.viewEpoch else {
+                // A driver without a pose monitor uses negative per-frame
+                // epochs to prevent multi-frame fusion; it has no known
+                // turn to invalidate a still-fresh single-frame observation.
+                task.dual == nil || latest.viewEpoch == frame.viewEpoch ||
+                  (latest.viewEpoch < 0 && frame.viewEpoch < 0) else {
             self.scheduleObjects(task, detect: detect, threshold: threshold); return
           }
           var event = self.failure("objects")

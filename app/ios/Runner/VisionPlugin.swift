@@ -1015,6 +1015,7 @@ final class IOSDualDetector {
   typealias Result = (IOSPreparedFrame, [Float32], IOSDecodeResult, [IOSDetection], Double)
   private let fallback: IOSObjectModel
   private let fallbackIds: [Int]
+  private let clock: () -> Double
   private var pilots: [IOSObjectModel] = []
   private var next = 0
   private var snapshots: [Int: (at: Double, view: Int64, boxes: [IOSDetection])] = [:]
@@ -1034,8 +1035,9 @@ final class IOSDualDetector {
     return ["modelMode": mode, "supportedClassIds": supportedIds,
             "observedClassIds": Array(Set(observed)).sorted(), "modelEvidenceAgeMs": evidenceAgeMs]
   }
-  init(fallback: IOSObjectModel, ids: [Int], pilotPaths: [String: String]?) {
-    self.fallback = fallback; fallbackIds = ids
+  init(fallback: IOSObjectModel, ids: [Int], pilotPaths: [String: String]?,
+       clock: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime }) {
+    self.fallback = fallback; fallbackIds = ids; self.clock = clock
     guard let paths = pilotPaths else { return }
     do {
       for contract in [IOSObjectModelContract.primary, .auxiliary] {
@@ -1045,14 +1047,14 @@ final class IOSDualDetector {
       mode = "dual_trial"
     } catch { degrade() }
   }
-  func invalidate() { snapshots.removeAll() }
+  func invalidate() { snapshots.removeAll(); fallbackObserved = false; evidenceAgeMs = 0 }
   private func degrade() {
     pilots.removeAll(); invalidate(); mode = "mixed10_fallback"; evidenceAgeMs = 0; fallbackObserved = false
   }
   func infer(_ pixels: CVPixelBuffer, rotation: Int, threshold: Float, at: Double,
              view: Int64, thermal: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState) throws -> Result? {
     guard at > lastFrame else { return nil }
-    let now = ProcessInfo.processInfo.systemUptime
+    let now = clock()
     guard (0...0.85).contains(now - at) else { return nil }
     let hot = thermal.rawValue >= ProcessInfo.ThermalState.serious.rawValue
     if mode == "dual_trial" && thermal == .critical { degrade() }
@@ -1064,14 +1066,14 @@ final class IOSDualDetector {
       if overload >= 4 { degrade() }
     }
     lastFrame = at
-    defer { lastCompleted = ProcessInfo.processInfo.systemUptime }
+    defer { lastCompleted = clock() }
     guard mode == "dual_trial" else {
       let result = try fallback.detect(pixels, rotation: rotation, threshold: threshold)
-      fallbackObserved = ProcessInfo.processInfo.systemUptime - at <= 0.85
+      fallbackObserved = clock() - at <= 0.85
       return fallbackObserved ? result : nil
     }
     let index = next; next = (next + 1) % 2
-    let started = ProcessInfo.processInfo.systemUptime
+    let started = clock()
     let value: Result
     do {
       // Separate thresholds: auxiliary pedestrian/cycle confidence is stricter.
@@ -1081,18 +1083,21 @@ final class IOSDualDetector {
       // A failed pilot never leaves its previous snapshots in circulation.
       // Do not invoke fallback twice if it also throws.
       let result = try fallback.detect(pixels, rotation: rotation, threshold: threshold)
-      fallbackObserved = ProcessInfo.processInfo.systemUptime - at <= 0.85
+      fallbackObserved = clock() - at <= 0.85
       return fallbackObserved ? result : nil
     }
-    if (ProcessInfo.processInfo.systemUptime - started) > 0.7 { overload += 2 }
+    let completed = clock()
+    let expired = !(0...0.85).contains(completed - at)
+    // Capture-to-result expiry is also load pressure, even when the model
+    // invocation alone was fast enough. Never keep dropping indefinitely.
+    if completed - started > 0.7 || expired { overload += 2 }
     else if !hot { overload = max(0, overload - 1) }
     if overload >= 4 {
       degrade()
       // Degrade on the next fresh frame instead of delaying this one twice.
       return nil
     }
-    let completed = ProcessInfo.processInfo.systemUptime
-    guard completed - at <= 0.85 else { invalidate(); return nil }
+    guard !expired else { invalidate(); return nil }
     // Missing motion evidence is represented by a distinct view on every frame.
     snapshots[index] = (at, view, value.3)
     snapshots = snapshots.filter { $0.value.view == view && completed - $0.value.at <= 0.85 && completed >= $0.value.at }
