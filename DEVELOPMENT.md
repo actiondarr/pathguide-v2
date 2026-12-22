@@ -341,3 +341,36 @@ flowchart TD
 UI-7 不更換模型，階段 F 比較不在此輪。真機待驗：相機權限、鏡頭交接及發熱；VoiceOver 真實焦點及提示時序；商場同層和兩間店共用同一升降機；GPS／失網／失位恢復；OCR 取景、相簿／補光、同相追問及實際雲端授權；舊資料相容與重開後偏好。未安裝、未部署、未用付費服務。
 
 **UI-7 工程結果**　Flutter 靜態分析無問題；完整回歸 871 通過、8 個依預設場景旗標跳過、0 失敗。5 個 iPhone 15 Pro Max 模擬尺寸導航取圖測例及 3 個首頁／辨識／設定取圖測例通過。iOS RunnerTests 71 通過、0 失敗（原生程式在 UI-7 視覺修正後無變）；未簽署 iOS Release 約 75 MB 建置成功。Flutter 列出 flutter_tts 尚未支援 Swift Package Manager 的遷移警告，未阻礙建置。這是工程驗證，不能替代真機 VoiceOver 或實地驗收。
+
+### G1.5 補充：iPhone 15 Pro Max 集中測試準備
+
+基於 UI-7 程式提交 `d774033`。分類反映現有實作及測試條件，不是安裝或正式安全驗收。雲端服務狀態只作 repo、既有本機設定格式與離線測例核對，未啟用、未部署、未向服務送真照片或付費查詢。
+
+| 類別 | 正式入口／功能 | 事前確認及真機留項 |
+| --- | --- | --- |
+| A 已實作，可安排真機 | 首頁 → 即時物件辨識、左中右及開關；本機固定問答、文字後備；導覽期間鏡頭辨識及各自語音優先次序 | 保留現用模型；模型可跑不代表路上偵測率足夠。實測權限、佩戴方向、物件誤報、導航提示不被壓過。 |
+| A | 路線導航 → 搜尋目的地／地圖 → 戶外步行；收藏、最近；錄製及管理 → 戶外錄路、路標／錄音／備註、草稿、保存及重行 | iOS 使用 Apple MapKit 和位置服務，不依賴 Firebase 或 Android Google Routes；搜尋／算路需要可用網絡。失網／GPS 降級不可當成到達；核對復位、暫停及兩筆新 GPS 後續錄。 |
+| A | 路線導航 → 室內導航（已錄可達起點）→ 同層；錄製及管理 → 室內錄路、分叉、店門、補錄、樓層及升降機、封路管理 | 有向路網及草稿不作隱式回程。需要陪同者先錄路；核對雙路線共段、草稿重開、位置／面向不明時停提示。 |
+| A | AI 智能閱讀 → 原生拍攝／語音取景／相簿／補光 → 本機 OCR、朗讀、搜尋、分段與本機餐牌解析；語言、語速、辨識偏好、教學及本機資料設定 | 鏡頭拒絕可走相簿或重試，部分相片質素不足只讀原文，不猜價格。離線本機原文仍可用。 |
+| B 已有實作，需配置 | Google 登入、帳戶與緊急聯絡人、私有照片同意及回饋流程；場景描述 `describeScene` | iOS OAuth、Google provider、真機 DeviceCheck、規則、可信部署版本同上限待核實。不能以舊 App 可用或函式名稱存在作完成證據。 |
+| C 部分完成 | AI 理解物件問題、AI 餐牌分析／追問及相片閱讀追問 | 客戶端已接合，但本 repo 冇 `interpretRecognitionQuestion` 同 `analyzeMenu` 服務出口；後者多 schema 由同一 callable 處理。其他版本雲端可能已部署，不等於呢個版本已證實相容。確認部署來源、schema、上限前不開。 |
+| C | 自動戶外接室內、一次升降機跨層、方向未知時恢復；已知起點定位 | 模擬同層及跨一次升降機通過。未支持任意位置可靠開導航；入口或樓層／面向不確定便暫停。較早兩版本模擬報告的轉彎停滯、入口前過早暫停、衝突樓層 OCR、入口-only 仍見接續選項，均要用目前提交逐個重驗，不能由此次 UI 測試推定全部已解。 |
+| D 未作正式能力 | 自動室內錄路選圖、商場路網分享、未知障礙警報、可靠行走 LiDAR 距離、多次轉層；階段 F 新模型正式比較及替換 | 手動錄路照用；研究／診斷入口不作正式交付，唔阻塞 UI 測試。 |
+| E 只可真機驗證 | 真 VoiceOver 焦點順序／粵語清晰度、相機及補光／相簿／實物 OCR、定位與感測器真權限、Apple 地圖覆蓋與路線、發熱耗電、掉幀及時間 | 用一個安全受控場地，以陪同及平常助行工具實走 G/F → 同一升降機 → 3/F 兩間店；再驗失網、停步、相似出口及重啟，出錯不猜方向／不誤報到達。 |
+
+| 開關 | 候選值 | 判斷及依賴 |
+| --- | --- | --- |
+| `SCENE_DESCRIPTION_ENABLED` | false | 本 repo 有 `describeScene`，需相機在用、用戶選擇、Google 帳戶、DeviceCheck、asia-east2 函式、Secret Manager 中供應商 secret、服務啟用及試用限額。 |
+| `QUESTION_AI_ENABLED` | false | 本機固定問答保留；`interpretRecognitionQuestion` 不見本 repo 服務端導出，待核實部署版本。 |
+| `MENU_AI_ENABLED` | false | 保留本機 OCR／可核對分析；`analyzeMenu` 待核實，未驗 schema 或配額。 |
+| `MENU_QUESTION_AI_ENABLED` | false | 要先有 MENU_AI、已簽入及分析／問答服務；不單獨開。 |
+| `READING_AI_ENABLED` | false | 普通 OCR-first 不依賴它；後端已授權且同相 schema 可用後才另開。 |
+| `FIREBASE_ENABLED` | false | 舊本機設定檔格式可對齊：必需欄位存在、Bundle ID 匹配、URL scheme 與 iOS Client ID 相符；隔離候選無私密註冊設定或登入驗收。 |
+| `PHOTO_ONLY_READING_TRIAL` | false | 旧 trial JSON 會開相片模式及多項雲端功能；不沿用。相片模式會繞過本機 OCR-first。相關 FULL／DETAIL 試用及 APP_CHECK_DEBUG 亦關閉。 |
+
+- **服務與費用：** 配置範本、舊本機忽略檔同 repo 無部署證明。Release 使用 Apple DeviceCheck，不可用 debug token 代替。Scene 見伺服器 Google identity、App Check、白名單、每日／試用計數、預留 micro-USD 額度及不自動重試；程式有控制，不代表已部署上限、Google Cloud 帳單或 AI 供應商餘額已確認。規則及限額未取得實際唯讀證據，保持關閉。Cloud secret／API 私鑰、Provisioning、App Check token 不提交 Git。
+- **入口異常複檢：** 工程回歸涵蓋相機／語音拒絕、掉流後可重試、精確位置降級、錄路暫停／草稿和續錄、安全位置與面向核對、重開資料、OCR 離線及同相問答替身；不以測試替身代替權限、授權、後端或行人路的實測。步行搜尋依賴地圖服務，無網路時唔保證重新算路。
+- **集中候選：** 只做一個 `1.12.4 (38)` 未簽署 iOS Release，保留 `hk.pathguide.pathguide` 原 Bundle ID 所有條件齊備的本機能力；無自動登入、上傳或 AI 請求，未安裝。沿用相同 Bundle ID，日後簽署安裝有更新現有 App 風險，必須先由 Darr 確認並備份／選定裝機方式。
+- **實際裝機先欠：** Darr 確認測試及是否更新舊 App、備份路線與資料、Mac/Xcode 可用同 iPhone 15 Pro Max 連線信任及 Developer Mode、對應 Team 與開發簽署／provisioning、商場合法可測路線與 2 個店目的地。若要額外測雲端，再用私密方式配置或核對既有 Firebase iOS public client 設定、Google OAuth、DeviceCheck、部署函式及相容 schema、各項成本上限與測試帳號；唔好喺聊天／GitHub 貼密鑰。現階段毋須安裝、部署、覆蓋或刪除資料。
+
+**候選已建置及封存**　arm64 Release，1.12.4（38），`hk.pathguide.pathguide`，未簽署。核對七個確切編譯開關均為 false，配置無指定服務憑證，包內無 GoogleService-Info.plist 或 provisioning profile。壓縮包完整性通過；SHA-256：`722dff405a0b4f51bacb43d7c442573f12357f41d37137a6e32adf7c85b018bd`。使用替身、Firebase 關閉的場景專項 59 通過；本機 iOS Firebase 設定產生器 1 個單元測試通過。額外提交只增加此記錄，候選程式仍以 UI-7 `d774033` 為基準。
