@@ -16,6 +16,15 @@ import UIKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "PathGuideAppVersion") {
+      let channel = FlutterMethodChannel(name: "hk.pathguide/app_version", binaryMessenger: registrar.messenger())
+      channel.setMethodCallHandler { call, result in
+        guard call.method == "version" else { result(FlutterMethodNotImplemented); return }
+        let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
+        result("\(name)+\(build)")
+      }
+    }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "PathGuideNavigationPlugin") {
       NavigationPlugin.register(with: registrar)
     }

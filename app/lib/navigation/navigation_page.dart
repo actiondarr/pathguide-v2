@@ -593,11 +593,14 @@ class _NavigationPageState extends State<NavigationPage>
       _feedback.context = {
         if (fix != null &&
             fix.usable(navigationNow(), const NavigationRules())) ...{
-          'lat': fix.coordinate.latitude,
-          'lng': fix.coordinate.longitude,
           'accuracy': fix.accuracy,
         },
         'state': _nav.state.name,
+        'camera': _recognition.ready
+            ? 'ready'
+            : _recognition.requested
+            ? 'startingOrUnavailable'
+            : 'stopped',
         if (_nav.state == NavigationState.navigating)
           'segment': _nav.progress?.stepIndex,
       };

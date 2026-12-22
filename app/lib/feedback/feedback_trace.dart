@@ -21,6 +21,7 @@ class FeedbackTrace {
   Map<String, Object?> context = const {};
   int? _utterance;
   int _sequence = 0;
+  final _segments = <Object, int>{};
   bool _closed = false;
   Timer? _expiry;
 
@@ -32,6 +33,7 @@ class FeedbackTrace {
     _expiry?.cancel();
     _expiry = null;
     _events.clear();
+    _segments.clear();
     _utterance = null;
     _speechText = null;
     context = const {};
@@ -53,7 +55,10 @@ class FeedbackTrace {
         'kind': kind,
         ...context,
         ...details,
-      },
+        if ((details['segment'] ?? context['segment'])
+            case final Object segment)
+          'segment': _segments.putIfAbsent(segment, () => _segments.length + 1),
+      }..removeWhere((key, _) => key == 'lat' || key == 'lng'),
     ));
     if (_events.length > maxEvents) _events.removeAt(0);
     _expiry ??= Timer.periodic(const Duration(seconds: 5), (timer) {
@@ -94,12 +99,18 @@ class FeedbackTrace {
 
   FeedbackDraft snapshot() {
     _prune();
+    final captured = now().toUtc();
     return FeedbackDraft(
       feedbackId(),
       mode,
-      now().toUtc(),
+      captured,
       List.unmodifiable(
-        _events.map((e) => Map<String, Object?>.unmodifiable(e.data)),
+        _events.map(
+          (e) => Map<String, Object?>.unmodifiable({
+            ...e.data,
+            'offsetMs': e.time.difference(captured).inMilliseconds,
+          }),
+        ),
       ),
     );
   }

@@ -48,11 +48,28 @@ class _CaptureFeedbackButtonState extends State<CaptureFeedbackButton> {
   bool _saving = false;
   Future<void> _save() async {
     if (_saving || !widget.trace.settings.feedbackEnabled) return;
-    final draft = widget.trace.snapshot(), settings = widget.trace.settings;
+    widget.trace.event('marked');
+    final captured = widget.trace.snapshot(), settings = widget.trace.settings;
     setState(() => _saving = true);
     String message;
     try {
       final store = await (widget.openStore ?? FeedbackStore.open)();
+      String version = 'unknown';
+      try {
+        version =
+            await const MethodChannel('hk.pathguide/app_version')
+                .invokeMethod<String>('version') ??
+            'unknown';
+      } catch (_) {
+        // Simulator/widget tests without this native channel remain usable.
+      }
+      final draft = FeedbackDraft(
+        captured.id,
+        captured.mode,
+        captured.savedAt,
+        captured.events,
+        version: version,
+      );
       await store.save(draft);
       message = _locations(draft).isNotEmpty
           ? _label(
@@ -185,6 +202,39 @@ class _FeedbackPageState extends State<FeedbackPage>
     }
   });
 
+  Future<void> _export(FeedbackDraft draft) async {
+    final payload = const JsonEncoder.withIndent('  ')
+        .convert(anonymousFeedback(draft));
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(t('覆核匿名紀錄', 'Review anonymous record')),
+        content: SingleChildScrollView(child: SelectableText(payload)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(t('取消', 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(t('複製匿名紀錄', 'Copy anonymous record')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await Clipboard.setData(ClipboardData(text: payload));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            t('已複製匿名紀錄，未送出。', 'Anonymous record copied. Not sent.'),
+          ),
+        ),
+      );
+    }
+  }
+
   Future<void> _listen(String text) async {
     if (MediaQuery.accessibleNavigationOf(context)) {
       if (MediaQuery.supportsAnnounceOf(context)) {
@@ -225,6 +275,7 @@ class _FeedbackPageState extends State<FeedbackPage>
           draft.mode,
           draft.savedAt,
           draft.events,
+          version: draft.version,
           audio: clip?.encoded,
           photo: draft.photo,
         ),
@@ -243,6 +294,7 @@ class _FeedbackPageState extends State<FeedbackPage>
         draft.mode,
         draft.savedAt,
         draft.events,
+        version: draft.version,
         audio: draft.audio,
         photo: base64Encode(photo),
       ),
@@ -298,6 +350,8 @@ class _FeedbackPageState extends State<FeedbackPage>
               Text(
                 draft.mode == 'recognition'
                     ? t('即時辨識', 'Live recognition')
+                    : draft.mode == 'indoorNavigation'
+                    ? t('室內導航', 'Indoor navigation')
                     : t('戶外導航', 'Outdoor navigation'),
               ),
               if (_locations(draft).isNotEmpty)
@@ -365,6 +419,10 @@ class _FeedbackPageState extends State<FeedbackPage>
                     child: Text(t('選擇附圖', 'Choose photo')),
                   ),
               ],
+              OutlinedButton(
+                onPressed: _busy ? null : () => _export(draft),
+                child: Text(t('匯出匿名紀錄', 'Export anonymous record')),
+              ),
               if (!draft.sent && widget.transport != null)
                 FilledButton(
                   onPressed: _busy

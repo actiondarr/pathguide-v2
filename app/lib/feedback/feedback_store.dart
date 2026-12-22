@@ -21,12 +21,14 @@ class FeedbackDraft {
     this.audio,
     this.photo,
     this.sent = false,
+    this.version = 'unknown',
   });
   final String id, mode;
   final DateTime savedAt;
   final List<Map<String, Object?>> events;
   final String? audio, photo;
   final bool sent;
+  final String version;
   factory FeedbackDraft.fromMap(Map<String, dynamic> map) => FeedbackDraft(
     map['id'] as String,
     map['mode'] as String,
@@ -37,6 +39,7 @@ class FeedbackDraft {
     audio: map['audio'] as String?,
     photo: map['photo'] as String?,
     sent: map['sent'] as bool? ?? false,
+    version: map['version'] as String? ?? 'unknown',
   );
   Map<String, Object?> toMap() => {
     'id': id,
@@ -46,6 +49,40 @@ class FeedbackDraft {
     'audio': audio,
     'photo': photo,
     'sent': sent,
+    'version': version,
+  };
+}
+
+/// Deliberately limited export; excludes free speech, photos, audio,
+/// coordinates, dates and persistent identifiers, even for old drafts.
+Map<String, Object?> anonymousFeedback(FeedbackDraft draft) {
+  const fields = [
+    'kind',
+    'state',
+    'camera',
+    'segment',
+    'accuracy',
+    'utterance',
+  ];
+  final segments = <Object, int>{};
+  return {
+    'schema': 1,
+    'version': draft.version,
+    'mode': draft.mode,
+    'events': [
+      for (final event in draft.events)
+        {
+          'offsetMs':
+              event['offsetMs'] ??
+              (DateTime.tryParse(event['at']?.toString() ?? '')
+                  ?.difference(draft.savedAt)
+                  .inMilliseconds),
+          for (final key in fields)
+            if (event[key] != null && key != 'segment') key: event[key],
+          if (event['segment'] case final Object segment)
+            'segment': segments.putIfAbsent(segment, () => segments.length + 1),
+        },
+    ],
   };
 }
 
@@ -160,6 +197,7 @@ class FeedbackStore {
           current.mode,
           current.savedAt,
           current.events,
+          version: current.version,
           audio: current.audio,
           photo: current.photo,
           sent: true,

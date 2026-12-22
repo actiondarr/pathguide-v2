@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:pathguide/route_memory/route_audio_note_dialog.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/feedback/feedback_page.dart';
 import 'package:pathguide/feedback/feedback_store.dart';
@@ -21,6 +23,56 @@ Future<void> _waitFor(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  testWidgets('optional microphone denial and cancellation never apply audio', (
+    tester,
+  ) async {
+    final channel = RouteNoteAudio.channel;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      if (call.method == 'start') throw PlatformException(code: 'permission');
+      return null;
+    });
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      ),
+    );
+    var applied = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) => RouteAudioNoteDialog(
+                  markName: 'Feedback',
+                  initial: null,
+                  translate: (_, en) => en,
+                  apply: (_) {
+                    applied = true;
+                    return true;
+                  },
+                ),
+              ),
+              child: const Text('Add note'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Add note'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Start recording'));
+    await tester.pumpAndSettle();
+    expect(find.text('Allow microphone access in Settings.'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(applied, isFalse);
+    expect(find.byType(AlertDialog), findsNothing);
+  });
   test(
     'opt-in ring keeps the earlier actual utterance, and disabling clears it',
     () async {
@@ -46,7 +98,10 @@ void main() {
           .where((event) => event['kind'] == 'started')
           .single;
       expect(spoken['text'], '左轉');
-      expect(spoken['segment'], 2);
+      expect(spoken['segment'], 1);
+      expect(spoken.containsKey('lat'), isFalse);
+      expect(spoken.containsKey('lng'), isFalse);
+      expect(spoken['offsetMs'], -7000);
       expect(
         draft.events
             .where((e) => e['kind'] == 'voiceOverSubmitted')
@@ -61,6 +116,37 @@ void main() {
       trace.queue('舊提示');
       now = now.add(const Duration(seconds: 46));
       expect(trace.snapshot().events, isEmpty);
+    },
+  );
+
+  test(
+    'anonymous export strips legacy sensitive details and remaps segments',
+    () {
+      final legacy = FeedbackDraft(
+        'private-id',
+        'outdoorReplay',
+        DateTime.utc(2026),
+        [
+          {
+            'kind': 'location',
+            'at': '2026-01-01T00:00:00Z',
+            'lat': 22.3,
+            'lng': 114.1,
+            'text': 'private address',
+            'segment': 'private-segment',
+            'accuracy': 5,
+          },
+        ],
+        audio: 'private-audio',
+        photo: 'private-photo',
+        version: '1.12.4+44',
+      );
+      final exported = anonymousFeedback(legacy);
+      expect(exported.toString(), isNot(contains('private')));
+      expect(exported.toString(), isNot(contains('22.3')));
+      expect(exported.toString(), contains('segment: 1'));
+      expect(exported.toString(), contains('offsetMs: 0'));
+      expect(exported['version'], '1.12.4+44');
     },
   );
 
@@ -173,7 +259,7 @@ void main() {
       trace.playback(TtsPlaybackEvent.completed);
       await tester.pump(const Duration(seconds: 4));
       await tester.tap(capture);
-      const saved = '回饋連定位已存喺手機，未送出。';
+      const saved = '回饋已存喺手機，未送出。';
       await _waitFor(tester, find.text(saved));
       final notice = tester.getSemantics(find.text(saved));
       expect(notice.flagsCollection.isLiveRegion, isTrue);
@@ -185,21 +271,47 @@ void main() {
       await tester.tap(find.text('待處理回饋'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
-      final pending = find.text('只存喺手機，未送出。包含定位。');
+      final pending = find.text('只存喺手機，未送出。');
       await _waitFor(tester, pending);
       expect(find.text('待送出'), findsNothing);
       expect(find.textContaining('收件服務未開通'), findsOneWidget);
-      expect(find.bySemanticsLabel(RegExp('未送出。包含定位')), findsOneWidget);
+      expect(find.bySemanticsLabel(RegExp('只存喺手機，未送出。')), findsOneWidget);
       await tester.tap(pending);
       await tester.pumpAndSettle();
       expect(find.text('向左轉'), findsOneWidget);
       expect(find.text('App 已開始播報'), findsOneWidget);
-      expect(find.text('查看定位及路段紀錄'), findsOneWidget);
-      await tester.tap(find.text('查看定位及路段紀錄'));
+      expect(find.text('查看定位及路段紀錄'), findsNothing);
+      await tester.ensureVisible(find.text('匯出匿名紀錄'));
+      await tester.tap(find.text('匯出匿名紀錄'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('定位 22.3, 114.1'), findsOneWidget);
-      await tester.tap(find.text('查看定位及路段紀錄'));
+      expect(find.text('覆核匿名紀錄'), findsOneWidget);
+      expect(find.textContaining('"accuracy": 5'), findsOneWidget);
+      expect(find.textContaining('22.3'), findsNothing);
+      await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = call.arguments['text'] as String;
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+      await tester.tap(find.text('匯出匿名紀錄'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('複製匿名紀錄'));
+      await tester.pumpAndSettle();
+      expect(copied, contains('"accuracy": 5'));
+      expect(copied, isNot(contains('22.3')));
+      expect(copied, isNot(contains('向左轉')));
       expect(find.text('確認送出'), findsNothing);
       expect(find.text('刪除回饋'), findsOneWidget);
       expect(find.textContaining('已送出'), findsNothing);
@@ -208,6 +320,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('確認'));
       await _waitFor(tester, find.text('暫無已保存回饋。'));
+      trace.clear();
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(seconds: 4));
     },
@@ -287,6 +400,7 @@ void main() {
       expect(deliveries, [deliveries.first, deliveries.first]);
       expect(send, findsNothing);
       expect(find.text('Delete feedback'), findsOneWidget);
+      trace.clear();
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(seconds: 4));
     },

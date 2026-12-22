@@ -1014,7 +1014,10 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
             now.difference(_lastFeedbackFrame!) >=
                 const Duration(seconds: 1))) {
       _lastFeedbackFrame = now;
-      _feedback.event('detection', {'summary': summary});
+      _feedback.event('detection', {
+        'summary': summary,
+        'camera': 'freshFrame',
+      });
     }
 
     // **不再按阈值过滤**：阈值已在来源内部生效（原生侧丢弃低分框，

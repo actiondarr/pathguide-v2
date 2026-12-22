@@ -23,6 +23,8 @@ import '../route_memory/route_observation_source.dart';
 import '../navigation/navigation_help.dart';
 import '../navigation/route_speech.dart';
 import '../settings/app_settings.dart';
+import '../feedback/feedback_page.dart';
+import '../feedback/feedback_trace.dart';
 import '../tts/flutter_tts_speaker.dart';
 import 'mall_camera.dart';
 import 'mall_map.dart';
@@ -71,6 +73,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     shopId: widget.shopId,
   );
   late final _camera = widget.sharedCamera ?? MallCamera();
+  late final _feedback = FeedbackTrace(settings, 'indoorNavigation');
   bool _entered = false, _invalidRoute = false;
   bool get _recognize => settings.recognitionForTrip(widget.recognize);
   bool _foreground = true;
@@ -161,6 +164,10 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     await stopSpeech();
   }
 
+  @override
+  void onSpeechSubmitted(String message, {required bool voiceOver}) =>
+      _feedback.submitted(message, voiceOver: voiceOver);
+
   Future<void> _output(String text) async {
     if (!mounted || !speechAllowed) return;
     _usingTts = !MediaQuery.accessibleNavigationOf(context);
@@ -213,6 +220,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       cantoneseOnly: settings.language == AppLanguage.chinese,
       language: settings.language,
       speechRate: settings.speechSpeed.rate,
+      onPlaybackEvent: _feedback.playback,
     );
     settings.addListener(_settingsChanged);
     _vision.addListener(_visionChanged);
@@ -225,6 +233,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
 
   @override
   void dispose() {
+    _feedback.dispose();
     _recoveryFocus.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _timer.cancel();
@@ -424,6 +433,13 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   void _refresh({bool force = false}) {
     final next = _navigation.cue;
     if (!mounted || (!force && next == _displayCue)) return;
+    _feedback.context = {
+      'state': next.kind.name,
+      'camera': _camera.status.name,
+      if (_navigation.passageToReport != null)
+        'segment': _navigation.passageToReport,
+    };
+    _feedback.event('state');
     final oldDirection = _displayCue.direction;
     setState(() => _displayCue = next);
     if (oldDirection != null && next.kind == MallCueKind.checking) {
@@ -773,6 +789,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                 ),
                 child: Text(t('重聽上次確認位置', 'Repeat last confirmed position')),
               ),
+            if (settings.feedbackEnabled)
+              CaptureFeedbackButton(trace: _feedback),
             if (report != null)
               OutlinedButton(
                 onPressed: () {

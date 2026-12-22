@@ -679,12 +679,13 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     _replay!.fix(fix, now, wallTime);
     if (settings.feedbackEnabled) {
       _feedback.context = {
-        if (usableOutdoorFix(fix, now, wallTime)) ...{
-          'lat': fix.coordinate.latitude,
-          'lng': fix.coordinate.longitude,
-          'accuracy': fix.accuracy,
-        },
+        if (usableOutdoorFix(fix, now, wallTime)) ...{'accuracy': fix.accuracy},
         'state': _replay!.state.name,
+        'camera': _vision.ready
+            ? 'ready'
+            : _vision.requested
+            ? 'startingOrUnavailable'
+            : 'stopped',
         'segment': _replay!.matchedSegment,
       };
       _feedback.event('location');
