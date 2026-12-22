@@ -338,9 +338,9 @@ private final class RouteWalkingSamples {
 /// Schedule the next read only after delivery, so slow inference cannot build a queue.
 final class RouteObjectTask {
   typealias Detect = (CVPixelBuffer, Int) throws -> ([IOSDetection], Double)
-  typealias Load = (String, [Int], Float) throws -> (Int, Int, Detect)
-  static func load(path: String, ids: [Int], threshold: Float) throws -> (Int, Int, Detect) {
-    let model = try IOSObjectModel(path: path, ids: ids, threads: 2)
+  typealias Load = (String, [Int], Float, [String: Any]?) throws -> (Int, Int, Detect)
+  static func load(path: String, ids: [Int], threshold: Float, tensorContract: [String: Any]? = nil) throws -> (Int, Int, Detect) {
+    let model = try IOSObjectModel(path: path, ids: ids, threads: 2, tensorContract: tensorContract)
     return (model.modelClassCount, model.inputSize, { pixels, rotation in
       let (_, _, _, boxes, ms) = try model.detect(pixels, rotation: rotation, threshold: threshold)
       return (boxes, ms)
@@ -619,13 +619,15 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
           let path = args["model"] as? String, let ids = args["classIds"] as? [NSNumber],
           let threshold = (args["threshold"] as? NSNumber)?.floatValue,
           (0...1).contains(threshold) else { result(["loaded": false]); return }
+    let tensorContract = args["tensorContract"] as? [String: Any]
+    if args["tensorContract"] != nil && tensorContract == nil { result(["loaded": false]); return }
     let task = RouteObjectTask(id: token, epoch: context.epoch,
       after: mailbox.snapshot(epoch: context.epoch)?.sequence ?? 0)
     objects = task
     let load = loadObjects
     objectQueue.async { [weak task] in
       guard let task else { DispatchQueue.main.async { result(["loaded": false]) }; return }
-      let loaded = try? load(path, ids.map(\.intValue), threshold)
+      let loaded = try? load(path, ids.map(\.intValue), threshold, tensorContract)
       DispatchQueue.main.async { [weak self] in
         guard let self, self.objects === task, let (count, side, detect) = loaded else {
           result(["loaded": false]); return

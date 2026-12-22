@@ -1,5 +1,5 @@
 {
-  "version": 6,
+  "version": 7,
   "note": "类别顺序即 YOLO 标签索引。**索引已冻结**：后续新增类别只能追加到末尾，不得重排——YOLO 标签按索引存储，重排会让已标注数据全部错位。",
   "history": [
     {
@@ -31,6 +31,11 @@
       "version": 6,
       "date": "2026-10-19",
       "change": "按用戶要求，中文名稱「扶梯」統一改為「扶手電梯」（含戶外／商場名稱）；類別 ID、英文名稱及模型映射不變。"
+    },
+    {
+      "version": 7,
+      "date": "2026-12-22",
+      "change": "G1.7-F3 雙模型試驗：純追加 id 52–56；既有索引、英文名稱、類型和標註不變。三類引路磚保留獨立類別，語音可合稱。"
     }
   ],
   "id_stability": {
@@ -498,6 +503,46 @@
       "name_zh": "上樓梯",
       "group": "footbridge",
       "priority": "P0",
+      "announced": true
+    },
+    {
+      "id": 52,
+      "name_en": "temporary_barrier",
+      "name_zh": "臨時路障",
+      "group": "obstacle",
+      "priority": "P1",
+      "announced": true
+    },
+    {
+      "id": 53,
+      "name_en": "tactile_directional_tiles",
+      "name_zh": "方向性引路磚",
+      "group": "guide",
+      "priority": "P1",
+      "announced": true
+    },
+    {
+      "id": 54,
+      "name_en": "tactile_positional_tiles",
+      "name_zh": "定位引路磚",
+      "group": "guide",
+      "priority": "P1",
+      "announced": true
+    },
+    {
+      "id": 55,
+      "name_en": "tactile_warning_tiles",
+      "name_zh": "警示引路磚",
+      "group": "guide",
+      "priority": "P1",
+      "announced": true
+    },
+    {
+      "id": 56,
+      "name_en": "fixed_pole",
+      "name_zh": "固定桿",
+      "group": "obstacle",
+      "priority": "P1",
       "announced": true
     }
   ],

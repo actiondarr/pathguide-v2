@@ -45,17 +45,25 @@ class ModelClassMapping {
       return (localId >= 0 && localId < kNumClasses) ? localId : null;
     }
     if (localId < 0 || localId >= ids.length) return null;
-    return ids[localId];
+    return ids[localId] >= 0 ? ids[localId] : null;
   }
 
   /// 该模型无法识别的类别数（界面上要写明，否则会被当成模型坏了）。
-  int get unsupportedClassCount => kNumClasses - modelClassCount;
+  Set<int> get enabledIds => identity
+      ? {for (var i = 0; i < modelClassCount; i++) i}
+      : ids.where((id) => id >= 0).toSet();
+  int get unsupportedClassCount => kNumClasses - enabledIds.length;
 
   /// 给界面用的一句话说明。
   String describe() {
     if (identity) return '多類模型：$modelClassCount 類，直接對應類別表';
-    final names = ids.map((id) => labelOf(id)?.nameZh ?? 'id$id').join('、');
-    return '模型 $modelClassCount 類（$names），映射到項目類別表；'
+    final names = enabledIds
+        .map((id) => labelOf(id)?.nameZh ?? 'id$id')
+        .join('、');
+    final countText = enabledIds.length == modelClassCount
+        ? '模型 $modelClassCount 類'
+        : '模型 $modelClassCount 類，啟用 ${enabledIds.length} 類';
+    return '$countText（$names），映射到項目類別表；'
         '其餘 $unsupportedClassCount 個類別不會出框（未採集數據，非故障）';
   }
 }

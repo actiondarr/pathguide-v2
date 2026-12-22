@@ -11,10 +11,14 @@ target = ROOT / 'app/lib/vision/labels.dart'
 current = target.read_text()
 header = current[:current.index('const List<Label> kLabels')]
 rows = []
+# Existing generic App display wording; do not imply a detected push/pull
+# direction. This was already intentionally present in the runtime label.
+runtime_zh = {18: '門'}
 for item in classes:
     values = [f"    id: {item['id']},"]
     for key, field in [('nameEn','name_en'),('nameZh','name_zh'),('group','group'),('priority','priority')]:
-        values.append(f"    {key}: {json.dumps(item[field], ensure_ascii=False)},")
+        value = runtime_zh.get(item['id'], item[field]) if field == 'name_zh' else item[field]
+        values.append(f"    {key}: {json.dumps(value, ensure_ascii=False)},")
     values.append(f"    announced: {str(item['announced']).lower()},")
     rows.append('  Label(\n' + '\n'.join(values) + '\n  ),')
 footer = f'''\n];

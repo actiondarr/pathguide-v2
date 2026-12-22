@@ -109,6 +109,7 @@ abstract final class VisionKeys {
   /// `resolveMapping()` 会先校验长度与取值，`scripts/export_tflite.py`
   /// 也在导出时交叉核对。
   static const String classIds = 'classIds';
+  static const String tensorContract = 'tensorContract';
 
   // ---- detect 入参 ----
   /// 帧的原始像素字节。Android 为 **NV21**（`Uint8List`，长度 = w*h*3/2）。

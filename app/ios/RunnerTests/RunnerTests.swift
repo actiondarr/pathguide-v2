@@ -514,7 +514,7 @@ class RunnerTests: XCTestCase {
     let plugin = RouteCameraPlugin(messenger: NavigationTestMessenger(),
       coordinator: CameraCoordinator(), driver: driver, authorization: { .authorized },
       now: { CMTime(seconds: 100, preferredTimescale: 1000) },
-      loadObjects: { _, _, _ in
+      loadObjects: { _, _, _, _ in
         (10, 640, { _, rotation in
           XCTAssertEqual(rotation, 90)
           entered.fulfill()
@@ -572,7 +572,7 @@ class RunnerTests: XCTestCase {
     let plugin = RouteCameraPlugin(messenger: NavigationTestMessenger(),
       coordinator: CameraCoordinator(), driver: driver, authorization: { .authorized },
       now: { CMTime(seconds: 100, preferredTimescale: 1000) },
-      loadObjects: { _, ids, threshold in
+      loadObjects: { _, ids, threshold, _ in
         XCTAssertEqual(ids, [7])
         XCTAssertEqual(threshold, 0.3, accuracy: 0.001)
         return (1, 640, { _, _ in
@@ -1489,6 +1489,110 @@ class RunnerTests: XCTestCase {
       IOSYoloDecoder.nonMaximumSuppression(doubled, iouThreshold: 0.45, maximum: 100).count,
       1
     )
+  }
+
+  func testPilotRawContractRejectsUnknownShapeEncodingAndMapping() throws {
+    for spec in [IOSObjectModelContract.primary, IOSObjectModelContract.auxiliary] {
+      XCTAssertNotNil(try IOSObjectModelContract.resolve(path: spec.file, ids: spec.ids, wire: spec.wire))
+      XCTAssertThrowsError(try IOSObjectModelContract.resolve(path: spec.file, ids: spec.ids, wire: nil))
+      XCTAssertThrowsError(try IOSObjectModelContract.resolve(path: "unknown.tflite", ids: spec.ids, wire: spec.wire))
+      var wrongIDs = spec.ids; wrongIDs[0] = 0
+      XCTAssertThrowsError(try IOSObjectModelContract.resolve(path: spec.file, ids: wrongIDs, wire: spec.wire))
+      let invalidChanges: [(String, Any)] = [
+        ("outputShape", [1, 300, 6]), ("end2end", true),
+        ("coordinateUnits", "pixels"), ("inputType", "int8"),
+        ("inputLayout", "NHWC"), ("nms", "embedded")
+      ]
+      for (key, value) in invalidChanges {
+        var changed = spec.wire; changed[key] = value
+        XCTAssertThrowsError(try IOSObjectModelContract.resolve(path: spec.file, ids: spec.ids, wire: changed), key)
+      }
+      XCTAssertNoThrow(try spec.validateTensors(input: spec.inputShape, output: spec.outputShape,
+        inputCount: 1, outputCount: 1, inputBytes: 1 * 3 * 640 * 640 * 4,
+        outputBytes: (spec.ids.count + 4) * 8400 * 4))
+      XCTAssertThrowsError(try spec.validateTensors(input: spec.inputShape, output: [1,300,6],
+        inputCount: 1, outputCount: 1, inputBytes: 1 * 3 * 640 * 640 * 4, outputBytes: 7200))
+      XCTAssertThrowsError(try spec.validateTensors(input: spec.inputShape, output: spec.outputShape,
+        inputCount: 1, outputCount: 2, inputBytes: 1 * 3 * 640 * 640 * 4,
+        outputBytes: (spec.ids.count + 4) * 8400 * 4))
+    }
+  }
+
+  func testPilotRawDecoderMapped18AndCOCOArgmaxBeforeDisabledFilter() {
+    let primary = IOSObjectModelContract.primary.ids
+    let anchors = primary.count
+    var raw = [Float32](repeating: 0, count: anchors * (primary.count + 4))
+    for i in 0..<anchors {
+      raw[i] = [0.2, 0.5, 0.8][i % 3]
+      raw[anchors + i] = 0.5
+      raw[2 * anchors + i] = 0.10
+      raw[3 * anchors + i] = 0.20
+      raw[(4 + i) * anchors + i] = 0.9
+    }
+    let mapped = IOSYoloDecoder.decode(values: raw, anchors: anchors, classes: primary.count,
+      transposed: false, threshold: 0.3, inputSize: 640, sourceWidth: 640, sourceHeight: 320,
+      scaledWidth: 640, scaledHeight: 320, padX: 0, padY: 160, classIds: primary, validateRawScores: true)
+    XCTAssertEqual(mapped.detections.map(\.id), primary)
+    for (i, box) in mapped.detections.enumerated() {
+      XCTAssertEqual(box.cx, [0.2, 0.5, 0.8][i % 3], accuracy: 0.0001)
+      XCTAssertEqual(box.cy, 0.5, accuracy: 0.0001)
+      XCTAssertEqual(box.width, 0.10, accuracy: 0.0001)
+      XCTAssertEqual(box.height, 0.40, accuracy: 0.0001)
+    }
+
+    let auxiliary = IOSObjectModelContract.auxiliary.ids
+    let a = 5
+    var coco = [Float32](repeating: 0, count: (80 + 4) * a)
+    for i in 0..<a {
+      coco[i] = i == 1 ? 0.8 : 0.2
+      coco[a + i] = 0.5
+      coco[2 * a + i] = 0.12
+      coco[3 * a + i] = 0.20
+    }
+    coco[4 * a + 0] = 0.95         // person
+    coco[5 * a + 1] = 0.90         // bicycle
+    coco[4 * a + 2] = 0.85         // lower person score
+    coco[(4 + 2) * a + 2] = 0.99   // car wins, must be discarded
+    coco[4 * a + 3] = 0.85         // overlapping person
+    coco[4 * a + 4] = 0.99
+    coco[(4 + 79) * a + 4] = .nan  // invalid disabled score, no false person
+    let decoded = IOSYoloDecoder.decode(values: coco, anchors: a, classes: 80,
+      transposed: false, threshold: 0.3, inputSize: 640, sourceWidth: 640, sourceHeight: 640,
+      scaledWidth: 640, scaledHeight: 640, padX: 0, padY: 0, classIds: auxiliary, validateRawScores: true)
+    XCTAssertEqual(decoded.detections.map(\.id), [6,11,6])
+    XCTAssertEqual(decoded.invalidByReason["score_out_of_range"], 1)
+    XCTAssertEqual(IOSYoloDecoder.nonMaximumSuppression(decoded.detections, iouThreshold: 0.45, maximum: 100).map(\.id), [6,11])
+    let invalid = IOSYoloDecoder.decode(values: [0.5], anchors: a, classes: 80,
+      transposed: false, threshold: 0.3, inputSize: 640, sourceWidth: 640, sourceHeight: 640,
+      scaledWidth: 640, scaledHeight: 640, padX: 0, padY: 0, classIds: auxiliary, validateRawScores: true)
+    XCTAssertTrue(invalid.detections.isEmpty)
+    XCTAssertEqual(invalid.invalidByReason["invalid_tensor_size"], 1)
+  }
+
+  func testPilotSanitizedAssetsLoadAndDecodeOnSimulator() throws {
+    let base = Bundle.main.bundleURL.appendingPathComponent("Frameworks/App.framework/flutter_assets/assets/models")
+    let synthetic = try gradientBuffer(width: 8, height: 6, fullRange: true)
+    for spec in [IOSObjectModelContract.primary, IOSObjectModelContract.auxiliary] {
+      let url = base.appendingPathComponent(spec.file)
+      let manifestURL = url.deletingPathExtension().appendingPathExtension("json")
+      let manifest = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
+      let wire = try XCTUnwrap(manifest["tensorContract"] as? [String: Any])
+      let ids = try XCTUnwrap(manifest["modelClassIds"] as? [Int])
+      XCTAssertEqual(ids, spec.ids)
+      XCTAssertThrowsError(try IOSObjectModel(path: url.path, ids: ids, threads: 2))
+      let model = try IOSObjectModel(path: url.path, ids: ids, threads: 2, tensorContract: wire)
+      XCTAssertEqual(model.inputSize, 640)
+      XCTAssertEqual(model.modelClassCount, ids.count)
+      XCTAssertEqual(model.anchorCount, 8400)
+      XCTAssertFalse(model.transposed)
+      let (prepared, output, decoded, candidates, ms) = try model.detect(synthetic, rotation: 90, threshold: 0.3)
+      XCTAssertEqual(prepared.values.count, 640 * 640 * 3)
+      XCTAssertEqual(output.count, (ids.count + 4) * 8400)
+      XCTAssertTrue(output.allSatisfy { $0.isFinite })
+      XCTAssertTrue(output.dropFirst(4 * 8400).allSatisfy { (0...1).contains($0) })
+      XCTAssertTrue(candidates.allSatisfy { ids.contains($0.id) && $0.id >= 0 })
+      print("F3_PILOT_NATIVE synthetic-only file=\(spec.file) output=\(output.count) decoded=\(decoded.detections.count) kept=\(candidates.count) ms=\(ms)")
+    }
   }
 
   func testBundledModelShape() throws {

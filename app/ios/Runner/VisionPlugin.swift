@@ -2,6 +2,7 @@ import AVFoundation
 import CoreVideo
 import CoreImage
 import CoreMotion
+import CryptoKit
 import Flutter
 import TensorFlowLiteC
 import UIKit
@@ -482,10 +483,15 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
       return
     }
     let ids = (args["classIds"] as? [NSNumber])?.map(\.intValue) ?? []
+    let tensorContract = args["tensorContract"] as? [String: Any]
+    if args["tensorContract"] != nil && tensorContract == nil {
+      result(["loaded": false, "error": "未知模型張量契約"])
+      return
+    }
     inferenceQueue.async { [weak self] in
       guard let self else { return }
       do {
-        let next = try IOSObjectModel(path: path, ids: ids, threads: 4)
+        let next = try IOSObjectModel(path: path, ids: ids, threads: 4, tensorContract: tensorContract)
         self.interpreter = next
         self.modelPath = path
         self.inputSize = next.inputSize
@@ -821,22 +827,94 @@ private final class VisionPreviewFactory: NSObject, FlutterPlatformViewFactory {
   }
 }
 
+/// Pinned raw output ABI of the two independently verified experimental
+/// F2 exports. A known basename without its explicit wire contract fails
+/// closed. No filename, class count or tensor dimensions guess end-to-end.
+struct IOSObjectModelContract {
+  let file: String
+  let bytes: Int
+  let sha256: String
+  let ids: [Int]
+  let inputShape = [1, 3, 640, 640]
+  var outputShape: [Int] { [1, ids.count + 4, 8400] }
+
+  static let primary = IOSObjectModelContract(
+    file: "yolo26s-pathguide.tflite", bytes: 38210415,
+    sha256: "54b0d0e2bcf2acff2bff1909ff47f3abd88042cfe796f677d87a7ee790fece04",
+    ids: [7, 8, 9, 24, 1, 49, 52, 26, 13, 31, 4, 53, 54, 55, 16, 18, 20, 56])
+  static let auxiliary = IOSObjectModelContract(
+    file: "yolo26n-coco.tflite", bytes: 9957943,
+    sha256: "de28c62bcf07c70553e4252f236343d83ed8298bb63d5289e428247a6b74e7d1",
+    ids: [6, 11] + Array(repeating: -1, count: 78))
+
+  var wire: [String: Any] {
+    ["inputShape": inputShape, "inputLayout": "NCHW", "inputColor": "RGB",
+     "inputType": "float32", "inputNormalization": "divide_255", "letterboxFill": 114,
+     "outputShape": outputShape, "outputLayout": "NCA", "outputType": "float32",
+     "outputEncoding": "raw_xywh_class_scores", "coordinateUnits": "normalized",
+     "objectness": false, "end2end": false, "nms": "external_class_aware",
+     "nmsIou": 0.45, "nmsMaximum": 100, "disabledClassId": -1]
+  }
+
+  static func resolve(path: String, ids: [Int], wire: [String: Any]?) throws -> IOSObjectModelContract? {
+    let file = URL(fileURLWithPath: path).lastPathComponent
+    let known = [primary, auxiliary].first { $0.file == file }
+    guard let contract = known else {
+      if wire != nil || ids.contains(where: { $0 < 0 }) {
+        throw VisionError.runtime("未知模型張量契約")
+      }
+      return nil  // existing legacy path without experimental wire contract
+    }
+    guard let wire, ids == contract.ids,
+          NSDictionary(dictionary: wire).isEqual(to: contract.wire) else {
+      throw VisionError.runtime("試驗模型映射或張量契約不符")
+    }
+    return contract
+  }
+
+  func validateFile(path: String) throws {
+    let data = try Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe)
+    guard data.count == bytes,
+          SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == sha256 else {
+      throw VisionError.runtime("試驗模型檔案雜湊或大小不符")
+    }
+  }
+
+  func validateTensors(input: [Int], output: [Int], inputCount: Int, outputCount: Int,
+                       inputBytes: Int, outputBytes: Int) throws {
+    guard inputCount == 1, outputCount == 1,
+          input == inputShape, output == outputShape,
+          inputBytes == inputShape.reduce(1, *) * MemoryLayout<Float32>.size,
+          outputBytes == outputShape.reduce(1, *) * MemoryLayout<Float32>.size else {
+      throw VisionError.runtime("試驗模型張量形狀或數量不符")
+    }
+  }
+}
+
 /// Camera independent. One serial inference queue owns each runner.
 final class IOSObjectModel {
   private let interpreter: TFLiteModelRunner
   let inputSize, modelClassCount, anchorCount, channels: Int
   let transposed: Bool
   private let classIds: [Int]
+  private let pilotContract: IOSObjectModelContract?
   var bufferState: String {
     "input=\(interpreter.inputByteCount)B output=\(interpreter.outputByteCount)B"
   }
 
-  init(path: String, ids: [Int], threads: Int32) throws {
+  init(path: String, ids: [Int], threads: Int32, tensorContract: [String: Any]? = nil) throws {
+    let contract = try IOSObjectModelContract.resolve(path: path, ids: ids, wire: tensorContract)
+    // The bundled asset was already verified by the Dart model cache; also
+    // enforce the exact artifact at this native boundary before allocation.
+    try contract?.validateFile(path: path)
     let next = try TFLiteModelRunner(modelPath: path, threadCount: threads)
+    try contract?.validateTensors(input: next.inputShape, output: next.outputShape,
+      inputCount: next.inputTensorCount, outputCount: next.outputTensorCount,
+      inputBytes: next.inputByteCount, outputBytes: next.outputByteCount)
     let output = next.outputShape
     let layout = try IOSModelInputLayout(shape: next.inputShape)
     guard output.count == 3 else { throw VisionError.badOutputShape(output) }
-    let count = min(output[1], output[2]) - 4
+    let count = contract?.ids.count ?? (min(output[1], output[2]) - 4)
     guard count > 0 else { throw VisionError.badOutputShape(output) }
     guard ids.isEmpty || ids.count == count else {
       throw VisionError.badClassMap(expected: count, actual: ids.count)
@@ -844,10 +922,11 @@ final class IOSObjectModel {
     interpreter = next
     inputSize = layout.side
     modelClassCount = count
-    anchorCount = max(output[1], output[2])
+    anchorCount = contract?.outputShape[2] ?? max(output[1], output[2])
     channels = count + 4
-    transposed = output[1] > output[2]
+    transposed = contract == nil && output[1] > output[2]
     classIds = ids
+    pilotContract = contract
   }
 
   func detect(_ pixelBuffer: CVPixelBuffer, rotation: Int, threshold: Float32) throws
@@ -876,7 +955,8 @@ final class IOSObjectModel {
       scaledHeight: prepared.scaledHeight,
       padX: prepared.padX,
       padY: prepared.padY,
-      classIds: classIds
+      classIds: classIds,
+      validateRawScores: pilotContract != nil
     )
     let candidates = IOSYoloDecoder.nonMaximumSuppression(
       decoded.detections,
@@ -1075,7 +1155,8 @@ enum IOSYoloDecoder {
     scaledHeight: Int,
     padX: Int,
     padY: Int,
-    classIds: [Int]
+    classIds: [Int],
+    validateRawScores: Bool = false
   ) -> IOSDecodeResult {
     var detections: [IOSDetection] = []
     var topScore: Float32 = 0
@@ -1083,7 +1164,19 @@ enum IOSYoloDecoder {
     var invalid = 0
     var invalidSample: String?
     var reasons: [String: Int] = [:]
+    guard anchors > 0, classes > 0, classes <= Int.max - 4,
+          (classIds.isEmpty || classIds.count == classes),
+          inputSize > 0, scaledWidth > 0, scaledHeight > 0 else {
+      return IOSDecodeResult(detections: [], maximumScore: 0, minimumScore: 0,
+        invalidCount: 1, invalidSample: "invalid_tensor_layout",
+        invalidByReason: ["invalid_tensor_layout": 1], stats: "invalid tensor layout")
+    }
     let stride = classes + 4
+    guard anchors <= values.count / stride, values.count == anchors * stride else {
+      return IOSDecodeResult(detections: [], maximumScore: 0, minimumScore: 0,
+        invalidCount: 1, invalidSample: "invalid_tensor_size",
+        invalidByReason: ["invalid_tensor_size": 1], stats: "invalid tensor size")
+    }
 
     func value(anchor: Int, channel: Int) -> Float32 {
       transposed ? values[anchor * stride + channel] : values[channel * anchors + anchor]
@@ -1092,13 +1185,26 @@ enum IOSYoloDecoder {
     for anchor in 0..<anchors {
       var bestClass = -1
       var bestScore = -Float32.greatestFiniteMagnitude
+      var validScores = true
       for classIndex in 0..<classes {
         let score = value(anchor: anchor, channel: 4 + classIndex)
+        if validateRawScores && (!score.isFinite || !(0...1).contains(score)) {
+          validScores = false
+        }
         if score > topScore { topScore = score }
         if score < minimumScore { minimumScore = score }
         if score > bestScore { bestScore = score; bestClass = classIndex }
       }
-      if bestScore < threshold { continue }
+      if !validScores {
+        invalid += 1; reasons["score_out_of_range", default: 0] += 1
+        if invalidSample == nil { invalidSample = "invalid raw class score at anchor \(anchor)" }
+        continue
+      }
+      if bestScore < threshold || bestClass < 0 { continue }
+      // Argmax runs across all channels, including disabled COCO classes.
+      // Do not let a lower-scoring person/bicycle replace a disabled winner.
+      let appId = classIds.isEmpty ? bestClass : classIds[bestClass]
+      if appId < 0 { continue }
       let cx = value(anchor: anchor, channel: 0)
       let cy = value(anchor: anchor, channel: 1)
       let width = value(anchor: anchor, channel: 2)
@@ -1128,7 +1234,6 @@ enum IOSYoloDecoder {
       let x2 = min(1, max(0, ((cx + width / 2) * side - Float32(padX)) / Float32(scaledWidth)))
       let y2 = min(1, max(0, ((cy + height / 2) * side - Float32(padY)) / Float32(scaledHeight)))
       if x2 <= x1 || y2 <= y1 { continue }
-      let appId = classIds.isEmpty ? bestClass : classIds[bestClass]
       detections.append(IOSDetection(
         id: appId,
         score: bestScore,
@@ -1238,6 +1343,8 @@ final class TFLiteModelRunner {
 
   let inputShape: [Int]
   let outputShape: [Int]
+  let inputTensorCount: Int
+  let outputTensorCount: Int
   let inputByteCount: Int
   let outputByteCount: Int
 
@@ -1296,6 +1403,8 @@ final class TFLiteModelRunner {
       TfLiteModelDelete(createdModel)
       throw VisionError.runtime("目前只支援 Float32 輸入與輸出張量")
     }
+    inputTensorCount = Int(TfLiteInterpreterGetInputTensorCount(createdInterpreter))
+    outputTensorCount = Int(TfLiteInterpreterGetOutputTensorCount(createdInterpreter))
     inputShape = Self.shape(of: UnsafePointer(input))
     outputShape = Self.shape(of: output)
     inputByteCount = TfLiteTensorByteSize(input)

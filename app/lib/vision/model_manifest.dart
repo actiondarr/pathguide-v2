@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'labels.dart';
 import 'model_class_map.dart';
+import 'pilot_model_contract.dart';
 
 /// 模型清单：**模型下发的单位不是单个 .tflite 文件，而是"模型 + 它的类别映射"**。
 ///
@@ -43,6 +44,7 @@ class ModelManifest {
     this.sha256,
     this.trainedAt,
     this.map50,
+    this.pilotSpec,
   });
 
   /// 清单格式版本。将来字段变了要升版本，**旧 App 读新清单必须报错而不是忽略未知字段**。
@@ -69,6 +71,8 @@ class ModelManifest {
 
   final String? trainedAt;
   final double? map50;
+  final PilotModelSpec? pilotSpec;
+  Map<String, Object>? get tensorContract => pilotSpec?.tensorContract;
 
   /// 转成映射对象。清单已校验过，所以这里一定成功。
   ModelClassMapping toMapping() => ModelClassMapping(
@@ -81,9 +85,14 @@ class ModelManifest {
   /// 给界面/日志用的一句话。
   String describe() {
     final names = modelClassIds
+        .where((id) => id >= 0)
         .map((id) => labelOf(id)?.nameZh ?? 'id$id')
         .join('、');
-    return '模型清單 $version：$modelClassCount 類（$names），'
+    final count =
+        pilotSpec == null || toMapping().enabledIds.length == modelClassCount
+        ? '$modelClassCount 類'
+        : '$modelClassCount 類輸出，啟用 ${toMapping().enabledIds.length} 類';
+    return '模型清單 $version：$count（$names），'
         '輸入 $inputSize'
         '${map50 != null ? "，mAP50 ${map50!.toStringAsFixed(3)}" : ""}';
   }
@@ -124,9 +133,30 @@ ManifestParseResult parseModelManifest(String text) {
 
   int? asInt(Object? v) => v is int ? v : (v is num ? v.toInt() : null);
   final format = asInt(raw['format']);
+  if (format == 2) {
+    final spec = PilotModelSpec.forFile(raw['file']);
+    if (spec == null ||
+        !spec.matchesManifest(raw) ||
+        spec.classIds.where((id) => id >= 0).any((id) => labelOf(id) == null)) {
+      return const ManifestParseResult.fail('模型清單 format=2 未知或不符合已驗證嘅試驗模型契約');
+    }
+    return ManifestParseResult.ok(
+      ModelManifest(
+        format: 2,
+        version: spec.version,
+        file: spec.file,
+        modelClassCount: spec.classIds.length,
+        modelClassIds: spec.classIds,
+        inputSize: 640,
+        bytes: spec.bytes,
+        sha256: spec.sha256,
+        pilotSpec: spec,
+      ),
+    );
+  }
   if (format != 1) {
     return ManifestParseResult.fail(
-      '模型清單 format=$format，本版 App 只認 format=1。'
+      '模型清單 format=$format，本版 App 只認 format=1 或指定已驗證 format=2。'
       '（格式變了必須報錯，不能忽略未知字段繼續跑）',
     );
   }
@@ -138,6 +168,9 @@ ManifestParseResult parseModelManifest(String text) {
   final file = raw['file'];
   if (file is! String || file.isEmpty) {
     return ManifestParseResult.fail('模型清單缺 file');
+  }
+  if (PilotModelSpec.forFile(file) != null) {
+    return const ManifestParseResult.fail('指定試驗模型必須使用已驗證 format=2 契約');
   }
   final inputSize = asInt(raw['inputSize']);
   if (inputSize == null || inputSize <= 0) {

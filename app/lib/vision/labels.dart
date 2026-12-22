@@ -445,10 +445,50 @@ const List<Label> kLabels = <Label>[
     priority: "P0",
     announced: true,
   ),
+  Label(
+    id: 52,
+    nameEn: "temporary_barrier",
+    nameZh: "臨時路障",
+    group: "obstacle",
+    priority: "P1",
+    announced: true,
+  ),
+  Label(
+    id: 53,
+    nameEn: "tactile_directional_tiles",
+    nameZh: "方向性引路磚",
+    group: "guide",
+    priority: "P1",
+    announced: true,
+  ),
+  Label(
+    id: 54,
+    nameEn: "tactile_positional_tiles",
+    nameZh: "定位引路磚",
+    group: "guide",
+    priority: "P1",
+    announced: true,
+  ),
+  Label(
+    id: 55,
+    nameEn: "tactile_warning_tiles",
+    nameZh: "警示引路磚",
+    group: "guide",
+    priority: "P1",
+    announced: true,
+  ),
+  Label(
+    id: 56,
+    nameEn: "fixed_pole",
+    nameZh: "固定桿",
+    group: "obstacle",
+    priority: "P1",
+    announced: true,
+  ),
 ];
 
 /// 項目類別表大小；模型的輸出類別數另由模型清單聲明。
-const int kNumClasses = 52;
+const int kNumClasses = 57;
 
 /// 播報優先級順序。
 const List<int> kAnnouncementOrder = <int>[
@@ -493,6 +533,11 @@ const List<int> kAnnouncementOrder = <int>[
   36,
   48,
   49,
+  52,
+  53,
+  54,
+  55,
+  56,
   37,
   38,
   39,

@@ -13,6 +13,10 @@ String appText(String text, AppLanguage language) {
   for (final part in text.split('、')) {
     final region = FrameRegion.values.firstWhere((r) => part.startsWith(r.zh));
     final name = part.substring(region.zh.length);
+    if (name == '引路磚') {
+      translated.add('${region.en}tactile paving');
+      continue;
+    }
     final label = kLabels.where((l) => l.nameZh == name).firstOrNull;
     if (label == null) {
       translated.clear();

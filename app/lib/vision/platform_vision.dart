@@ -8,6 +8,7 @@ import 'dart:async';
 import 'dart:ui' show Size;
 
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 
 import '../route_memory/route_observation_source.dart';
 import 'detection.dart';
@@ -102,7 +103,7 @@ class PlatformVision implements VisionSource {
   /// 模型输出维度（原始，未偏移）。单类模型这里是 1，多类模型是 24。
   int get modelClassCount => _modelClassCount;
 
-  /// 传给原生的类别 id 偏移（0 表示不偏移）。
+  /// Enabled app IDs only; the native wire mapping retains all output slots.
   List<int> get classIds => _classIds;
 
   /// 模型输入边长。
@@ -190,6 +191,14 @@ class PlatformVision implements VisionSource {
     }
     final manifest = parsed.manifest!;
     if (_disposed) return cancelled;
+    if (manifest.pilotSpec != null &&
+        (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS)) {
+      return const VisionSourceStatus(
+        ok: false,
+        message: '模型清單有問題',
+        error: '呢個試驗模型契約暫時只支援 iOS。',
+      );
+    }
 
     // Load once with the declared mapping. An unmapped warm-up interpreter can
     // emit local indices (0/5) as legacy app IDs (entrance/railing).
@@ -198,10 +207,12 @@ class PlatformVision implements VisionSource {
     if (!ok) {
       return VisionSourceStatus(ok: false, message: '模型未加載', error: _loadError);
     }
-    final mapping = resolveMapping(
-      modelClassCount: _modelClassCount,
-      declared: manifest.modelClassIds,
-    );
+    final mapping = manifest.pilotSpec != null
+        ? manifest.toMapping()
+        : resolveMapping(
+            modelClassCount: _modelClassCount,
+            declared: manifest.modelClassIds,
+          );
     if (mapping == null ||
         _modelClassCount != manifest.modelClassCount ||
         _inputSize != manifest.inputSize) {
@@ -211,9 +222,8 @@ class PlatformVision implements VisionSource {
         error: '模型尺寸、類別數或映射不符，已停止輸出辨識結果。',
       );
     }
-    _acceptedClassIds = mapping.identity
-        ? {for (var i = 0; i < _modelClassCount; i++) i}
-        : mapping.ids.toSet();
+    _acceptedClassIds = mapping.enabledIds;
+    _classIds = List.unmodifiable(_acceptedClassIds);
     _ready = true;
     return VisionSourceStatus(
       ok: true,
@@ -317,7 +327,7 @@ class PlatformVision implements VisionSource {
   /// Only a validated model may be paired with the manifest class IDs.
   Future<bool> _loadModel(ModelManifest manifest) async {
     final classIds = manifest.modelClassIds;
-    _classIds = classIds;
+    _classIds = List.unmodifiable(classIds.where((id) => id >= 0));
     final String filePath;
     try {
       final dir = await _method.invokeMethod<String>(VisionMethods.modelDir);
@@ -340,6 +350,7 @@ class PlatformVision implements VisionSource {
       final args = <String, Object>{
         VisionKeys.model: filePath,
         VisionKeys.classIds: classIds,
+        VisionKeys.tensorContract: ?manifest.tensorContract,
         if (routeFeed != null) VisionKeys.threshold: _threshold,
       };
       final reply = routeFeed != null

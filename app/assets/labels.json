@@ -1,7 +1,7 @@
 {
   "generated_from": "configs/classes.json",
   "note": "由 scripts/gen_dart_labels.py 生成，請勿手工編輯。",
-  "num_classes": 52,
+  "num_classes": 57,
   "announcement_order": [
     0,
     1,
@@ -44,6 +44,11 @@
     36,
     48,
     49,
+    52,
+    53,
+    54,
+    55,
+    56,
     37,
     38,
     39,
@@ -482,6 +487,46 @@
       "name_zh": "上樓梯",
       "group": "footbridge",
       "priority": "P0",
+      "announced": true
+    },
+    {
+      "id": 52,
+      "name_en": "temporary_barrier",
+      "name_zh": "臨時路障",
+      "group": "obstacle",
+      "priority": "P1",
+      "announced": true
+    },
+    {
+      "id": 53,
+      "name_en": "tactile_directional_tiles",
+      "name_zh": "方向性引路磚",
+      "group": "guide",
+      "priority": "P1",
+      "announced": true
+    },
+    {
+      "id": 54,
+      "name_en": "tactile_positional_tiles",
+      "name_zh": "定位引路磚",
+      "group": "guide",
+      "priority": "P1",
+      "announced": true
+    },
+    {
+      "id": 55,
+      "name_en": "tactile_warning_tiles",
+      "name_zh": "警示引路磚",
+      "group": "guide",
+      "priority": "P1",
+      "announced": true
+    },
+    {
+      "id": 56,
+      "name_en": "fixed_pole",
+      "name_zh": "固定桿",
+      "group": "obstacle",
+      "priority": "P1",
       "announced": true
     }
   ]

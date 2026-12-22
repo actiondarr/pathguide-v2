@@ -148,7 +148,7 @@ class Announcer {
             '跳過：分數 ${score.toStringAsFixed(2)} 無效或低於播報門檻 ${minSpeakScore.toStringAsFixed(2)}',
           ),
         )..removeWhere((c) {
-          final reason = _rejectReason((c.label.id, c.region), now, force);
+          final reason = _rejectReason(_speechKey(c), now, force);
           if (reason == null) return false;
           _record(c.label, c.score, '-', now, '跳過：$reason');
           return true;
@@ -165,6 +165,16 @@ class Announcer {
       if (score != 0) return score;
       final id = a.label.id.compareTo(b.label.id);
       return id != 0 ? id : a.region.index.compareTo(b.region.index);
+    });
+    // F3 retains three ID-specific tactile tile detections for evaluation,
+    // but in automatic speech they are one category. Prefer the strongest
+    // centered observation after the normal sorting, never three utterances.
+    var tactileSeen = false;
+    candidates.removeWhere((c) {
+      if (!_isTactileTile(c.label)) return false;
+      if (tactileSeen) return true;
+      tactileSeen = true;
+      return false;
     });
     final selected = <FrameObject>[];
     for (final rank in [0, 1, 2]) {
@@ -189,7 +199,7 @@ class Announcer {
           final at = _clock();
           for (final c in selected) {
             if (delivered) {
-              _lastByRegion[(c.label.id, c.region)] = at;
+              _lastByRegion[_speechKey(c)] = at;
               _lastByRegion[(c.label.id, FrameRegion.unknown)] = at;
               _lastAny = at;
             }
@@ -214,6 +224,12 @@ class Announcer {
       reason: '待播報',
     );
   }
+
+  // Share a cooldown across all new tactile categories and regions. The
+  // chosen observable image-region is retained in the spoken text.
+  static (int, FrameRegion) _speechKey(FrameObject c) => _isTactileTile(c.label)
+      ? (53, FrameRegion.unknown)
+      : (c.label.id, c.region);
 
   String? _rejectReason((int, FrameRegion) key, DateTime now, bool force) {
     if (force) return null;
@@ -289,4 +305,7 @@ class Announcer {
 }
 
 /// Category only, independent of camera orientation.
-String announceTextFor(Label label) => label.nameZh;
+bool _isTactileTile(Label label) => const {53, 54, 55}.contains(label.id);
+
+String announceTextFor(Label label) =>
+    _isTactileTile(label) ? '引路磚' : label.nameZh;
