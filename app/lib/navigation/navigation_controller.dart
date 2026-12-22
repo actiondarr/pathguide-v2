@@ -214,11 +214,17 @@ class NavigationController extends ChangeNotifier {
       if ((place.id.startsWith('mall/') || place.id.startsWith('entrance/')) &&
           (found.polyline.isEmpty ||
               found.polyline.last.distanceTo(place.coordinate) >
-                  rules.arrivalRadius)) {
+                  rules.linkedEntranceRadius)) {
         throw const NavigationFailure('invalid_data', '步行路線未能到達已錄入口，請重新搜尋。');
       }
       route = found;
-      progress = RouteProgress(found, place.coordinate, rules: rules);
+      progress = RouteProgress(
+        found,
+        place.coordinate,
+        rules: rules,
+        linkedEntrance:
+            place.id.startsWith('mall/') || place.id.startsWith('entrance/'),
+      );
       if (begin) {
         final latest = await location.current();
         if (!_valid(generation)) return;

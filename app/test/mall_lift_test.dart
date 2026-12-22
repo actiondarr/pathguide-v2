@@ -100,6 +100,7 @@ void main() {
       String? id, {
       bool aligned = true,
       String sign = 'L7',
+      List<String>? signs,
       String? rival,
     }) {
       for (var i = 0; i < 2; i++) {
@@ -108,7 +109,7 @@ void main() {
           12,
           stationarySample: ++sample,
           aligned: aligned,
-          text: [sign],
+          text: signs ?? [sign],
           competesWith: rival,
         );
         expect(r.navigation.cue.direction, isNull);
@@ -120,6 +121,9 @@ void main() {
     reject(wait.endViewId);
     reject(other);
     reject(exit.viewId, sign: 'L6');
+    reject(exit.viewId, signs: ['L7', 'L6']);
+    reject(exit.viewId, signs: ['L7', 'G/F']);
+    reject(exit.viewId, signs: ['L7、L6']);
     reject(exit.viewId, aligned: false);
     reject(exit.viewId, rival: wait.endViewId);
     r.navigation.cameraPaused();

@@ -172,10 +172,11 @@ class LocationFix {
 /// Versioned engineering defaults, not an assertion of real-world GPS accuracy.
 class NavigationRules {
   const NavigationRules();
-  final int version = 1;
+  final int version = 2;
   final double maxAccuracy = 25, nearAccuracy = 15, advanceMetres = 5;
   final double advanceNotice = 50, nearNotice = 15, offRouteMetres = 35;
   final double arrivalRadius = 25, arrivalRemaining = 35;
+  final double linkedEntranceRadius = 12, linkedEntranceAccuracy = 10;
   final Duration maxAge = const Duration(seconds: 10),
       deviationTime = const Duration(seconds: 10),
       recalculateCooldown = const Duration(seconds: 30);

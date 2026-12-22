@@ -205,6 +205,9 @@ void main() {
                 body: NavigationPage(
                   settings: settings,
                   onFinished: () => finishedTrips++,
+                  onIndoor: english
+                      ? (_, _) => fail('Entrance-only cannot offer transfer.')
+                      : null,
                   controller: nav,
                   speech: gps.SilentSpeech(),
                   speaker: gps.RecordingNavigationSpeaker(),
@@ -263,6 +266,22 @@ void main() {
             find.textContaining('Indoor route unavailable'),
             findsOneWidget,
           );
+          await tapLabel(t, 'Start navigation');
+          approach(service);
+          service.now += const Duration(seconds: 4);
+          service.emit(194);
+          await t.pumpAndSettle();
+          expect(find.byType(MallGuidancePage), findsNothing);
+          expect(
+            spoken.any((word) => word.contains('continue indoors')),
+            isFalse,
+          );
+          await tapLabel(t, 'Confirm entrance and finish');
+          expect(find.text('Finish navigation'), findsOneWidget);
+          await t.pumpAndSettle();
+          await captureG15(t, 'g16-entrance-only-finish-en');
+          expect(find.text('完成導航'), findsNothing);
+          expect(find.textContaining('continue indoors'), findsNothing);
           await t.pumpWidget(const SizedBox());
           await t.pumpAndSettle();
           await t.runAsync(service.stream.close);
@@ -290,7 +309,30 @@ void main() {
         service.emit(0, accuracy: 26);
         await t.pumpAndSettle();
         expect(find.byType(MallGuidancePage), findsNothing);
-        approach(service);
+        for (final metres in [
+          0,
+          20,
+          40,
+          60,
+          80,
+          100,
+          120,
+          140,
+          160,
+          170,
+          176,
+          177,
+        ]) {
+          service.now += const Duration(seconds: 10);
+          service.emit(metres.toDouble());
+        }
+        await t.pumpAndSettle();
+        expect(find.byType(MallGuidancePage), findsNothing);
+        expect(nav.state, NavigationState.navigating);
+        for (final metres in [190, 194]) {
+          service.now += const Duration(seconds: 10);
+          service.emit(metres.toDouble());
+        }
         await waitFor(t, find.byType(MallGuidancePage));
         await waitFor(t, find.text('暫停室內導航'));
         expect(nav.state, NavigationState.paused);

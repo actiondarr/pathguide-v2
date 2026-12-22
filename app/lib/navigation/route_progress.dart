@@ -64,6 +64,7 @@ class RouteProgress {
     this.route,
     this.destination, {
     this.rules = const NavigationRules(),
+    this.linkedEntrance = false,
   }) : geometry = RouteGeometry(route.polyline) {
     var previous = 0.0;
     for (final step in route.steps) {
@@ -84,6 +85,15 @@ class RouteProgress {
   final WalkingRoute route;
   final Coordinate destination;
   final NavigationRules rules;
+  final bool linkedEntrance;
+  int get _lastGuidanceStep {
+    var last = route.steps.length - 1;
+    while (last > 0 && starts[last] >= geometry.length - 1) {
+      last--;
+    }
+    return last;
+  }
+
   final RouteGeometry geometry;
   final List<double> starts = [];
   final Set<String> _announced = {};
@@ -93,6 +103,7 @@ class RouteProgress {
       _arrivalEvidence = 0,
       _offEvidence = 0;
   Duration? _offSince, _lastAt, _lastObservation;
+  double? _previousAfterTurn;
   double along = 0;
   double get remaining => math.max(0, geometry.length - along);
   double get nextDistance => math.max(
@@ -106,10 +117,26 @@ class RouteProgress {
     return '${text.isEmpty ? '沿目前路線前進。' : text}${notice.isEmpty ? '' : ' $notice'}';
   }
 
-  String get instruction => _text(stepIndex);
+  bool _advanced = false;
+
+  String get instruction {
+    final step = route.steps[stepIndex];
+    final completedTurn =
+        _advanced &&
+        (step.maneuver.toUpperCase().contains('TURN') ||
+            RegExp(
+              r'^(?:(?:最後)?(?:左轉|右轉|掉頭|轉左|轉右)|(?:turn|bear|keep)\s+(?:slightly\s+)?(?:left|right)|make a u-turn)',
+              caseSensitive: false,
+            ).hasMatch(step.instructions.trim()));
+    if (!completedTurn) return _text(stepIndex);
+    final notice = step.notice.trim();
+    return '沿目前路線前進。${notice.isEmpty ? '' : ' $notice'}';
+  }
+
   String? get turnPrompt {
     final next = stepIndex + 1;
-    if (next >= starts.length) return null;
+    if (next > _lastGuidanceStep) return null;
+    if (_previousAfterTurn != null) return null;
     final confirmed = nextDistance <= rules.nearNotice
         ? _nearEvidence >= 2
         : nextDistance <= rules.advanceNotice &&
@@ -122,6 +149,7 @@ class RouteProgress {
   void resetEvidence() {
     _nextEvidence = _nearEvidence = _arrivalEvidence = _offEvidence = 0;
     _offSince = null;
+    _previousAfterTurn = null;
   }
 
   ProgressUpdate update(LocationFix fix, Duration now) {
@@ -133,6 +161,7 @@ class RouteProgress {
         fix.receivedAt -
         Duration(microseconds: (fix.ageSeconds * 1000000).round());
     if (_lastObservation != null && observation <= _lastObservation!) {
+      resetEvidence();
       return const ProgressUpdate(uncertain: true);
     }
     _lastObservation = observation;
@@ -141,6 +170,7 @@ class RouteProgress {
     final best = candidates.first;
     if (best.distance > math.max(rules.offRouteMetres, 2 * fix.accuracy)) {
       _nextEvidence = _nearEvidence = _arrivalEvidence = 0;
+      _previousAfterTurn = null;
       _offSince ??= now;
       _offEvidence++;
       return ProgressUpdate(
@@ -176,33 +206,56 @@ class RouteProgress {
     }
     _lastAt = now;
     along = math.max(along, selected.along);
-    String? advancedInstruction;
-    if (stepIndex + 1 < starts.length &&
-        selected.along >= starts[stepIndex + 1] + rules.advanceMetres) {
-      if (++_nextEvidence >= 2) {
-        stepIndex++;
-        _nextEvidence = _nearEvidence = 0;
-        advancedInstruction = instruction;
+    final turn = stepIndex + 1;
+    if (turn <= _lastGuidanceStep) {
+      final beyond = selected.along - starts[turn];
+      final previous = _previousAfterTurn;
+      if (beyond >= rules.advanceMetres) {
+        _nextEvidence++;
+      } else {
+        _nextEvidence = 0;
       }
-    } else {
-      _nextEvidence = 0;
+      final progressingOnNewLeg =
+          fix.accuracy <= 6 &&
+          selected.distance <= 3 &&
+          previous != null &&
+          beyond - previous >= 2 &&
+          beyond >= rules.advanceMetres;
+      _previousAfterTurn =
+          fix.accuracy <= 6 && selected.distance <= 3 && beyond >= 2.5
+          ? beyond
+          : null;
+      if (_nextEvidence >= 2 || progressingOnNewLeg) {
+        stepIndex++;
+        _advanced = true;
+        _nextEvidence = _nearEvidence = _arrivalEvidence = 0;
+        _previousAfterTurn = null;
+        return ProgressUpdate(message: instruction);
+      }
     }
-    if (remaining <= rules.arrivalRemaining &&
-        fix.coordinate.distanceTo(destination) <= rules.arrivalRadius) {
+    final approach = linkedEntrance
+        ? rules.linkedEntranceRadius
+        : rules.arrivalRemaining;
+    final radius = linkedEntrance
+        ? rules.linkedEntranceRadius
+        : rules.arrivalRadius;
+    if ((!linkedEntrance || fix.accuracy <= rules.linkedEntranceAccuracy) &&
+        stepIndex >= _lastGuidanceStep &&
+        geometry.length - selected.along <= approach &&
+        fix.coordinate.distanceTo(destination) <= radius) {
       if (++_arrivalEvidence >= 2) {
         return const ProgressUpdate(nearby: true, message: '已接近目的地，請確認入口。');
       }
     } else {
       _arrivalEvidence = 0;
     }
-    if (advancedInstruction != null) {
-      return ProgressUpdate(message: advancedInstruction);
-    }
     final next = stepIndex + 1;
-    if (next < starts.length) {
+    if (next <= _lastGuidanceStep) {
       if (nextDistance <= rules.nearNotice &&
           fix.accuracy <= rules.nearAccuracy) {
-        if (++_nearEvidence >= 2 && _announced.add('$next:near')) {
+        if (_previousAfterTurn == null &&
+            ++_nearEvidence >= 2 &&
+            _announced.add('$next:near')) {
           return ProgressUpdate(message: _turnText(next));
         }
       } else {

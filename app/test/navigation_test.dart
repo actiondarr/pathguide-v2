@@ -209,7 +209,7 @@ void main() {
         if (u.message != null) messages.add(u.message!);
       }
       expect(messages.where((text) => text.startsWith('約 ')), hasLength(2));
-      expect(messages.last, '左轉進入測試路');
+      expect(messages.last, '沿目前路線前進。');
       expect(p.stepIndex, 1);
     });
     test(
@@ -269,6 +269,42 @@ void main() {
         expect(p.stepIndex, 0);
       },
     );
+    test('an unresolved final turn blocks approach and arrival cues', () {
+      final r = WalkingRoute(
+        provider: MapProvider.apple,
+        id: 'last-turn',
+        polyline: [point(0), point(185), point(185, 15)],
+        steps: [
+          RouteStep(instructions: '前進', polyline: [point(0), point(185)]),
+          RouteStep(
+            instructions: '最後左轉',
+            polyline: [point(185), point(185, 15)],
+          ),
+        ],
+        distance: 200,
+        duration: 180,
+      );
+      final p = RouteProgress(r, point(185, 15));
+      var clock = 0;
+      ProgressUpdate at(double x, [double y = 0]) {
+        clock += 10;
+        return p.update(
+          fix(x, north: y, seconds: clock),
+          Duration(seconds: clock),
+        );
+      }
+
+      for (final x in [0, 20, 40, 60, 80, 100, 120, 140, 160, 170, 174, 175]) {
+        expect(at(x.toDouble()).nearby, isFalse);
+      }
+      expect(p.stepIndex, 0);
+      expect(at(185, 3).nearby, isFalse);
+      final turned = at(185, 6);
+      expect(turned.nearby, isFalse);
+      expect(p.stepIndex, 1);
+      expect(turned.message, '沿目前路線前進。');
+      expect(p.turnPrompt, isNull);
+    });
     test('final proximity is not an automatic completed session', () {
       final p = RouteProgress(route(), point(200));
       var nearby = false;
@@ -412,7 +448,7 @@ void main() {
         const Duration(seconds: 100),
       );
       expect(p.stepIndex, 1);
-      expect(confirmed.message, '左轉進入測試路');
+      expect(confirmed.message, '沿目前路線前進。');
     },
   );
   test('a short leg omits the fifty metre advance notice', () {

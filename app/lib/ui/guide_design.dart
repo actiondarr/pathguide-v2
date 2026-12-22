@@ -215,9 +215,16 @@ class GuideCameraStage extends StatelessWidget {
         final visibleTitle = Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            end,
-            Expanded(child: Center(child: title)),
-            ?help,
+            Flexible(
+              child: Align(alignment: Alignment.topLeft, child: end),
+            ),
+            Expanded(flex: 2, child: Center(child: title)),
+            if (help != null)
+              Flexible(
+                child: Align(alignment: Alignment.topRight, child: help!),
+              )
+            else
+              const Spacer(),
           ],
         );
         final bottom = Row(

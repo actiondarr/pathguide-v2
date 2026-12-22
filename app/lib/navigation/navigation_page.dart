@@ -113,6 +113,8 @@ class _NavigationPageState extends State<NavigationPage>
   final _recoveryFocus = FocusNode(debugLabel: 'outdoor guidance recovery');
   MallDestination? _target;
   MallGate? _gate;
+  bool get _entranceOnly => _via != null && _target == null;
+  bool get _manualIndoorAvailable => !_entranceOnly && widget.onIndoor != null;
   Place? _via;
   bool _crossing = false, _choosing = false;
   int _searchTicket = 0;
@@ -820,7 +822,7 @@ class _NavigationPageState extends State<NavigationPage>
         'Approaching entrance. Checking position and facing.',
       );
     }
-    if (widget.onIndoor == null) return fallback;
+    if (!_manualIndoorAvailable) return fallback;
     return [
       context.tr('已接近目的地，請自行確認入口。'),
       if (_indoor case final plan?) plan.summary,
@@ -854,7 +856,7 @@ class _NavigationPageState extends State<NavigationPage>
     final session = _nav.session;
     final confirmingArrival = _nav.canConfirmEntrance;
     final offerIndoor =
-        _target == null && widget.onIndoor != null && _nav.canConfirmEntrance;
+        _target == null && _manualIndoorAvailable && _nav.canConfirmEntrance;
     bool validEntrance() =>
         offerIndoor &&
         identical(session, _nav.session) &&
@@ -893,7 +895,11 @@ class _NavigationPageState extends State<NavigationPage>
               ),
             FilledButton(
               onPressed: () => Navigator.pop(context, _EndChoice.finish),
-              child: AppText(confirmingArrival ? '完成導航' : '確認結束'),
+              child: Text(
+                confirmingArrival
+                    ? _text('完成導航', 'Finish navigation')
+                    : context.tr('確認結束'),
+              ),
             ),
           ],
         ),
@@ -1361,7 +1367,7 @@ class _NavigationPageState extends State<NavigationPage>
       end: GuideRoundAction(
         icon: Icons.close,
         label: context.tr(
-          nearby ? (widget.onIndoor == null ? '確認入口並結束' : '核對入口或結束') : '結束導航',
+          nearby ? (!_manualIndoorAvailable ? '確認入口並結束' : '核對入口或結束') : '結束導航',
         ),
         size: GuideActionSize.compact,
         tone: GuideTone.secondary,

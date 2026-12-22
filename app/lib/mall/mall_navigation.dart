@@ -343,14 +343,65 @@ class MallNavigation {
     }
     String normalize(String text) =>
         text.trim().toUpperCase().replaceAll(RegExp(r'\s+'), '');
-    final words = frame.text.map(normalize).toSet();
+    // Distinguish explicit, standalone floor markers from shop-name fragments.
+    // A marker need not already exist in this recorded road graph to conflict.
+    String? floorKey(String text) {
+      final token = normalize(text);
+      if (const {
+        'G',
+        'GF',
+        'G/F',
+        'GROUND',
+        'GROUNDFLOOR',
+        '地下',
+        '地面',
+      }.contains(token)) {
+        return '0';
+      }
+      final basement = RegExp(r'^B([0-9]{1,3})(?:/F)?$').firstMatch(token);
+      if (basement != null) return '-${int.parse(basement[1]!)}';
+      final above = RegExp(
+        r'^(?:(?:L|F|LEVEL)([0-9]{1,3})(?:/F|F|樓|層)?|([0-9]{1,3})(?:/F|F|樓|層))$',
+      ).firstMatch(token);
+      return above == null
+          ? null
+          : int.parse((above[1] ?? above[2])!).toString();
+    }
+
+    Set<String> terms(Iterable<String> text) => {
+      for (final line in text) ...[
+        normalize(line),
+        ...RegExp(
+          r'(?:\b(?:LEVEL|L|F|B)\s+[0-9]{1,3}(?![0-9])|\b[0-9]{1,3}\s+(?:樓|層|/\s*F))',
+          caseSensitive: false,
+        ).allMatches(line).map((match) => normalize(match[0]!)),
+        ...line
+            .split(RegExp(r'[\s,，、;；|／]+'))
+            .map(normalize)
+            .where((part) => floorKey(part) != null),
+      ],
+    }..remove('');
+
+    final words = terms(frame.text);
     final target = normalize(lift.floorSign!);
-    final conflicting = _map.floors.values.any(
-      (f) =>
-          f.id != _map.shops[shopId]!.floorId &&
-          words.contains(normalize(f.label)),
-    );
-    if (conflicting || (words.isNotEmpty && !words.contains(target))) {
+    final expectedFloor = floorKey(target);
+    bool readsTarget(Set<String> words) =>
+        words.contains(target) ||
+        (expectedFloor != null &&
+            words.any((word) => floorKey(word) == expectedFloor));
+    final conflicting =
+        words.any((word) {
+          final observedFloor = floorKey(word);
+          return observedFloor != null &&
+              expectedFloor != null &&
+              observedFloor != expectedFloor;
+        }) ||
+        _map.floors.values.any(
+          (f) =>
+              f.id != _map.shops[shopId]!.floorId &&
+              words.contains(normalize(f.label)),
+        );
+    if (conflicting || (words.isNotEmpty && !readsTarget(words))) {
       _set(MallCueKind.checkExit);
       return;
     }
@@ -359,8 +410,7 @@ class MallNavigation {
         frame.capturedAt - prior.capturedAt > maximumFrameAge ||
         prior.stationarySample! >= frame.stationarySample! ||
         _stepsChanged(prior.walkingSteps, frame.walkingSteps) ||
-        !(words.contains(target) ||
-            prior.text.map(normalize).contains(target))) {
+        !(readsTarget(words) || readsTarget(terms(prior.text)))) {
       _set(MallCueKind.checkExit);
       return;
     }
