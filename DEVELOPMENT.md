@@ -399,3 +399,15 @@ UI-7 不更換模型，階段 F 比較不在此輪。真機待驗：相機權限
 - 留用原有完整 VoiceOver 操作名稱、定位誤差及復位資訊；真實相機預覽不換成 PDF 插畫。比對圖用測試路線同相機替身，中央黑色不代表 App 真機黑屏；PDF 裏面嘅示意操作列／手機外框不是 App 控制。實地對比真機焦點、相機及閱讀仍屬後續驗收。
 
 靜態分析零問題；Flutter 876 通過／8 項按預設旗標跳過／0 失敗，含 430×932 比例與按鈕次序、中英文 320×568 兩倍字測例、既有 G1.6 接續及 SOS 回歸。iOS 原生模擬器 71 通過、0 失敗。獨立未簽署候選 `1.12.4 (40)`、arm64、原 Bundle ID，七個開關仍關閉，無服務憑證及簽署設定入包。ZIP SHA-256：`4e5e67622cec8baae71fb0c2ecf4408a3714e33c8384e0121eb7ea041ce9f15d`。未裝機、未部署、未產生付費 AI 請求。
+
+### G1.6 後續　舊版 AI 服務核對及安全恢復
+
+2026-12-22，依 Darr 指示核對舊 App 私密本機配置、服務端原始碼與實際 Firebase Console（唯讀），保留 Build 40 及所有 G1.6/UI 邏輯。
+
+- 舊版私密 iOS 公用 client 配置欄位齊全，Firebase 專案 PathGuide-Dev、Bundle ID 和 Google OAuth callback 與此版本相符。Firebase Console 確認 Google provider Enabled。
+- Firebase Functions Dashboard 確認三個 v2 callable `describeScene`、`interpretRecognitionQuestion`、`analyzeMenu` 已部署於 asia-east2；24 小時請求均為 0。舊 repo 確有分開的條件部署入口及問答／餐牌實作，新 repo 未包含該兩項服務端來源。不可因部署名稱存在假定版本完全相同；例如 Dashboard 的 analyzeMenu timeout 40 秒，舊 checkout 的程式入口 75 秒，長問答供應商 timeout 60 秒，需另核對部署來源、schema 與實際服務。
+- **阻擋 AI 真正恢復：** Firebase App Check 的 iOS Bundle ID hk.pathguide.pathguide 顯示 Not registered。Release 只允許 Apple DeviceCheck，而不是舊 Profile 的 debug provider/token；故未啟用五個付費／雲端 AI flags。另需核實每項實際部署 UID 白名單、許可有效期、request/預算上限及 Secret Manager 綁定是否相容；舊程式有閘，但未確認實際值。不要貼秘密、不要偷偷部署或改權限。
+- 保留 OCR-first，`PHOTO_ONLY_READING_TRIAL=false`、photo detail/full trial、`APP_CHECK_DEBUG=false`。不得直接套用舊 scene.ios-trial 配置。本機辨識、固定問答及普通 OCR 按原樣。
+- 準備單獨 Firebase-only 未簽署候選：只開 `FIREBASE_ENABLED=true`，使用同一專案已有公用 iOS client 配置及回呼；其餘指定六個旗標保持 false。私密本機設定不提交，不帶舊 debug token 或供應商密鑰，不同於已恢復 AI。真機 Google 登入、DeviceCheck token、雲端功能和帳戶資料行為尚待驗證。未安裝、未部署、未向 AI 按量服務發請求。
+
+**Build 41 Firebase-only 工程候選（程式仍為 0cac8a0）**　靜態分析零問題；開 FIREBASE_ENABLED 但不載入真實 client 配置的完整 Flutter 回歸 876 通過、8 預設場景旗標跳過、0 失敗；場景旗標替身另測 59 通過。未重跑原生模擬器（本輪無原生程式修改）。使用已核對公用 client 配置建置 arm64 1.12.4（41）未簽署 iOS Release 75.4 MB；Bundle ID、Google callback、七旗標、無 debug token 及 ZIP 完整性均核對；SHA-256：`f5262ee1fdede59328d022fec76cc165bcfb85b78f2e1febdfcb8998dbf6cddb`。App Check 尚未註冊，保留 AI 關閉；不能把此包稱為 AI 已可用。
