@@ -8,7 +8,7 @@
 
 **只在整合完成後交付一個版本給使用者集中試用。** 0 至 F 由 Codex 在開發環境驗證，不逐階段要求接駁手機、裝機、錄影或實走。需要實體感測器的項目統一留到 [G2](#stage-g)。未經確認不安裝或覆蓋手機上的 App。
 
-**目前工作**　Dot 請由 [G1.7 裝機前整合](#g17) 接手，先核對手上進度。只在整合完成後安排 [G2 集中實走](#g2-field)。
+**目前工作**　[G1.7 裝機前整合](#g17) 可執行工程已完成，待主控獨立覆核及使用者另行確認簽署／安裝後才安排 [G2 集中實走](#g2-field)。
 
 **歷史基線 · 0 → A → B（已執行）** 在 [app/](app/) 重跑基線，保留現有 A／B、版本及隨附模型。先重現[導航辨識偏好](PRODUCT.md#camera)的差距再修正。其後按依賴繼續，毋須等使用者逐項試機。iOS 建置若受阻，記明原因，繼續可獨立驗證的工作。
 
@@ -58,7 +58,7 @@ flowchart TD
 
 ## G1.7　Dot 裝機前整合計劃
 
-**狀態　進行中。** 目標約一週完成一輪整合，交一個 iPhone 15 Pro Max 候選版做 [G2](#g2-field)。以胸前固定、頂部向上直放、繁中及英文介面、粵語及英文播報為準。同行者負責錄路，日常使用者選店一次，正常接續零按鍵。
+**狀態　可執行工程完成，待獨立覆核及 G2。** 目標約一週完成一輪整合，交一個 iPhone 15 Pro Max 候選版做 [G2](#g2-field)。以胸前固定、頂部向上直放、繁中及英文介面、粵語及英文播報為準。同行者負責錄路，日常使用者選店一次，正常接續零按鍵。
 
 **接手第一步**　只在 `actiondarr/pathguide-v2` 的 `g1-dot` 工作。核對遠端提交、本機未提交改動、現有 AI 工作和建置設定，保留進行中成果。讀 [產品流程](PRODUCT.md) 和 [架構](ARCHITECTURE.md)，對照實作與測試，已有功能補驗即可。不要重跑開發階段 0、另建分支或計劃、改舊庫、強推、合併或覆蓋資料。沿用現有共用相機、語音、路網和 UI。
 
@@ -104,6 +104,20 @@ flowchart TD
 - I｜`0d65707`：原 G1.6 177m/23m 門檻、未完成最後轉彎屏蔽接近提示、轉後重聽最新步驟、矛盾樓層及只到入口英文 Finish，保留實際 controller/linked walk 回放；同層/跨層正常零額外操作，接續取消、路網變更、臨時阻塞、熟路同意，及全套弱 GPS、權限、前後景、相機失位／恢復、OCR fallback、語音優先與英文/雙倍文字。新增同一已錄 West lift 兩店獨立 replay，從加密路網重開後 Cafe 右轉左側店門、Bakery 左轉右側店門，各由樓層/出口核實後才指路。新增測試與原 lift 矛盾證據驗釋 2/2；真機 VoiceOver 與實地 replay 留 G2。修正 mock 辨識「問一下」14pt 真字體 contrast 測試失敗，保持青色及佈局，16pt 粗體，真字體重測 tap target/語義/contrast 全通過。預設 Flutter 926/8/0（加兩店測試前）；實際 Flutter 截圖套 83/8/0、18 張（全測試替身，不是真機鏡頭）。原生全套首次兩輪 78/79：測試在模型載入前只生成一張影格，超過 stale/preview watchdog 規則而無結果；補上開相機後持續串流的載入前及載入後影格，不變更正式閘值，隔離第三輪 79/79、0 失敗。UI 截圖 ZIP SHA-256 `5f0323a5273b8aa233105009c7d7528119373e8f232cbf9c5307ed8b8ae24550`；只交用戶與主控。
 
 **J　交付條件**　逐項記錄完成、部分、受阻或待真機，附提交、比較連結、測試結果與跳過原因。跑靜態分析、完整 Flutter 回歸、iOS 原生測試及未簽署建置，交代未能執行項目。提供實際介面截圖並標明替身，列出候選版號、來源提交、開關、雜湊、舊路線相容性及 G2 欠項，交主控獨立覆核。錯誤指路、破壞資料或核心建置失敗時先修正。C／F／H 或雲端受阻可獨立列明，不得當作已完成。若超出一週，報告影響，不自行刪項。
+
+**J　2026-12-23 工程交付紀錄**　唯一集中真機試驗候選 `1.12.4 (45)`，iPhone 15 Pro Max / iOS arm64 私人 Profile 未簽署；產品程式來源 `a524f3a77dcb9fdab4770e6df2c5f37abd7f10dd`，其後只有 DEVELOPMENT.md 與測試截圖 viewport `d45cf44` 更新（沒有改產品 source）。[G1.7 原計劃至最終程式比較](https://github.com/actiondarr/pathguide-v2/compare/18c9983...a524f3a)。只推 g1-dot；未合併 main、未改舊庫。Build43/44 仍保留，44 是先前 mixed10 中途候選，唯一交付 45。主控獨立覆核及 G2 尚未完成。
+
+| 工程檢查 | 最終已核實 |
+| --- | --- |
+| 靜態／Flutter | `flutter analyze --no-pub` 零問題；完整預設 929 通過、8 預設場景跳過、0 失敗；`DUAL_MODEL_TRIAL_ENABLED=true` + 四 AI flags true、`FIREBASE_ENABLED=false` 替身全套 929/8/0。最終兩個 Swift freshness/route 修正在後續原生全套核對，Dart 產品 source 無再改。 |
+| iOS 原生 | Simulator RunnerTests 81/81、0 失敗，包含雙模型真實推理、控制時鐘雙組合併及連續過期降級、共享 preview、相鄰行人/單車/路障 NMS、地標優先；影格/性能為工程試驗。完整回歸前兩輪失敗及正式閘修正已列 F。 |
+| Flutter 實際介面 | 截圖套 dual=true 84 通過、8 場景跳過、0 失敗；額外兩個新模式以 430×932 直向 viewport 同一測試重過，20 張 portrait PNG（首頁、戶外、室內、錄路、設定、英文／雙倍字和正常試驗/回退）；測試替身並非 iPhone 實景。ZIP SHA-256 `ff823243d3df5923eba680c26148bd96d6866cdfcd6c971cb0140c99df572d2b` 私下交用戶/主控。 |
+| iOS 建置 | unsigned Release 45 123.4 MB、75.7s，dual=true 無私人 debug token/AI 密鑰參數；私人 unsigned Profile 45 133.4 MB、61.0s，arm64，未簽署（codesign 核對），實際 Info.plist 1.12.4/45 與原 Bundle ID 一致。既有 Firebase config 及 Google URL scheme 相符， camera/mic/motion/location permissions 存在。flutter_tts SPM 未支援警告不阻建置。 |
+| 45 設定 | DUAL_MODEL_TRIAL_ENABLED=true；FIREBASE_ENABLED=true；QUESTION_AI_ENABLED、MENU_AI_ENABLED、MENU_QUESTION_AI_ENABLED、READING_AI_ENABLED=true；SCENE_DESCRIPTION_ENABLED=false、PHOTO_ONLY_READING_TRIAL=false（本機 OCR 優先）；沿用已批准私人 App Check Profile token（確認存在，不顯示、不上傳），Release 不採私人認證。未發真 AI/後端請求或部署，Google 登入、App Check token 交換和後端實際回覆須 G2；場景未恢復，不能擴張批准配額。 |
+| 45 完整性 | Runner SHA-256 `188a2777c92ea289a478fb13f4b6da89b54def46c2641ebeb5b0d0c8451aec65`；App.framework/App `a922133c8eda84ac3a93b118b330818dd1d9f6763a8e0ab2655d0cd9c731264d`；bundle 正規排序 (每個相對檔名、byte count、SHA-256，symlink 另列目標) 摘要 `eaa1fe974ba18b50bb27b9848c612dd9c35b082d87e222d8a9d9fd4bde55564c`，188 檔 133,426,374 B。實際打包 mixed10 `a6366b71e3bd8c2cc1adff8e8777dac03b08f1dbbefd67422bddcfed42a2a4a0`、s/n 與 F3 SHA 一致。私人 token-bearing App 僅在用戶本機。 |
+| 舊資料 | 原版檔案保留、相同 Bundle ID，既有加密路網讀取/兩店 lift replay 及導航偏好回歸通過。未檢查/改動手機資料。裝前須另確認同 Team、provisioning、Keychain 群組，以及可用備份/回復方式；不能刪除 App、覆蓋舊資料或把未簽建置當直接可裝。 |
+
+**仍未完成或待真機**　C iOS Share Extension 未有 target／App Group／分享 provisioning，未獲 Apple 帳戶／能力改動批准，不假裝已可系統分享；目前貼上文字及完整地圖連結入口已具備。H 同圖 FeaturePrint 重複性實驗不過現行 gate，勿改門檻，保留人工覆核及實機取證。F9 正式領域標註、真機單車／路障同場、誤報漏報、胸前直放方向、熱度、掉幀、電量、定位干擾及回退，G2 集中實走；真機 VoiceOver、正常/失位/拒權限、跨樓層兩店、戶外→室內、熟路及 AI 授權逐一驗。沒有正式領域標註時可完成工程試驗但不得稱有效準確率或安全通行能力。G2 未開始。
 
 本計劃不新增部署、付費請求、上傳私人資料或安裝授權。整合前不用使用者逐項接手機。G2 後根據實走安排 G3 修正。橫放、倒掛、公開路網共享、LiDAR 及重寫定位留後續。
 
@@ -286,7 +300,7 @@ flowchart TD
 - [x] **F7　降級**　模擬載入失敗、過熱、延遲及中斷。先降頻，持續超負荷時切回已驗證可載入的 mixed10，清除舊結果並交代能力變化。回退失敗則明示辨識不可用。不可重開第二個鏡頭、清除目的地或跳過重新定位。
 - [x] **F8　離線回歸**　用相同獲准影格對照原始權重與匯出結果，另以 mixed10 核對共同類別及定位干擾。測空景、多人、單車與路障並存、遮擋、切換模式、失位恢復。記錄樣本數、左右錯誤、誤報漏報、延遲中位數及 P95、掉幀。沒有配對標註的項目列待驗，合成測試不可當準確度。附 Flutter、iOS 原生及建置證據。
   - F4–F7 `fe02920`：兩個模型使用同一既有相機及 route mailbox，交替推理、分別最低分數 .30/.45、同視角及 0.85 秒快照上限、類別 NMS、過期/方向/影格序號拒絕。溫度/持續延遲調度降頻並回退 mixed10，清新類別能力通知；問一下只用觀察到的類別，導航語音及地標優先。獨立/戶外/熟路/室內共用 PlatformVision；錄路及閱讀不新增常駐相機。新功能以 `DUAL_MODEL_TRIAL_ENABLED` 編譯開關（預設 false）。原生三個 focused 試驗通過（實際兩模型交替、同一 lease、過熱/載入失敗回退及地標優先）；雙模型開關 focused Flutter 7 通過。預設全套 926 通過、8 預設跳過、0 失敗，分析零問題。首次回歸重現固定問答在無最新結果時提示文案不符，修正保留原提示且不放寬過期證據，重測通過。舊全套 UI 替身在 dual=true 時模型讀取及 metadata 有未解 fixture 問題，故 F6 的全部新開關場景驗收未勾選。
-  - F8 離線證據：獨立 Linux CPU LiteRT 2.4.1，2 執行緒，7 輸入 × 8 重複 × 2 模型 = 112 次（2 warm-up/case）。s invoke P50/P95 155.10/215.12ms、總 162.32/229.49ms；n invoke 48.22/67.13ms、總 57.03/79.95ms。有限及可重複；s 非領域圖無門檻框；n 空/gradient/noise 無框、bus 四人 L,L,C,R，遮擋兩人 C,R，鏡像 R,R,C,L，雙圖七人 3L/1C/3R。原權重同圖 raw parity 見 F1–F2，原生同 gradient 三模型實跑及回退；沒有獨立領域標註/單車正樣本、同一批場景 mixed10 比對、實際掉幀率或手機效能，故 F8 部分完成，不能計準確率、FP/FN 或推斷實走。私有 evidence ZIP 已交用戶，未上傳私有模型測試材料。J 候選依計劃維持 mixed10，不把未完整驗證新模型當正式預設。
+  - F8 離線證據：獨立 Linux CPU LiteRT 2.4.1，2 執行緒，7 輸入 × 8 重複 × 2 模型 = 112 次（2 warm-up/case）。s invoke P50/P95 155.10/215.12ms、總 162.32/229.49ms；n invoke 48.22/67.13ms、總 57.03/79.95ms。有限及可重複；s 非領域圖無門檻框；n 空/gradient/noise 無框、bus 四人 L,L,C,R，遮擋兩人 C,R，鏡像 R,R,C,L，雙圖七人 3L/1C/3R。原權重同圖 raw parity 見 F1–F2，原生同 gradient 三模型實跑及回退；沒有獨立領域標註/單車正樣本、同一批場景 mixed10 比對、實際掉幀率或手機效能，故 F8 部分完成，不能計準確率、FP/FN 或推斷實走。私有 evidence ZIP 已交用戶，未上傳私有模型測試材料。當時 J 暫以 mixed10 保持可建置候選，不把未完整驗證新模型當正式預設；後續 F1–F8 工程 gate 完成後以 Build45 trial 取代，見下方續驗紀錄。
   - 2026-12-23 續驗 `d3e4c13`、`a524f3a`：最初 dual=true UI fixture 因跨假時計的 pilot manifest cache 及資源載入失敗，改用原 asset bytes、每測例清 cache、還原等候時間，SHA/大小/寫入正式驗證不變；原 fallback UI 斷言及 iOS route feed 真正模型路徑、20 類及舊序號/方向/工作拒絕已覆驗。支援全部四模式＋問答；F6 全套 dual=true 927/8/0、最後加狀態標記後預設和 dual+四 AI 替身（Firebase=false）各 929/8/0，分析零問題；真 UI 主結果區有中英雙模型試驗/回退能力提示、無新增按鍵，不搶導航語音。
   - F7 最初全套原生暴露兩項工程問題：若 capture→result 超過 0.85s 但模型 invoke 未超 0.7s，可能反覆過期不降級；修正過期亦計 load、連續超負荷退 mixed10，仍拒舊幀。無姿態 monitor 的負 epoch 每影格獨立，持續 preview 曾使單幀結果全部被誤判不同姿態；與獨立辨識一致，只准兩個負 epoch 的新鮮單幀，負 epoch 仍不融合；實際 AV camera 的姿態健康 monitor、已知轉向及旋轉拒絕仍維持。原生實際同模型及控制時計測 18→20 類同視角合併、失位撤回、兩個超時拒絕後 fallback 只報 10 類；持續共享 preview 一 lease 實測、熱度回退、無新增 camera，50 個 backlog callbacks 不換取舊結果，地標工作不阻塞。合成同位置單車/路障保留兩類，兩相鄰行人分開、重覆行人框去除；不作模型準確率。末輪原生 81/81、0 失敗。
   - F8 同一批 7 影格三模型重跑 168 次（每例 8 次，2 次 warm-up，Linux x86_64 LiteRT2.4.1 兩 CPU threads，與前 112 次不同 CPU 負載，不混算）：invoke P50/P95 s 250.40/288.87 ms、n 164.74/192.73 ms、mixed10 105.51/125.66 ms；總 P50/P95 s 259.05/303.79、n 179.09/215.18、mixed10 116.68/144.07ms。所有 raw 值有限，各例 8 次 deterministic。bus/遮擋/鏡像/雙圖 n 人框 4/2/4/7、mixed10 2/1/3/6；mixed10 漸層合成圖一右側交通錐框，s/n 無；空/噪音皆0；s 7 張非領域圖無框。證據 ZIP SHA-256 `5b2cd865b54c792d4dacf6e9e9cce2f75cdec1f8ba4719ff3b18597886828dc6` 已交用戶/主控（不含模型、圖片或私人設定）。無獨立完整領域配對標註或單車正樣本，不作 FP/FN/準確率，合成單車/路障只證工程合併；實際手機速度、掉幀率、方向、耗電、定位干擾與雙模型對比仍列 F9/G2。原計劃容許缺正式標註時完成可行工程；現已解除 F6 與 mixed10 baseline 受阻，F1–F8 工程 gate 通過，J 交唯一雙模型 trial 候選，mixed10 保留自動回退，不宣稱正式實地性能。
