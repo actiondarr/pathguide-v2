@@ -6,6 +6,7 @@ import 'package:pathguide/tts/announcer.dart';
 import 'package:pathguide/vision/recognition_session.dart';
 import 'package:pathguide/vision/vision_source.dart';
 import 'package:pathguide/vision/detection.dart';
+import 'package:pathguide/vision/camera_health.dart';
 
 class Camera implements VisionSource {
   final ready = Completer<VisionSourceStatus>();
@@ -32,6 +33,59 @@ class Camera implements VisionSource {
 }
 
 void main() {
+  test('view obstruction drops recognition; fresh clear frames recover only active owner', () async {
+    final camera = Camera()
+      ..ready.complete(const VisionSourceStatus(ok: true, message: 'ready'));
+    final speaker = _Speaker();
+    final session = RecognitionSession(
+      createSource: () => camera,
+      announcer: Announcer(speaker: speaker),
+    );
+    await session.setRunning(true);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    Future<void> send(CameraViewIssue health, int offset) async {
+      camera.events.add(
+        VisionFrame(
+          cameraHealth: health,
+          observedAtMs: now + offset,
+          detections: const [
+            Detection(id: 7, score: .95, cx: .5, cy: .5, w: .1, h: .1),
+          ],
+          inferenceMs: 2,
+          frameWidth: 100,
+          frameHeight: 100,
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    await send(CameraViewIssue.clear, -2000);
+    expect(session.frame, isNotNull);
+    await send(CameraViewIssue.lowDetail, -1800);
+    expect(session.frame, isNull);
+    expect(session.ready, isFalse);
+    final stops = speaker.stops;
+    await send(CameraViewIssue.lowDetail, -1100);
+    expect(speaker.stops, stops); // No TTS.stop per persistently bad frame.
+    expect(session.cameraHealthNotice, isNotNull);
+    await send(CameraViewIssue.clear, -1500);
+    expect(session.frame, isNull);
+    await send(CameraViewIssue.clear, -1000);
+    expect(session.frame, isNull);
+    await send(CameraViewIssue.clear, -600);
+    expect(session.ready, isTrue);
+    expect(session.frame, isNotNull);
+    await send(CameraViewIssue.deviation, -500);
+    expect(session.frame, isNull);
+    await session.setRunning(false);
+    await send(CameraViewIssue.clear, -100);
+    expect(session.ready, isFalse);
+    expect(session.frame, isNull);
+    expect(camera.disposed, 1);
+    session.dispose();
+    await camera.events.close();
+  });
+
   test('restart ignores late permission from the released camera', () async {
     final first = Camera(), second = Camera();
     final cameras = [first, second];

@@ -1663,6 +1663,52 @@ void main() {
   );
 
   testWidgets(
+    'native health issue clears old boxes; settled new images recover only while active',
+    (tester) async {
+      await start(tester);
+      final base = DateTime.now().millisecondsSinceEpoch;
+      Future<void> frame(String health, int offset) async {
+        ServicesBinding.instance.channelBuffers.push(
+          'hk.pathguide/vision/frame',
+          const StandardMethodCodec().encodeSuccessEnvelope({
+            'observedAtMs': base + offset,
+            'cameraHealth': health,
+            'detections': [
+              {'id': 7, 'score': .95, 'cx': .5, 'cy': .5, 'w': .2, 'h': .2},
+            ],
+            'frameWidth': 1280,
+            'frameHeight': 720,
+          }),
+          (_) {},
+        );
+        await tester.pump();
+        await flushAsync(tester);
+      }
+
+      await frame('clear', -2200);
+      expect(painter(tester).mapped, hasLength(1));
+      await frame('lowDetail', -2000);
+      expect(painter(tester).mapped, isEmpty);
+      expect(find.textContaining('畫面細節不足'), findsWidgets);
+      await frame('lowDetail', -1300);
+      await frame('clear', -1500); // stale callback
+      expect(painter(tester).mapped, isEmpty);
+      await frame('clear', -1100);
+      expect(painter(tester).mapped, isEmpty);
+      await frame('clear', -650);
+      expect(painter(tester).mapped, hasLength(1));
+      await frame('shake', -500);
+      expect(painter(tester).mapped, isEmpty);
+      await tester.tap(find.text('暫停辨識'));
+      await flushAsync(tester);
+      expect(find.text('繼續辨識'), findsOneWidget);
+      // Camera start is not driven by the quality gate.
+      expect(visionCalls.where((c) => c == 'startPreview'), hasLength(1));
+      await close(tester);
+    },
+  );
+
+  testWidgets(
     'silent camera withdraws old boxes and replay never reads the old object',
     (tester) async {
       await start(tester);

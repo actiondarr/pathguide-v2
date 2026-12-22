@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/widgets.dart';
 
 import '../route_memory/route_frame_quality.dart';
+import '../vision/camera_health.dart';
 import '../route_memory/route_landmark_client.dart';
 import '../route_memory/route_observation_source.dart';
 import 'mall_navigation.dart';
@@ -33,6 +34,9 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
   final _analyzer = RouteLandmarkClient();
   final _entranceLayouts = <String, MallEntranceAlignment>{};
   Duration? _lastTextAt;
+  var _viewGate = CameraHealthGate();
+  CameraViewIssue? get viewIssue => _viewGate.issue;
+  bool get viewBlocked => _viewGate.blocked;
   final _clock = Stopwatch()..start();
   StreamSubscription<RouteCaptureStatus>? _events;
   RouteCaptureStatus status = RouteCaptureStatus.idle;
@@ -63,6 +67,7 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
     }
     final epoch = ++_epoch;
     _lastTextAt = null;
+    _viewGate = CameraHealthGate();
     _report(RouteCaptureStatus.starting);
     final next = await _source.start(
       routeId: id,
@@ -183,9 +188,23 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
       // The request duration is a conservative upper bound on delivery time.
       final capturedAt =
           requestedAt - Duration(microseconds: (age * 1000).ceil());
-      if (!await RouteFrameQuality.usable(frame) || _epoch != epoch) {
-        return null;
+      final usable = await RouteFrameQuality.usable(frame);
+      if (_epoch != epoch) return null;
+      if (navigation) {
+        final native = CameraViewIssue.parse(frame.observation['cameraHealth']);
+        final issue = native != null && native != CameraViewIssue.clear
+            ? native
+            : usable
+            ? CameraViewIssue.clear
+            : CameraViewIssue.lowDetail;
+        final previous = viewIssue;
+        final capturedMs =
+            ((frame.observation['capturedHostSeconds'] as num) * 1000).round();
+        final accepted = _viewGate.accept(issue, capturedMs);
+        if (previous != viewIssue) notifyListeners();
+        if (!accepted) return null;
       }
+      if (!usable) return null;
       final readyAt = now;
       if (navigation && readyAt - capturedAt > MallNavigation.maximumFrameAge) {
         return null;

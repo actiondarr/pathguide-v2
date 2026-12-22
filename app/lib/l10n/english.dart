@@ -408,6 +408,15 @@ const english = <String, String>{
   "重試物件辨識": "Retry object recognition",
   "未獲相機權限，請到設定允許後重試。": "Allow camera access in Settings, then retry.",
   "相機已中斷，請重試。": "Camera interrupted. Try again.",
+  "正在重新取得新畫面。": "Getting fresh camera observations.",
+  "鏡頭晃動，辨識暫停。請保持手機穩定。":
+      "Camera shaking. Recognition paused. Hold the phone steady.",
+  "手機偏離直向位置，辨識暫停。請保持手機頂部向上、鏡頭向前。": "Phone tilted away from upright. Recognition paused. Hold it upright with the camera facing forward.",
+  "畫面太暗，辨識暫停。請在安全位置改善光線。": "View too dark. Recognition paused. Improve lighting from a safe position.",
+  "畫面細節不足，辨識暫停。請檢查鏡頭有冇遮擋。": "Insufficient image detail. Recognition paused. Check whether the lens is covered.",
+  "未能核對鏡頭狀態，辨識暫停。請保持手機穩定。":
+      "Camera view unverified. Recognition paused. Hold the phone steady.",
+  "畫面核對中，辨識暫停": "Checking view. Recognition paused.",
   "相機未啟動": "Camera could not start",
   "物件模型運行失敗，請重試。": "Object model failed. Try again.",
   "模型未加載": "Object model failed to load",

@@ -7,6 +7,7 @@ import 'package:pathguide/navigation/navigation_models.dart';
 import 'package:pathguide/navigation/navigation_page.dart';
 import 'package:pathguide/settings/app_settings.dart';
 import 'package:pathguide/vision/detection.dart';
+import 'package:pathguide/vision/camera_health.dart';
 import 'package:pathguide/vision/vision_source.dart';
 
 import 'package:shared_preferences/shared_preferences.dart';
@@ -140,6 +141,38 @@ void main() {
         expect(speaker.words, contains('畫面中央，垃圾桶'));
       }
       expect(speaker.words.where((word) => word == '畫面中央，垃圾桶'), hasLength(1));
+      // Camera health is not a location or route signal.
+      final cameraClock = DateTime.now().millisecondsSinceEpoch;
+      Future<void> health(CameraViewIssue issue, int offset) async {
+        cameras.last.events.add(
+          VisionFrame(
+            cameraHealth: issue,
+            observedAtMs: cameraClock + offset,
+            detections: frame.detections,
+            inferenceMs: 2,
+            frameWidth: 100,
+            frameHeight: 100,
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await health(CameraViewIssue.deviation, -2000);
+      await health(CameraViewIssue.deviation, -1200);
+      expect(nav.hasDirection, isTrue);
+      expect(find.textContaining('手機偏離直向位置'), findsWidgets);
+      services.now += const Duration(seconds: 1);
+      services.emit(0, accuracy: 5);
+      await tester.pumpAndSettle();
+      expect(nav.state, NavigationState.navigating);
+      expect(nav.hasDirection, isTrue);
+      expect(cameras.length, starts);
+      expect(cameras.last.disposed, 0);
+      await health(CameraViewIssue.clear, -1000);
+      await health(CameraViewIssue.clear, -500);
+      expect(nav.hasDirection, isTrue);
+      expect(cameras.length, starts);
+
       await tester.ensureVisible(toggle);
       await tester.pumpAndSettle();
       checkSwitch(Tristate.isTrue);

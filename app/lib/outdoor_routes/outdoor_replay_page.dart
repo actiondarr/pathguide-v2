@@ -242,7 +242,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
 
   void _visionChanged() {
     if (!_vision.ready && _sceneRequested) unawaited(_stopScene());
-    final status = _vision.failureNotice;
+    final status = _vision.cameraHealthNotice ?? _vision.failureNotice;
     if (status != null && _cameraError != status) {
       _cameraError = status;
       _pendingCameraNotice = status;
@@ -518,10 +518,11 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
         ),
         Text(
           _localized(
-            resultSummary(
-              _vision.frame?.detections ?? [],
-              minScore: settings.speakThreshold,
-            ),
+            _vision.cameraHealthNotice ??
+                resultSummary(
+                  _vision.frame?.detections ?? [],
+                  minScore: settings.speakThreshold,
+                ),
           ),
         ),
       ],

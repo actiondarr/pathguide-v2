@@ -65,6 +65,7 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
   private let photoQueue = DispatchQueue(label: "hk.pathguide.vision.photos")
   private let photoContext = CIContext(options: [.cacheIntermediates: false])
   private var pendingPhoto: (id: UUID, result: FlutterResult, trigger: String, deadline: CFAbsoluteTime)?
+  private var viewHealth: CameraViewHealthMonitor? // captureQueue
   private let sceneMotion = CMMotionManager()
   private var sceneObservation = false // captureQueue
   private var pendingScene: (id: UUID, result: FlutterResult)? // captureQueue
@@ -378,7 +379,10 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
         DispatchQueue.main.async {
           let valid = started && access?.isCurrent == true
           let generation = self.cameraGeneration
-          self.captureQueue.async { self.capturing = valid; self.activeCaptureGeneration = generation }
+          self.captureQueue.async {
+            self.capturing = valid; self.activeCaptureGeneration = generation
+            self.viewHealth = valid && self.captureStart == nil ? CameraViewHealthMonitor() : nil
+          }
           result(["started": valid])
         }
       } catch {
@@ -457,6 +461,7 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
     group.enter()
     captureQueue.async { [weak self] in
       self?.capturing = false
+      self?.viewHealth = nil
       self?.sceneObservation = false
       self?.sceneEpoch += 1
       self?.motionTicket = nil; self?.latestSceneMotion = nil
@@ -595,6 +600,23 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
         }
       }
     }
+    let health = viewHealth?.sample(pixelBuffer)
+    if let health, health != "clear" {
+      // Deliver unusable evidence immediately, even while old model work runs.
+      // The Dart timestamp watermark rejects an older inference result.
+      let generation = activeCaptureGeneration
+      let event: [String: Any] = [
+        "cameraHealth": health, "observedAtMs": observedAtMs,
+        "detections": [], "inferenceMs": 0,
+        "frameWidth": CVPixelBufferGetWidth(pixelBuffer),
+        "frameHeight": CVPixelBufferGetHeight(pixelBuffer),
+      ]
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.cameraGeneration == generation else { return }
+        self.eventSink?(event)
+      }
+      return
+    }
     guard !recognitionPending else { return }
     recognitionPending = true
     let generation = activeCaptureGeneration
@@ -603,12 +625,12 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
       defer { self.captureQueue.async { self.recognitionPending = false } }
       guard DispatchQueue.main.sync(execute: { self.cameraGeneration == generation }) else { return }
       if let work = self.recognitionWork { work(pixelBuffer) }
-      else { self.processRecognition(pixelBuffer, generation: generation, observedAtMs: observedAtMs) }
+      else { self.processRecognition(pixelBuffer, generation: generation, observedAtMs: observedAtMs, health: health) }
     }
   }
 
   private func processRecognition(
-    _ pixelBuffer: CVPixelBuffer, generation: Int, observedAtMs: Int64
+    _ pixelBuffer: CVPixelBuffer, generation: Int, observedAtMs: Int64, health: String?
   ) {
     analyzedFrames += 1
     guard !busy else { skippedReason = "上一幀仍在推理"; return }
@@ -691,7 +713,7 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
       analyzeError = ""
       skippedReason = ""
 
-      let payload: [String: Any] = [
+      var payload: [String: Any] = [
         "detections": detections.map(\.dictionary),
         "inferenceMs": inferenceMs,
         "observedAtMs": observedAtMs,
@@ -703,6 +725,7 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
         "frameMaxScore": Double(frameMaxScore),
         "frameFormat": frameFormat,
       ]
+      if let health { payload["cameraHealth"] = health }
       let event = payload
       DispatchQueue.main.async { [weak self] in
         guard let self, self.cameraGeneration == generation else { return }
@@ -1392,4 +1415,50 @@ private final class VisionSceneRelay: NSObject, FlutterStreamHandler {
   init(_ sink: @escaping (FlutterEventSink?) -> Void) { self.sink = sink }
   func onListen(withArguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? { sink(events); return nil }
   func onCancel(withArguments: Any?) -> FlutterError? { sink(nil); return nil }
+}
+
+/// Conservative engineering view-quality signal for the portrait chest pilot.
+/// No absolute heading or traversability claim; image/motion samples remain local.
+enum CameraViewHealth {
+  static func classify(luma: [Int]?, gravity: CMAcceleration?, rate: Double?) -> String {
+    guard let luma, luma.count == 64 else { return "unavailable" }
+    let mean = Double(luma.reduce(0, +)) / 64
+    if mean < 25 { return "lowLight" }
+    var gradient = 0
+    for y in 0..<8 { for x in 0..<8 {
+      let v = luma[y*8+x]
+      if x > 0 { gradient += abs(v-luma[y*8+x-1]) }
+      if y > 0 { gradient += abs(v-luma[(y-1)*8+x]) }
+    } }
+    if mean > 242 || Double(gradient) / 112 < 3 { return "lowDetail" }
+    guard let gravity, let rate, rate.isFinite,
+      gravity.x.isFinite, gravity.y.isFinite, gravity.z.isFinite else { return "unavailable" }
+    if gravity.y > -0.65 || abs(gravity.x) > 0.55 || abs(gravity.z) > 0.65 {
+      return "deviation"
+    }
+    if rate > 1.5 { return "shake" }
+    return "clear"
+  }
+}
+
+final class CameraViewHealthMonitor {
+  private let motion = CMMotionManager()
+  init() {
+    if motion.isDeviceMotionAvailable {
+      motion.deviceMotionUpdateInterval = 0.1
+      motion.startDeviceMotionUpdates()
+    }
+  }
+  deinit { motion.stopDeviceMotionUpdates() }
+  func sample(_ pixels: CVPixelBuffer) -> String {
+    let luma = IOSSceneSignal.luminance(pixels)
+    let value = motion.deviceMotion
+    let now = ProcessInfo.processInfo.systemUptime
+    guard let value, (0...0.5).contains(now - value.timestamp) else {
+      return CameraViewHealth.classify(luma: luma, gravity: nil, rate: nil)
+    }
+    let r = value.rotationRate
+    return CameraViewHealth.classify(luma: luma, gravity: value.gravity,
+      rate: sqrt(r.x*r.x + r.y*r.y + r.z*r.z))
+  }
 }

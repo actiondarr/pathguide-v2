@@ -75,6 +75,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   late final _camera = widget.sharedCamera ?? MallCamera();
   late final _feedback = FeedbackTrace(settings, 'indoorNavigation');
   bool _entered = false, _invalidRoute = false;
+  bool _viewBlocked = false;
   bool get _recognize => settings.recognitionForTrip(widget.recognize);
   bool _foreground = true;
   late final SpeechCoordinator _voice = SpeechCoordinator(_IndoorOutput(this));
@@ -118,7 +119,9 @@ class _MallGuidancePageState extends State<MallGuidancePage>
 
   void _syncVision() {
     unawaited(
-      _vision.setRunning(_recognize && _camera.running && speechAllowed),
+      _vision.setRunning(
+        _recognize && _camera.running && speechAllowed && !_viewBlocked,
+      ),
     );
   }
 
@@ -268,6 +271,22 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       _navigation.cameraPaused();
       _refresh();
     }
+    if (_camera.running && _camera.viewBlocked && !_viewBlocked && !_ending) {
+      _viewBlocked = true;
+      _navigation.cameraPaused();
+      unawaited(_voice.stop());
+      _refresh(force: true);
+    } else if (_camera.running &&
+        !_camera.viewBlocked &&
+        _viewBlocked &&
+        !_ending) {
+      _viewBlocked = false;
+      // New position/facing evidence must be captured after this recovery.
+      _navigation.seekPosition(now: _camera.now);
+      _refresh(force: true);
+    } else if (!_camera.running) {
+      _viewBlocked = false;
+    }
     _wasRunning = _camera.running;
     _syncVision();
     setState(() {});
@@ -313,7 +332,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         _invalidRoute) {
       return;
     }
-    if (_walkingWarning == null) {
+    if (_walkingWarning == null && !_viewBlocked) {
       _navigation.tick(_camera.now);
       _refresh();
     }
@@ -381,7 +400,9 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     if (_ending) return;
     String? status;
     if (_camera.running) {
-      if (_walkingWarning == null) _navigation.tick(_camera.now);
+      if (_walkingWarning == null && !_viewBlocked) {
+        _navigation.tick(_camera.now);
+      }
       if (_navigation.cue != _displayCue) {
         _refresh();
         return;
@@ -463,6 +484,10 @@ class _MallGuidancePageState extends State<MallGuidancePage>
 
   String _message(MallCue cue) {
     if (_invalidRoute) return _invalidMessage;
+    if (_viewBlocked && _camera.running) {
+      return t('方向提示已暫停。請停低。', 'Directions paused. Please stop. ') +
+          appText(_camera.viewIssue!.message, settings.language);
+    }
     if (cue.kind == MallCueKind.seeking && _walkingWarning != null) {
       return _walkingWarning!;
     }

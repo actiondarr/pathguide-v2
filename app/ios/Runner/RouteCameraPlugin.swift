@@ -132,6 +132,7 @@ struct RouteCameraFrame {
   let pts: CMTime
   let hostTime: CMTime?
   let rotation: Int
+  var health: String? = nil
 
   func header(requestID: String, now: CMTime) -> [String: Any] {
     let width = CVPixelBufferGetWidth(pixels), height = CVPixelBufferGetHeight(pixels)
@@ -158,6 +159,7 @@ struct RouteCameraFrame {
         result["ageMs"] = (current - captured) * 1000
       }
     }
+    if let health { result["cameraHealth"] = health }
     return result
   }
 }
@@ -169,14 +171,16 @@ final class RouteFrameMailbox {
   private var latest: RouteCameraFrame?
   private var sequence: Int64 = 0
   private var rotation = 90
+  private var healthMonitor: CameraViewHealthMonitor?
 
-  func activate(_ context: RouteCaptureContext) {
+  func activate(_ context: RouteCaptureContext, monitorHealth: Bool = false) {
     lock.lock(); defer { lock.unlock() }
     self.context = context; latest = nil; sequence = 0; rotation = 90
+    healthMonitor = monitorHealth ? CameraViewHealthMonitor() : nil
   }
   func invalidate() {
     lock.lock(); defer { lock.unlock() }
-    context = nil; latest = nil
+    context = nil; latest = nil; healthMonitor = nil
   }
   func orient(_ rotation: Int) {
     lock.lock(); defer { lock.unlock() }
@@ -187,7 +191,7 @@ final class RouteFrameMailbox {
     guard let context, context.epoch == epoch else { return }
     sequence += 1
     latest = RouteCameraFrame(pixels: pixels, context: context, sequence: sequence,
-      pts: pts, hostTime: hostTime, rotation: rotation)
+      pts: pts, hostTime: hostTime, rotation: rotation, health: healthMonitor?.sample(pixels))
   }
   func snapshot(epoch: UUID) -> RouteCameraFrame? {
     lock.lock(); defer { lock.unlock() }
@@ -647,6 +651,20 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
         self.scheduleObjects(task, detect: detect); return
       }
       task.lastSequence = frame.sequence
+      if let health = frame.health, health != "clear" {
+        let header = frame.header(requestID: task.id, now: self.now())
+        if let age = header["ageMs"] as? Double {
+          var event = self.failure("objects")
+          event["objectId"] = task.id; event["sequence"] = frame.sequence
+          event["rotationDegrees"] = frame.rotation
+          event["observedAtMs"] = Int64(Date().timeIntervalSince1970 * 1000 - age)
+          event["frameWidth"] = CVPixelBufferGetWidth(frame.pixels)
+          event["frameHeight"] = CVPixelBufferGetHeight(frame.pixels)
+          event["cameraHealth"] = health; event["detections"] = []; event["inferenceMs"] = 0
+          self.sink?(event)
+        }
+        self.scheduleObjects(task, detect: detect); return
+      }
       self.objectQueue.async { [weak task] in
         guard let task else { return }
         let observation = autoreleasepool { try? detect(frame.pixels, frame.rotation) }
@@ -671,6 +689,7 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
           event["frameHeight"] = CVPixelBufferGetHeight(frame.pixels)
           event["inferenceMs"] = ms
           event["detections"] = boxes.map(\.dictionary)
+          if let health = frame.health { event["cameraHealth"] = health }
           self.sink?(event)
           self.scheduleObjects(task, detect: detect)
         }
@@ -750,7 +769,7 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
         guard allowed else {
           self.publish("permission"); reply.finish(self.failure("permission")); client.cancel(); return
         }
-        self.mailbox.activate(next)
+        self.mailbox.activate(next, monitorHealth: self.driver is AVRouteCaptureDriver && self.walkingRequested)
         self.sessionQueue.async {
           guard DispatchQueue.main.sync(execute: { client.isCurrent && self.isActive() }) else {
             DispatchQueue.main.async { reply.finish(["status": "paused"]); client.cancel() }

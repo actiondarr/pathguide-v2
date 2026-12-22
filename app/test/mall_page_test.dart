@@ -783,6 +783,7 @@ void main() {
       final preferences = AppSettings.memory();
       final detectors = <vision.Camera>[];
       var walkingStatus = 'denied';
+      String? cameraHealth;
       (int, int)? next;
       final native = RouteNativeFixture()
         ..changeCapture = (result) {
@@ -795,6 +796,9 @@ void main() {
           activeReference = sample.$1;
           final reply = photoReply(result, grid, ++sequence, steps: sample.$2);
           (reply['header'] as Map)['walkingStatus'] = walkingStatus;
+          if (cameraHealth != null) {
+            (reply['header'] as Map)['cameraHealth'] = cameraHealth;
+          }
           return reply;
         };
       native.attach();
@@ -998,6 +1002,42 @@ void main() {
       expect(announcements.last, isNot(contains('右轉')));
       await frame(3, 9);
       expect(announcements.last, isNot(contains('右轉')));
+      await frame(3, 9);
+      expect(announcements.last, '到 KFC 分叉，喺呢度右轉。');
+      // Native bad health must interrupt the existing route without restarting hardware.
+      Future<void> healthFrame(String health) async {
+        cameraHealth = health;
+        next = (3, 9);
+        await tester.pump(const Duration(milliseconds: 801));
+        for (var attempt = 0; attempt < 100; attempt++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 2)),
+          );
+          await tester.pump(const Duration(milliseconds: 5));
+        }
+        await tester.pumpAndSettle();
+      }
+
+      final oldTurnCount = announcements
+          .where((s) => s == '到 KFC 分叉，喺呢度右轉。')
+          .length;
+      await healthFrame('lowLight');
+      expect(announcements.last, contains('方向提示已暫停'));
+      expect(announcements.last, contains('畫面太暗'));
+      expect(native.current, same(original));
+      await healthFrame('clear');
+      expect(
+        announcements.where((s) => s == '到 KFC 分叉，喺呢度右轉。').length,
+        oldTurnCount,
+      );
+      await healthFrame('clear');
+      expect(
+        announcements.where((s) => s == '到 KFC 分叉，喺呢度右轉。').length,
+        oldTurnCount,
+      );
+      // Camera recovery itself cannot produce the old direction: re-localization is new work.
+      await frame(3, 9);
+      expect(announcements.last, isNot('到 KFC 分叉，喺呢度右轉。'));
       await frame(3, 9);
       expect(announcements.last, '到 KFC 分叉，喺呢度右轉。');
       native.sendEvent('paused');

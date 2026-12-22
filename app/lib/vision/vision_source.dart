@@ -1,6 +1,7 @@
 import 'dart:ui' show Size;
 
 import 'detection.dart';
+import 'camera_health.dart';
 import '../scene/live_scene_signal.dart';
 
 /// 一帧的推理结果连同性能数据。
@@ -12,10 +13,12 @@ class VisionFrame {
     required this.frameHeight,
     this.sceneSignal,
     this.observedAtMs,
+    this.cameraHealth,
   });
 
   final List<Detection> detections;
   final LiveSceneSignal? sceneSignal;
+  final CameraViewIssue? cameraHealth;
 
   /// Native camera callback time, before inference. Older sources omit it.
   final int? observedAtMs;

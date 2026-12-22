@@ -12,6 +12,17 @@ import UIKit
 import XCTest
 
 class RunnerTests: XCTestCase {
+  func testPortraitCameraViewHealthConservativeSignals() {
+    let textured = (0..<64).map { $0.isMultiple(of: 2) ? 85 : 180 }
+    let upright = CMAcceleration(x: 0, y: -1, z: 0)
+    XCTAssertEqual(CameraViewHealth.classify(luma: textured, gravity: upright, rate: 0.2), "clear")
+    XCTAssertEqual(CameraViewHealth.classify(luma: textured, gravity: upright, rate: 2.0), "shake")
+    XCTAssertEqual(CameraViewHealth.classify(luma: textured, gravity: CMAcceleration(x: 1, y: 0, z: 0), rate: 0), "deviation")
+    XCTAssertEqual(CameraViewHealth.classify(luma: [Int](repeating: 16, count: 64), gravity: upright, rate: 0), "lowLight")
+    XCTAssertEqual(CameraViewHealth.classify(luma: [Int](repeating: 80, count: 64), gravity: upright, rate: 0), "lowDetail")
+    XCTAssertEqual(CameraViewHealth.classify(luma: textured, gravity: nil, rate: nil), "unavailable")
+  }
+
   func testMenuPriceCropUsesGeometryAcrossDishNames() {
     let dish = CGRect(x: 0.12, y: 0.17, width: 0.30, height: 0.04)
     let bareAmount = MenuOCRLine(text: "53", box: CGRect(x: 0.72, y: 0.38, width: 0.07, height: 0.03),

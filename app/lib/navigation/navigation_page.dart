@@ -504,7 +504,8 @@ class _NavigationPageState extends State<NavigationPage>
   String? _cameraNotice;
   void _visionChanged() {
     if (!mounted) return;
-    _cameraNotice = _recognition.failureNotice;
+    _cameraNotice =
+        _recognition.cameraHealthNotice ?? _recognition.failureNotice;
     _announceCameraNotice();
     setState(() {});
   }
@@ -521,7 +522,10 @@ class _NavigationPageState extends State<NavigationPage>
       _voiceOutput.speakStatus(
         notice,
         isCurrent: () =>
-            mounted && !_blocked && _recognition.failureNotice == notice,
+            mounted &&
+            !_blocked &&
+            (_recognition.cameraHealthNotice ?? _recognition.failureNotice) ==
+                notice,
       ),
     );
   }
@@ -1351,13 +1355,16 @@ class _NavigationPageState extends State<NavigationPage>
       textAlign: TextAlign.center,
     );
     final result = _recognition.ready ? _recognition.frame : null;
+    final healthNotice = _recognition.cameraHealthNotice;
     return GuideCameraStage(
       navigationStyle: true,
       title: GuideRouteHeading(
         title: _text('戶外導航', 'Outdoor guidance'),
         destination: nav.destination?.name,
       ),
-      statusRibbon: result == null
+      statusRibbon: healthNotice != null
+          ? AppText(healthNotice, textAlign: TextAlign.center)
+          : result == null
           ? location
           : AppText(
               resultSummary(
@@ -1391,7 +1398,7 @@ class _NavigationPageState extends State<NavigationPage>
             tone: recovery ? GuideTone.yellow : GuideTone.green,
             announce: context.needsLiveRegion,
           ),
-          if (result != null) location,
+          if (result != null || healthNotice != null) location,
           if (_guideAnswer case final answer? when answer.isCurrent())
             Semantics(liveRegion: true, child: Text(answer.text)),
         ],

@@ -59,7 +59,12 @@ class WalkingRecognitionControls extends StatelessWidget {
   final String title;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: session,
+    builder: (_, _) => _controls(context),
+  );
+
+  Widget _controls(BuildContext context) {
     String tr(String text) => appText(text, settings.language);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

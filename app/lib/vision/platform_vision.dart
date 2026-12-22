@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 
 import '../route_memory/route_observation_source.dart';
 import 'detection.dart';
+import 'camera_health.dart';
 import '../scene/live_scene_signal.dart';
 import 'platform_contract.dart';
 import 'model_class_map.dart';
@@ -428,6 +429,7 @@ class PlatformVision implements VisionSource {
       frameWidth: w,
       frameHeight: h,
       sceneSignal: LiveSceneSignal.parse(raw[VisionKeys.sceneSignal]),
+      cameraHealth: CameraViewIssue.parse(raw['cameraHealth']),
     );
   }
 

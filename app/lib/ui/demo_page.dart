@@ -33,6 +33,7 @@ import '../tts/announcer.dart';
 import '../tts/flutter_tts_speaker.dart';
 import '../tts/environment_speaker.dart';
 import '../vision/detection.dart';
+import '../vision/camera_health.dart';
 import '../vision/mock_vision_source.dart';
 import '../vision/platform_vision.dart';
 import '../vision/vision_preview.dart';
@@ -100,7 +101,8 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
       _isIOS && const bool.fromEnvironment('SCENE_DESCRIPTION_ENABLED');
 
   bool get _recognizing => _active && _requestedRunning && _sourceReady;
-  bool get _canObserve => _recognizing && !_controlsOpen;
+  bool get _canObserve =>
+      _recognizing && !_controlsOpen && !_cameraHealth.blocked;
 
   Future<Uint8List?> _captureScene() async {
     final source = _source;
@@ -109,7 +111,8 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     return identical(source, _source) &&
             _active &&
             _requestedRunning &&
-            !_controlsOpen
+            !_controlsOpen &&
+            !_cameraHealth.blocked
         ? bytes
         : null;
   }
@@ -191,7 +194,8 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
         (event) {
           if (_isCurrent(generation) &&
               identical(source, _source) &&
-              !_controlsOpen) {
+              !_controlsOpen &&
+              !_cameraHealth.blocked) {
             _scene.observe(event.signal, sourceIssue: event.issue);
             if (event.signal != null && _scene.available) {
               _scenePreparationRetries = 0;
@@ -330,6 +334,8 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
   double _inferenceMs = 0;
   double _fps = 0;
   var _freshness = FrameFreshness();
+  var _cameraHealth = CameraHealthGate();
+  String? _cameraHealthAnnounced;
   DateTime _lastFrameAt = DateTime.now();
 
   String _status = '尚未開始辨識';
@@ -789,6 +795,8 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
       _announcer.reset();
       _fps = 0;
       _freshness = FrameFreshness();
+      _cameraHealth = CameraHealthGate();
+      _cameraHealthAnnounced = null;
       _lastFrameAt = DateTime.now();
       final source = _makeSource(mode);
       _source = source;
@@ -1005,6 +1013,39 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     final now = DateTime.now();
     final remaining = _freshness.accept(frame, now);
     if (remaining == null) return;
+    final wasBlocked = _cameraHealth.blocked;
+    if (!_cameraHealth.accept(frame.cameraHealth, frame.observedAtMs)) {
+      _clearAnswer();
+      _questionEvidence = null;
+      _timestampedResult = false;
+      _announcer.enabled = false;
+      unawaited(_voice.stopOwned(SpeechChannel.environment));
+      final message = _cameraHealth.issue?.message ?? '正在重新取得新畫面。';
+      if (!wasBlocked) _scene.interrupt();
+      setState(() {
+        _detections = const [];
+        _lastResultAt = null;
+        _readback = message;
+      });
+      _armResultExpiry(remaining);
+      if (_cameraHealthAnnounced != message &&
+          _cameraHealth.persistent &&
+          _canSpeak &&
+          _speakEnabled &&
+          !_controlsOpen &&
+          !_reading) {
+        _cameraHealthAnnounced = message;
+        unawaited(
+          _voice.speakStatus(
+            message,
+            isCurrent: () =>
+                _recognizing && _cameraHealth.blocked && _readback == message,
+          ),
+        );
+      }
+      return;
+    }
+    _cameraHealthAnnounced = null;
     final dt = now.difference(_lastFrameAt).inMicroseconds;
     _lastFrameAt = now;
     late final summary = _summarize(frame.detections);
@@ -1147,6 +1188,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
 
   String get _statusLabel {
     if (_statusError != null) return '辨識暫時不可用';
+    if (_sourceReady && _cameraHealth.blocked) return '畫面核對中，辨識暫停';
     if (_sourceReady) return _mode == SourceMode.mock ? '模擬辨識中' : '辨識中';
     if (_requestedRunning) return '準備中';
     return _hasStarted ? '已暫停' : '尚未開始';
@@ -1208,7 +1250,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
           icon: Icons.mic,
           label: english ? 'Ask' : '問一下',
           size: GuideActionSize.camera,
-          onPressed: _recognizing ? _ask : null,
+          onPressed: _canObserve ? _ask : null,
         ),
         scene: GuideRoundAction(
           key: const ValueKey('live-scene-auto'),
@@ -1300,7 +1342,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
                   ),
                   TextButton(
                     key: const ValueKey('ask-recognition'),
-                    onPressed: _recognizing ? _ask : null,
+                    onPressed: _canObserve ? _ask : null,
                     child: Text(
                       widget.settings.language == AppLanguage.english
                           ? 'Ask'
