@@ -30,6 +30,16 @@ class RecognitionSession extends ChangeNotifier {
       _disposed = false;
   var _health = CameraHealthGate();
   bool get ready => _initialized && !_expired && !_health.blocked;
+  String get diagnosticCameraState => !requested
+      ? 'stopped'
+      : _health.issue?.name ??
+            (_expired
+                ? 'expired'
+                : frame != null
+                ? 'freshFrame'
+                : _initialized
+                ? 'waitingFrame'
+                : 'startingOrUnavailable');
   String? get cameraHealthNotice =>
       _health.persistent ? _health.issue?.message : null;
   String? get failureNotice =>

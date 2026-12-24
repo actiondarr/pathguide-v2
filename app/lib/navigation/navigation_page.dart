@@ -1,5 +1,6 @@
 import '../ui/screen_reader.dart';
 import '../l10n/app_language.dart';
+import '../l10n/navigation_text.dart';
 import '../feedback/feedback_page.dart';
 import '../feedback/feedback_trace.dart';
 
@@ -517,6 +518,7 @@ class _NavigationPageState extends State<NavigationPage>
   String? _cameraNotice;
   void _visionChanged() {
     if (!mounted) return;
+    _feedback.cameraState(_recognition.diagnosticCameraState);
     _cameraNotice =
         _recognition.cameraHealthNotice ?? _recognition.failureNotice;
     _announceCameraNotice();
@@ -618,11 +620,7 @@ class _NavigationPageState extends State<NavigationPage>
           'accuracy': fix.accuracy,
         },
         'state': _nav.state.name,
-        'camera': _recognition.ready
-            ? 'ready'
-            : _recognition.requested
-            ? 'startingOrUnavailable'
-            : 'stopped',
+        'camera': _recognition.diagnosticCameraState,
         if (_nav.state == NavigationState.navigating)
           'segment': _nav.progress?.stepIndex,
       };
@@ -856,8 +854,10 @@ class _NavigationPageState extends State<NavigationPage>
   }
 
   String _repeatInstruction() => _nav.canConfirmEntrance
-      ? _entrancePrompt(_nav.nextInstruction())
-      : _nav.nextInstruction();
+      ? _entrancePrompt(
+          _nav.nextInstruction(language: widget.settings.language),
+        )
+      : _nav.nextInstruction(language: widget.settings.language);
 
   Future<void> _planIndoor() async {
     final place = _nav.destination;
@@ -1646,14 +1646,17 @@ class _NavigationPageState extends State<NavigationPage>
               (instruction.contains('沿目前路線前進') || instruction.contains('直行'))
         ? Icons.arrow_upward_rounded
         : Icons.directions_walk;
-    final location = AppText(
-      nav.locationStatus,
+    final location = Text(
+      nav.locationStatusFor(widget.settings.language),
       key: const ValueKey('navigation-location-status'),
       textAlign: TextAlign.center,
     );
     final result = _recognition.ready ? _recognition.frame : null;
     final healthNotice = _recognition.cameraHealthNotice;
     return GuideCameraStage(
+      feedback: widget.settings.feedbackEnabled
+          ? CaptureFeedbackButton(trace: _feedback)
+          : null,
       navigationStyle: true,
       title: GuideRouteHeading(
         title: _text('戶外導航', 'Outdoor guidance'),
@@ -2077,7 +2080,11 @@ class _NavigationPageState extends State<NavigationPage>
                       )
                     else
                       AppText(
-                        '全程約 ${route.distance.round()} 米，出發預估約 ${(route.duration / 60).ceil()} 分鐘。',
+                        navigationEstimateText(
+                          route.distance.round(),
+                          (route.duration / 60).ceil(),
+                          widget.settings.language,
+                        ),
                       ),
                     for (final notice in route.notices) Text(notice),
                     if (!hasTask)

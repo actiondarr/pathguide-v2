@@ -1,6 +1,7 @@
 /// Ephemeral view-quality hints; neither a heading nor a safe-path certificate.
 enum CameraViewIssue {
   clear,
+  viewChanged,
   shake,
   deviation,
   lowLight,
@@ -13,7 +14,7 @@ enum CameraViewIssue {
   }
 
   String get message => switch (this) {
-    clear => '正在重新取得新畫面。',
+    clear || viewChanged => '正在重新取得新畫面。',
     shake => '鏡頭晃動，辨識暫停。請保持手機穩定。',
     deviation => '手機偏離直向位置，辨識暫停。請保持手機頂部向上、鏡頭向前。',
     lowLight => '畫面太暗，辨識暫停。請在安全位置改善光線。',
@@ -41,6 +42,10 @@ class CameraHealthGate {
       _clearSince = null;
     }
     _last = capturedMs;
+    // A new, healthy view invalidates previous detections and the pending
+    // answer, but does not indicate a camera impairment. Never use this
+    // notification as a recovered inference frame after a real obstruction.
+    if (sample == CameraViewIssue.viewChanged) return false;
     if (sample != CameraViewIssue.clear) {
       _badSince ??= capturedMs;
       _clearSince = null;

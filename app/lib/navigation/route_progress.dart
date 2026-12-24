@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 
 import 'navigation_models.dart';
+import '../l10n/navigation_text.dart';
+import '../settings/app_settings.dart';
 
 class RouteProjection {
   const RouteProjection(this.along, this.distance);
@@ -133,7 +135,8 @@ class RouteProgress {
     return '沿目前路線前進。${notice.isEmpty ? '' : ' $notice'}';
   }
 
-  String? get turnPrompt {
+  String? get turnPrompt => turnPromptFor(AppLanguage.chinese);
+  String? turnPromptFor(AppLanguage language) {
     final next = stepIndex + 1;
     if (next > _lastGuidanceStep) return null;
     if (_previousAfterTurn != null) return null;
@@ -141,7 +144,9 @@ class RouteProgress {
         ? _nearEvidence >= 2
         : nextDistance <= rules.advanceNotice &&
               _announced.contains('$next:advance');
-    return confirmed ? _turnText(next) : null;
+    return confirmed
+        ? navigationTurnText(nextDistance.round(), _text(next), language)
+        : null;
   }
 
   String _turnText(int next) => '約 ${nextDistance.round()} 米後，${_text(next)}';

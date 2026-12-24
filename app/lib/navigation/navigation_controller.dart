@@ -4,6 +4,9 @@ import 'package:flutter/foundation.dart';
 
 import '../outdoor_routes/outdoor_recorder.dart';
 import '../outdoor_routes/outdoor_track.dart';
+import '../l10n/navigation_text.dart';
+import '../l10n/app_language.dart';
+import '../settings/app_settings.dart';
 
 import 'navigation_models.dart';
 import 'navigation_services.dart';
@@ -124,16 +127,19 @@ class NavigationController extends ChangeNotifier {
     NavigationState.calculating,
     NavigationState.rerouting,
   ].contains(state);
-  String get locationStatus {
+  String get locationStatus => locationStatusFor(AppLanguage.chinese);
+  String locationStatusFor(AppLanguage language) {
     if (state == NavigationState.paused || state == NavigationState.failed) {
-      return '定位已停止。';
+      return appText('定位已停止。', language);
     }
-    if (state == NavigationState.locating) return '正在取得精確定位。';
+    if (state == NavigationState.locating) {
+      return appText('正在取得精確定位。', language);
+    }
     final current = fix;
     if (current == null || !current.usable(clock(), rules)) {
-      return '定位暫時不足，請到較開揚位置。';
+      return appText('定位暫時不足，請到較開揚位置。', language);
     }
-    return '定位誤差約 ${current.accuracy.round()} 米。';
+    return navigationAccuracyText(current.accuracy.round(), language);
   }
 
   void _changed() {
@@ -378,13 +384,11 @@ class NavigationController extends ChangeNotifier {
   Future<void> _calculate(bool begin) async {
     final place = destination;
     if (place == null || _calculating || _disposed || _background) return;
-    // Explicitly reviewed alternatives must survive a fresh route query.
-    // A resumed or rerouted active walk retains the existing singular
-    // provider behaviour, not an old preview selection.
-    final reviewed =
-        begin && state == NavigationState.preview && _mustMatchPreview
-        ? route
-        : null;
+    // Every reviewed preview (including a single candidate) remains binding
+    // until the first successful start. A retry or background pause must not
+    // turn a reviewed route into an unreviewed automatic route choice.
+    // An already-started walk can still recalculate after a deviation.
+    final reviewed = begin && _mustMatchPreview ? route : null;
     final generation = ++_generation;
     _calculationGeneration = generation;
     state = NavigationState.locating;
@@ -412,7 +416,7 @@ class NavigationController extends ChangeNotifier {
       );
       if (!_valid(generation)) return;
       routeCandidates = candidates;
-      if (!begin) _mustMatchPreview = candidates.length > 1;
+      if (!begin) _mustMatchPreview = true;
       var found = candidates.first;
       if (reviewed != null) {
         final matches = candidates
@@ -440,7 +444,6 @@ class NavigationController extends ChangeNotifier {
           throw const NavigationFailure('origin_changed', '計算期間起點已改變，請重新取得路線。');
         }
         fix = latest;
-        _mustMatchPreview = false;
         session = NavigationSession(
           id: generation,
           destination: place,
@@ -451,6 +454,7 @@ class NavigationController extends ChangeNotifier {
         _say(progress!.instruction);
         await _listen(generation);
         if (!_valid(generation)) return;
+        _mustMatchPreview = false;
         // A saved gate by itself is not the final shop. Do not replay it as
         // an ordinary destination without verified local graph context.
         if (place.id.startsWith('mall/') || place.id.startsWith('entrance/')) {
@@ -621,17 +625,22 @@ class NavigationController extends ChangeNotifier {
       session != null &&
       fix?.usable(clock(), rules) == true;
 
-  String nextInstruction() {
+  String nextInstruction({AppLanguage language = AppLanguage.chinese}) {
     if (!hasDirection) {
-      return '暫時沒有有效的下一步指示，請繼續定位或重試。';
+      return appText('暫時沒有有效的下一步指示，請繼續定位或重試。', language);
     }
-    if (state == NavigationState.nearby) return '已接近目的地，請確認入口。確認入口後可結束導航。';
+    if (state == NavigationState.nearby) {
+      return appText('已接近目的地，請確認入口。確認入口後可結束導航。', language);
+    }
     final p = progress!;
-    if (p.turnPrompt case final turn?) return turn;
-    final essential = '${p.instruction} 距離下一步約 ${p.nextDistance.round()} 米。';
-    return detailedGuidance
-        ? '${p.instruction} 距離下一步約 ${p.nextDistance.round()} 米，路線剩餘約 ${p.remaining.round()} 米。'
-        : essential;
+    if (p.turnPromptFor(language) case final turn?) return turn;
+    return navigationNextText(
+      p.instruction,
+      p.nextDistance.round(),
+      p.remaining.round(),
+      detailed: detailedGuidance,
+      language: language,
+    );
   }
 
   Future<String> currentPosition() async {

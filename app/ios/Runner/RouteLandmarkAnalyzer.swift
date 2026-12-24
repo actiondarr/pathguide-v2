@@ -88,6 +88,28 @@ struct RouteLandmarkAnalyzer {
     }
   }
 
+  // O4 isolated experiment, not an enabled production cache. It depends on
+  // R4 repeatability and device memory/latency verification before integration.
+  struct PreparedReferences {
+    fileprivate let values: [VNFeaturePrintObservation]
+    var count: Int { values.count }
+  }
+  static func prepareReferences(_ references: [Data], cancelled: () -> Bool) throws -> PreparedReferences {
+    guard !references.isEmpty, references.count <= 64 else { throw RouteLandmarkError.invalid }
+    return PreparedReferences(values: try references.map { value in
+      guard !cancelled() else { throw RouteLandmarkError.cancelled }
+      return try decode(value)
+    })
+  }
+  static func distances(_ query: Data, prepared: PreparedReferences,
+                        cancelled: () -> Bool) throws -> [Double] {
+    let feature = try decode(query)
+    return try prepared.values.map { reference in
+      guard !cancelled() else { throw RouteLandmarkError.cancelled }
+      return Double(try distance(feature, reference))
+    }
+  }
+
   private static func decode(_ bytes: Data) throws -> VNFeaturePrintObservation {
     guard !bytes.isEmpty, bytes.count <= 65536,
       let envelope = try JSONSerialization.jsonObject(with:bytes) as? [String:Any],

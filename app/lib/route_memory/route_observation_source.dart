@@ -371,6 +371,42 @@ class RouteObservationSource {
     return pending.future;
   }
 
+  /// Recheck the live shared camera *after* async landmark analysis. A JPEG
+  /// with a valid age at capture is not proof its view is still current.
+  Future<bool> isCurrentView(RouteKeyframe frame) async {
+    final current = _current;
+    final old = frame.observation;
+    final view = old['viewEpoch'];
+    final sequence = old['sequence'];
+    if (current == null ||
+        !current.matches(old) ||
+        view is! int ||
+        view < 0 ||
+        sequence is! int ||
+        old['rotationDegrees'] != 90 ||
+        old['cameraHealth'] != 'clear') {
+      return false;
+    }
+    final id = '${current.id}-${current.generation}-view-${++_request}';
+    try {
+      final value = await _invoke('latestObservation', current.args(id));
+      if (_current != current ||
+          value['status'] != 'available' ||
+          value['header'] is! Map) {
+        return false;
+      }
+      final latest = Map<String, Object?>.from(value['header'] as Map);
+      return _validHeader(latest, current, id) &&
+          latest['clockEpoch'] == old['clockEpoch'] &&
+          latest['viewEpoch'] == view &&
+          (latest['sequence'] as int) >= sequence &&
+          latest['rotationDegrees'] == 90 &&
+          latest['cameraHealth'] == 'clear';
+    } catch (_) {
+      return false;
+    }
+  }
+
   bool _validHeader(
     Map<String, Object?> h,
     _RouteSession current,

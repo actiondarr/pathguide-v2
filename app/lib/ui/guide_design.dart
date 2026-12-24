@@ -298,6 +298,7 @@ class GuideCameraStage extends StatelessWidget {
     this.scene,
     this.navigationStyle = false,
     this.statusRibbon,
+    this.feedback,
   });
 
   final Widget preview;
@@ -312,6 +313,7 @@ class GuideCameraStage extends StatelessWidget {
   final Widget more;
   final bool navigationStyle;
   final Widget? statusRibbon;
+  final Widget? feedback;
 
   @override
   Widget build(BuildContext context) => SafeArea(
@@ -332,7 +334,7 @@ class GuideCameraStage extends StatelessWidget {
               const Spacer(),
           ],
         );
-        final bottom = Row(
+        final primary = Row(
           key: const ValueKey('guide-primary-controls'),
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -340,6 +342,15 @@ class GuideCameraStage extends StatelessWidget {
               Expanded(child: Center(child: control)),
           ],
         );
+        final bottom = feedback == null
+            ? primary
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Center(child: feedback!),
+                  primary,
+                ],
+              );
         final sides = Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -377,7 +388,10 @@ class GuideCameraStage extends StatelessWidget {
         );
         final largeText = MediaQuery.textScalerOf(context).scale(16) > 24;
         final horizontal = navigationStyle ? 24.0 : 12.0;
-        if (!limits.hasBoundedHeight || limits.maxHeight < 580 || largeText) {
+        if (!limits.hasBoundedHeight ||
+            limits.maxHeight < 580 ||
+            largeText ||
+            feedback != null) {
           return Column(
             children: [
               Padding(

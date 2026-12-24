@@ -17,15 +17,16 @@ Future<ThemeData?> g15CaptureTheme(WidgetTester tester) async {
   addTearDown(tester.view.resetDevicePixelRatio);
   addTearDown(tester.view.resetPhysicalSize);
   final theme = buildAppTheme();
-  if (!Platform.isMacOS) return theme;
+  final snapshotFont = Platform.isMacOS
+      ? '/System/Library/Fonts/STHeiti Light.ttc'
+      : Platform.isLinux
+      ? '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc'
+      : null;
+  if (snapshotFont == null || !File(snapshotFont).existsSync()) return theme;
   if (!_fontsReady) {
     await tester.runAsync(() async {
       final font = FontLoader('G15Snapshot')
-        ..addFont(
-          File('/System/Library/Fonts/STHeiti Light.ttc')
-              .readAsBytes()
-              .then(ByteData.sublistView),
-        );
+        ..addFont(File(snapshotFont).readAsBytes().then(ByteData.sublistView));
       await font.load();
       final icons = FontLoader('MaterialIcons')
         ..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));

@@ -219,7 +219,7 @@ void main() {
     expect(services.comparisons, 3);
   });
 
-  test('one actual option or duplicate options stay singular; incompatible providers rejected', () async {
+  test('one displayed option is still rechecked; duplicate and incompatible candidates rejected', () async {
     final services = CandidateService();
     final nav = controller(services);
     addTearDown(nav.dispose);
@@ -231,7 +231,9 @@ void main() {
     await nav.select(f.place());
     expect(nav.routeCandidates.length, 1);
     await nav.start();
-    expect(services.calculations, 1);
+    // A single displayed option still binds the first start to its geometry.
+    expect(services.calculations, 0);
+    expect(services.comparisons, 2);
     expect(services.starts, 1);
   });
 

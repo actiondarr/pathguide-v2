@@ -24,10 +24,37 @@ Future<String> prepareVisionModel({
       size <= 0) {
     throw StateError('Invalid model identity');
   }
+  // The bundled manifest pins the exact byte count and SHA. A previously
+  // installed file with both matches is already identical to that asset;
+  // do not reload/copy an additional large asset into Dart just to rehash it.
+  final cached = await Isolate.run(
+    () => _verifiedCached(directory, name, digest, size),
+  );
+  if (cached != null) return cached;
   final data = await bundle.load(assetKey);
   if (data.lengthInBytes != size) throw StateError('Invalid model size');
   final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
   return Isolate.run(() => _install(directory, name, digest, bytes));
+}
+
+String? _verifiedCached(
+  String directory,
+  String name,
+  String digest,
+  int size,
+) {
+  final file = File('$directory/$name');
+  try {
+    if (FileSystemEntity.typeSync(file.path, followLinks: false) !=
+            FileSystemEntityType.file ||
+        file.lengthSync() != size ||
+        sha256.convert(file.readAsBytesSync()).toString() != digest) {
+      return null;
+    }
+    return file.path;
+  } on FileSystemException {
+    return null;
+  }
 }
 
 String _install(String directory, String name, String digest, Uint8List bytes) {
@@ -35,7 +62,8 @@ String _install(String directory, String name, String digest, Uint8List bytes) {
     throw StateError('Model checksum mismatch');
   }
   bool matches(File file) =>
-      file.existsSync() &&
+      FileSystemEntity.typeSync(file.path, followLinks: false) ==
+          FileSystemEntityType.file &&
       file.lengthSync() == bytes.length &&
       sha256.convert(file.readAsBytesSync()).toString() == digest;
 

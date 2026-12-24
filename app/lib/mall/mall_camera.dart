@@ -105,7 +105,10 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
   Future<MallCapture?> photograph({bool includeText = false}) =>
       _capture((capture, _) async => capture, includeText: includeText);
 
-  Future<({MallObservation observation, String? walkingStatus})?> observe(
+  Future<
+    ({MallObservation observation, String? walkingStatus, RouteKeyframe frame})?
+  >
+  observe(
     Map<String, Uint8List> references, {
     required Map<String, Uint8List> entranceImages,
     required bool hasSigns,
@@ -162,12 +165,31 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
                 : null,
           ),
           walkingStatus: fields['walkingStatus'] as String?,
+          frame: capture.frame,
         );
       },
       includeText: hasSigns || verifyingFloor,
       verifyingFloor: verifyingFloor,
       navigation: true,
     );
+  }
+
+  Future<bool> observationStillCurrent(
+    RouteKeyframe frame,
+    Duration capturedAt,
+  ) async {
+    final epoch = _epoch;
+    if (_disposed ||
+        !running ||
+        now - capturedAt > MallNavigation.maximumFrameAge) {
+      return false;
+    }
+    final valid = await _source.isCurrentView(frame);
+    return valid &&
+        _epoch == epoch &&
+        !_disposed &&
+        running &&
+        now - capturedAt <= MallNavigation.maximumFrameAge;
   }
 
   Future<T?> _capture<T>(
@@ -222,6 +244,9 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
       final analysis = await _analyzer.analyze(frame, includeText: readText);
       if (_epoch != epoch) return null;
       final value = await use(MallCapture(frame, analysis), capturedAt);
+      if (navigation && !await observationStillCurrent(frame, capturedAt)) {
+        return null;
+      }
       return _epoch == epoch && !_disposed ? value : null;
     } catch (_) {
       return null;

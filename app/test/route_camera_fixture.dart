@@ -19,6 +19,8 @@ class RouteNativeFixture {
   String stopStatus = 'stopped';
   Completer<Object?>? startReply, captureReply;
   Map<String, Object?>? capturedResponse;
+  int? latestViewEpoch;
+  String? latestViewHealth;
   Map<String, Object?> Function(Map<String, Object?>)? changeCapture;
 
   void attach() {
@@ -38,6 +40,18 @@ class RouteNativeFixture {
           return {...args, 'status': stopStatus};
         case 'cancelKeyframe':
           return {...args, 'status': 'cancelled'};
+        case 'latestObservation':
+          final captured = capturedResponse;
+          if (captured == null) return {...args, 'status': 'no_frame'};
+          return {
+            'status': 'available',
+            'header': {
+              ...captured['header'] as Map,
+              'requestId': args['requestId'],
+              if (latestViewEpoch != null) 'viewEpoch': latestViewEpoch,
+              if (latestViewHealth != null) 'cameraHealth': latestViewHealth,
+            },
+          };
         case 'captureKeyframe':
           final response = <String, Object?>{
             'status': 'captured',
@@ -66,6 +80,8 @@ class RouteNativeFixture {
               'walkingValidated': false,
               'mirrored': false,
               'rotationDegrees': 90,
+              'viewEpoch': 1,
+              'cameraHealth': 'clear',
               'rawWidth': 4,
               'rawHeight': 8,
               'uprightWidth': 8,

@@ -8,7 +8,7 @@
 
 **只在整合完成後交付一個版本給使用者集中試用。** 0 至 F 由 Codex 在開發環境驗證，不逐階段要求接駁手機、裝機、錄影或實走。需要實體感測器的項目統一留到 [G2](#stage-g)。未經確認不安裝或覆蓋手機上的 App。
 
-**目前工作**　[G1.7 裝機前整合](#g17) 可執行工程已完成，待主控獨立覆核及使用者另行確認簽署／安裝後才安排 [G2 集中實走](#g2-field)。
+**目前工作**　[G1.8 主控驗收修正與效能改善](#g18) 進行中。G1.7 Build 45 已於 2026-12-23 安裝私人 iPhone 試驗，保留舊資料與備份；不代表 G2 通過。
 
 **歷史基線 · 0 → A → B（已執行）** 在 [app/](app/) 重跑基線，保留現有 A／B、版本及隨附模型。先重現[導航辨識偏好](PRODUCT.md#camera)的差距再修正。其後按依賴繼續，毋須等使用者逐項試機。iOS 建置若受阻，記明原因，繼續可獨立驗證的工作。
 
@@ -55,6 +55,59 @@ flowchart TD
 | 4 | [G · 驗收](#stage-g) | 0、A、B、C、D、E | G1 工程整合通過，[G1.7 裝機前工作](#g17) 待接手，G2 待驗 |
 
 <a name="g17"></a>
+
+<a id="g18"></a>
+## G1.8　主控驗收修正與效能改善
+
+基準：G1.7 `ef3c6f4` / Build 45。[主控獨立驗收](https://chatgpt.com/c/6b262e8b-933c-83ea-b812-96bc9ce51b72?messageId=bea025b6-e5a9-5fa3-869b-29f40184ee9d) 有條件接受，使用者真機提出輕微轉鏡頭也觸發晃動暫停。僅在遠端既有 `g1-dot` 工作，保留既有 UI、相機、路網、舊資料及 Build 45。只在整合完成後交一個新候選給主控獨立覆核，未另獲批准不安裝、部署、發付費 AI 請求或刪除資料。
+
+開發次序：R1–R5（R3 包含正常視角變化與真正晃動的分離）→ R6–R10 → O1–O5 → 整合與主控驗收。H/Feature Print 不放寬原門檻；實驗受阻照實記錄並保留人工覆核。雲端 Linux 可執行 Flutter；iOS 原生／真機須另外驗收。
+
+| 項目 | 驗收目標 | 進度 |
+|---|---|---|
+| R1 路線確認 | 單候選、GPS 失敗重試、背景返回不得靜默換路 | 已修正；三個反例與單候選回歸 4/4；獨立 UI fixture 總計 54/54 通過（R1–R5）。 |
+| R2 地圖連結 | 多站取末站；歧義拒絕 | 已修正，2/2 專項與獨立 UI fixture 通過。 |
+| R3 相機及地標 | 視角失效不等於晃動暫停；舊影格延遲不得指路 | 已改 native `viewChanged`、Flutter gate 及地標後驗 viewEpoch/health；25/25 Dart 回歸（300/800/1500ms 受控平台替身）；Swift/iPhone 未驗。 |
+| R4 Feature Print | 重複性／預熱／revision／相容性 | 已加 30 次固定 JPEG cold/warm、支援 revision、異圖、舊 envelope 拒絕實驗；Linux 無 Apple Vision，未執行；保留門檻 8 及人工覆核。 |
+| R5 室內問答 | Ready 即時反映、過期撤回 | 已改實際兩個入口 ListenableBuilder，獨立 UI fixture 54/54 含延遲 Ready／有效幀／視角改變／fallback／過期。 |
+| R6 熱降頻 | 持續極熱回退仍限頻 | 已改僅首次 critical 降級可跳過限頻；新增固定時鐘 100/300ms 跳過，Swift 未執行。 |
+| R7 證據時間 | 同一時間定義、只扣一次 | 已改 native oldest capture offset、Dart 缺失拒絕/單扣，例子 2400ms，另拒絕缺失 pilot 捕捉時間；Dart 12/12，native 待驗。 |
+| R8 F8 方位 | 正式 App 方位及播報重算 | 1/1 真實 Dart replay，全部 7×3 sample，n 17框 4不一致（4達預設閾值），mixed10 13框 5不一致（4達閾值）；無準確率或真機聲稱。 |
+| R9 英文精簡導航 | 不混入中文 | 精簡模板＋O3 直接格式化已改，專項 2/2 含 500 組雙語比較。 |
+| R10 診斷 | 一鍵記錄及即時相機狀態 | 已改四個模式 opt-in 直接按鈕、去重相機狀態；真 Flutter fixture 直接按鈕與狀態測試通過，關閉保持原介面。 |
+| O1 模型副本 | 先驗現存副本，不減安全核對 | 已改 cache-first 完整 SHA/size，損壞再讀正式 bundle、保留原子安裝，另拒絕 symlink，最終 5/5、兩檔 analyze 無問題；exact mixed10+hk9 warm cache Desktop 5輪中位1030.648→429.258ms（約58%局部）。 |
+| O2 診斷統計 | 抽樣、保留非法輸出拒絕 | 已改首幀/每100成功幀/降級採樣，decoder 安全核對不變；新增 10,000 幀應101次採樣測試，Swift 未驗。 |
+| O3 動態文字 | 直接格式化，語言一致 | 已改下一步／精度／轉向／預估直接雙語格式，500組雙語回歸 2/2（含 R9），Linux 桌面1000句×20輪中位37.199→0.402ms（約92.5倍局部，不代表整個 App）。 |
+| O4 參考特徵 | 一次準備、路網改變失效 | 已加孤立原生 prepare/距離一致性及取消／非法資料驗證實驗。R4 依賴未過，未啟用正式快取或宣稱收益。 |
+| O5 整合效能 | 不增加錯誤、記憶體或導航延遲 | Linux final fixture 靜態分析零問題，完整 default 945通過/8預設跳過/2缺資產失敗（兩個 pilot_model_contract 需要原始精確大模型）；另 O1 最後 symlink 專項5/5及兩檔 analyze 0。修 default setup 後 focused UI 76/8/0；dual+四AI/Firebase=false 純離線 targeted 22/22。原生、精確雙模型及真機效能未驗，不交付假候選。 |
+
+雲端基準復原：GitHub recursive tree 的 362 個 App／文件小檔逐個 Git blob SHA 核對；mixed10/hk9 精確資產復原。兩個大型 sanitised pilot asset 尚未取得 exact blob，不能使用近似模型冒充；Flutter 3.47.5/Dart 3.13.4 官方 Linux、固定 lockfile 已安裝。R1/R2 第一輪 49 通過、3 失敗，其中 1 為原本單候選測試預期舊查詢模式，已改契約重跑通過；2 為 `--no-test-assets` 下 Material shader 缺失（UI 尚不能宣告通過）。純反例／針對性回歸第二輪 6/6 通過。未作 iOS 建置、手機安裝、付費請求或部署。遠端 GitHub 寫入工具要求批准／結果不確定，已核對遠端 HEAD 仍為 ef3c6f4；只交付可套用且逐檔 verified 的私人 patch，不聲稱已提交或推送。 另有兩張 Linux Flutter 430×932 fixture 真實截圖（Noto CJK，模擬 camera/route/recognition，非 iOS 模擬器或真機），診斷一鍵與 Ask Ready，截圖測試 1/1。
+
+
+### G1.8　Mac 補驗（2026-12-25）
+
+使用者確認允許 Mac 原生補驗及既有 g1-dot 推送。原雲端 40 路徑補丁由私人交付 ZIP 復原，套用前 exact base、每檔 Git blob 和補丁 SHA 核對，套用後 40 個 Git blob 一致；三個既存私人本機工作檔不變，絕不提交。正式四個模型保留，兩個原先缺失的精確 pilot 資產在原 checkout 核對：YOLO26s 38,210,415 bytes SHA-256 `54b0d0e2bcf2acff2bff1909ff47f3abd88042cfe796f677d87a7ee790fece04`；YOLO26n 9,957,943 bytes SHA-256 `de28c62bcf07c70553e4252f236343d83ed8298bb63d5289e428247a6b74e7d1`。
+
+| 項目 | Mac 工程補驗結果 |
+| --- | --- |
+| R1/R2 | 保留雲端反例與正式導航流程回歸，原本路線核對、歧義拒絕規則不變。 |
+| R3 | 原生 testViewChangeIsNotCameraShake、相機品質安全分類及真實共享租用影格測試均通過；普通視角更新使舊證據失效，不等於真正晃動。真機手持轉角及胸前步行尚未驗。 |
+| R4 | 已實際執行 iOS Simulator 固定兩張合成 JPEG、每 revision 30 次。首次量測 revision1 同圖 cold/warm 19.737976–23.578945、warm/warm 16.119465–17.58163、異圖 16.754663，原門檻 8 明確不過。revision2 同圖 cold/warm 0.0017806、warm/warm 0，異圖同樣 0，不能區分圖像；不切換 revision，舊 envelope 只接受原 revision，保留原門檻及人工覆核。Simulator 使用 CPU 路徑，此非真機實際失效率。 |
+| R5 | 原生共享雙模型 feed、Flutter 問答狀態專項；真機室內 Ask 與 VoiceOver 留 G2。 |
+| R6 | 原生 testCriticalFallbackOnlyBypassesCoolingOnFirstTransition 通過，持續極熱狀態不得反覆跳過限頻。 |
+| R7 | Dart 證據時間 12/12、原生雙模型新鮮組合／舊證據失效通過；舊 widget fixtures 補正有效 observation timestamp，無降低 production fail-closed 規格。 |
+| R8/R9/R10 | 保留正式 frameObjects/Announcer 離線 replay、英文及診斷入口回歸，非真機準確率。 |
+| O1/O3 | fixture 靜態、模型 cache SHA/size/symlink、雙語直接格式化保留；僅局部桌面成本比較，不推算 iPhone。 |
+| O2 | 原生 10,000 次成功推理抽樣 101 次之規則測試通過，保留每幀安全檢查。 |
+| O4 | 原生一次準備參考特徵的實驗與既有距離完全一致，非法及取消均拒絕；R4 仍失敗，故不啟用正式快取或宣稱整合效益。 |
+| O5 | 初輪原生與 Flutter 同跑 85/86：共享實際雙模型 feed 10 秒逾時；隔離重跑整套 iOS Simulator 86/86（該案例 3.414 秒）。初輪完整 default 948/8/0，完整 dual+四 AI 替身出現缺 observation timestamp 的舊 UI fixtures；補正共用測試資料後 iOS demo 完整雙模型 UI 54/8/0，最後兩個完整組態與候選建置另記。 |
+
+所有模型及服務權限沿用；Firebase 相關測試離線替身，未發任何付費要求、未部署、未安裝或刪除任何手機資料。Build 45 保留。
+
+
+**最終工程補驗及候選**　Mac 最終靜態分析 0 問題，完整預設 Flutter 948 通過／8 場景預設跳過／0 失敗，完整付費開關替身（雙模型＋四 AI，FIREBASE_ENABLED=false）948／8／0。Flutter 實際離線 fixture 截圖 61／8／0，13 張畫面（含一鍵回饋、室內 Ask Ready、雙模型辨識與回退，非真機相機）；iOS Simulator 86／86，包含 R3、R4、R6、R7、O2、O4 原生補驗。R4 的 XCTest 量測本身成功不代表可靠性門檻通過；沿用 8.0、候選差距至少 2.0，O4 不啟用。原有 G2 實走、Apple Vision 實機、熱／效能及 VoiceOver 待驗。
+
+1.12.4（46）未簽署 Release arm64 編譯成功（123.8 MB），無私人 App Check debug token。唯一私人 FYP Profile 候選未簽署，原 Bundle ID `hk.pathguide.pathguide`、arm64、188 檔、133,443,846 bytes；保留已批准的 dual trial、Firebase 及問答／餐牌／餐牌追問／閱讀四旗標，場景／純相片／detail/full 關閉、OCR 優先；原私人 debug 設定留本機、不提交、不上載整個 App。Runner SHA256 `a0a45057536015dff18c69ff2c8b6df659d749d8f8466d4b99323e0a229f9654`、App.framework SHA256 `0525beae2e6002487d6c61d6c973ce0d5c908f01d6c378272f2946930e2e8a2f`；四個 bundle 模型 SHA 核對與原資產一致。原 Build45 保留、手機未更新、未部署或付費 AI。候選交主控覆核後另由使用者確認裝機及 G2。
 
 ## G1.7　Dot 裝機前整合計劃
 

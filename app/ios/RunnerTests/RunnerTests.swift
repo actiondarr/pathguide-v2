@@ -7,6 +7,7 @@ import CoreLocation
 import CoreMotion
 import MapKit
 import ImageIO
+import Vision
 @testable import Runner
 import UIKit
 import XCTest
@@ -49,6 +50,80 @@ class RunnerTests: XCTestCase {
 
   }
 
+  // R4 diagnostic only: fixed synthetic JPEGs, independent observations,
+  // cold-vs-warm separation and revision-specific distances. This does not
+  // change the production revision, threshold, or stored-route format.
+  func testG18PreparedLandmarkReferencesExperimentPreservesDistances() throws {
+    let data = RouteLandmarkProbe.fixtureJPEG()
+    let values = try (0..<3).map { _ in
+      try RouteLandmarkAnalyzer.analyze(jpeg: data, width: 320, height: 240, includeText: false).feature
+    }
+    let references = [values[0], values[1], values[2]]
+    let prepared = try RouteLandmarkAnalyzer.prepareReferences(references, cancelled: { false })
+    XCTAssertEqual(prepared.count, references.count)
+    for query in values {
+      let original = try RouteLandmarkAnalyzer.distances(query, references: references, cancelled: { false })
+      let cached = try RouteLandmarkAnalyzer.distances(query, prepared: prepared, cancelled: { false })
+      XCTAssertEqual(original, cached)
+    }
+    XCTAssertThrowsError(try RouteLandmarkAnalyzer.prepareReferences([Data([1,2,3])], cancelled: { false }))
+    XCTAssertThrowsError(try RouteLandmarkAnalyzer.distances(values[0], prepared: prepared, cancelled: { true }))
+    // No shared global cache or production state; the prepared object is scoped
+    // to this experiment, released when it exits. Production use stays gated.
+  }
+
+  func testG18FeaturePrintRevisionRepeatabilityProbe() throws {
+    let a = RouteLandmarkProbe.fixtureJPEG()
+    let format = UIGraphicsImageRendererFormat(); format.scale = 1
+    let b = UIGraphicsImageRenderer(size: CGSize(width: 320, height: 240), format: format)
+      .jpegData(withCompressionQuality: 0.9) { ctx in
+        UIColor.black.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 320, height: 240))
+        UIColor.white.setFill(); ctx.fill(CGRect(x: 20, y: 20, width: 100, height: 180))
+      }
+    func decode(_ data: Data) throws -> CGImage {
+      guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+        let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw RouteLandmarkError.invalid }
+      return image
+    }
+    let firstImage = try decode(a), differentImage = try decode(b)
+    XCTAssertEqual(firstImage.width, differentImage.width)
+    XCTAssertEqual(firstImage.height, differentImage.height)
+    func make(_ image: CGImage, revision: Int) throws -> VNFeaturePrintObservation {
+      let request = VNGenerateImageFeaturePrintRequest()
+      request.revision = revision; request.imageCropAndScaleOption = .scaleFit
+      #if targetEnvironment(simulator)
+      request.usesCPUOnly = true
+      #endif
+      try VNImageRequestHandler(cgImage: image, orientation: .up, options: [:]).perform([request])
+      guard let value = request.results?.first else { throw RouteLandmarkError.invalid }
+      return value
+    }
+    func distance(_ a: VNFeaturePrintObservation, _ b: VNFeaturePrintObservation) throws -> Float {
+      var result: Float = 0
+      try a.computeDistance(&result, to: b)
+      XCTAssertTrue(result.isFinite && result >= 0)
+      return result
+    }
+    for revision in VNGenerateImageFeaturePrintRequest.supportedRevisions.sorted() {
+      let cold = try make(firstImage, revision: revision)
+      var repeats = [VNFeaturePrintObservation]()
+      for _ in 0..<30 { repeats.append(try make(firstImage, revision: revision)) }
+      let coldToWarm = try repeats.map { try distance(cold, $0) }
+      let warmToWarm = try repeats.dropFirst().map { try distance(repeats[0], $0) }
+      let different = try make(differentImage, revision: revision)
+      let distinct = try distance(repeats[0], different)
+      XCTAssertEqual(try distance(cold, cold), 0, accuracy: 0.001)
+      let gate = coldToWarm.allSatisfy { $0 <= 8 } && warmToWarm.allSatisfy { $0 <= 8 } && distinct > 8
+      print("G18_R4 revision=\(revision) coldToWarm=\(coldToWarm) warmToWarm=\(warmToWarm) distinct=\(distinct) synthetic-v1-threshold-gate=\(gate)")
+    }
+    let saved = try RouteLandmarkAnalyzer.analyze(jpeg: a, width: firstImage.width, height: firstImage.height, includeText: false)
+    XCTAssertEqual(try RouteLandmarkAnalyzer.distance(saved.feature, saved.feature), 0, accuracy: 0.001)
+    var envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: saved.feature) as? [String: Any])
+    envelope["visionRevision"] = 999
+    let incompatible = try JSONSerialization.data(withJSONObject: envelope)
+    XCTAssertThrowsError(try RouteLandmarkAnalyzer.distance(saved.feature, incompatible))
+  }
+
   func testMapKitWalkingRequestsOnlyEnableAlternativesWhenRequested() {
     let origin = CLLocationCoordinate2D(latitude: 22.3, longitude: 114.2)
     let end = CLLocationCoordinate2D(latitude: 22.31, longitude: 114.21)
@@ -60,6 +135,20 @@ class RunnerTests: XCTestCase {
     XCTAssertTrue(comparison.requestsAlternateRoutes)
     XCTAssertEqual(comparison.source?.placemark.coordinate.latitude, origin.latitude)
     XCTAssertEqual(comparison.destination?.placemark.coordinate.longitude, end.longitude)
+  }
+
+  func testDetailedDiagnosticStatsSampleWithoutChangingDecoder() {
+    let selected = (1...10000).filter { IOSYoloDecoder.shouldSampleStats(completed: Int64($0)) }
+    XCTAssertEqual(selected.count, 101)
+    XCTAssertEqual(selected.first, 1)
+    XCTAssertEqual(selected.last, 10000)
+  }
+
+  func testViewChangeIsNotCameraShake() {
+    XCTAssertEqual(CameraViewHealth.eventIssue(health: "clear", turned: true), "viewChanged")
+    XCTAssertEqual(CameraViewHealth.eventIssue(health: "shake", turned: true), "shake")
+    XCTAssertEqual(CameraViewHealth.eventIssue(health: "lowLight", turned: true), "lowLight")
+    XCTAssertEqual(CameraViewHealth.eventIssue(health: nil, turned: true), "unavailable")
   }
 
   func testPortraitCameraViewHealthConservativeSignals() {
@@ -1697,6 +1786,28 @@ class RunnerTests: XCTestCase {
     XCTAssertEqual((slow.metadata["observedClassIds"] as? [Int])?.count, 0)
     XCTAssertNotNil(try slow.infer(pixels, rotation: 90, threshold: 0.3, at: 204, view: 1, thermal: .nominal))
     XCTAssertEqual((slow.metadata["observedClassIds"] as? [Int])?.count, 10)
+  }
+
+  func testCriticalFallbackOnlyBypassesCoolingOnFirstTransition() throws {
+    let folder = Bundle.main.bundleURL.appendingPathComponent("Frameworks/App.framework/flutter_assets/assets/models")
+    let ids = [6,11,7,8,9,24,1,49,26,18]
+    let base = try IOSObjectModel(path: folder.appendingPathComponent("detector.tflite").path, ids: ids, threads: 2)
+    let paths = Dictionary(uniqueKeysWithValues: [IOSObjectModelContract.primary, .auxiliary].map {
+      ($0.file, folder.appendingPathComponent($0.file).path)
+    })
+    var now = 1.0
+    let detector = IOSDualDetector(fallback: base, ids: ids, pilotPaths: paths, clock: { now })
+    let pixels = try gradientBuffer(width: 8, height: 6, fullRange: true)
+    XCTAssertNotNil(try detector.infer(pixels, rotation: 90, threshold: 0.3, at: now, view: 1, thermal: .nominal))
+    now = 1.15
+    XCTAssertNotNil(try detector.infer(pixels, rotation: 90, threshold: 0.3, at: now, view: 1, thermal: .critical))
+    XCTAssertEqual(detector.mode, "mixed10_fallback")
+    for next in [1.25, 1.45] {
+      now = next
+      XCTAssertNil(try detector.infer(pixels, rotation: 90, threshold: 0.3, at: now, view: 1, thermal: .critical))
+    }
+    now = 2.10
+    XCTAssertNotNil(try detector.infer(pixels, rotation: 90, threshold: 0.3, at: now, view: 1, thermal: .critical))
   }
 
   func testDualTrialAlternatesAndFallsBackUsingBundledModels() throws {

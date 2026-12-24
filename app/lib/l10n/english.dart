@@ -641,6 +641,7 @@ const englishTemplates = <String, String>{
   "定位誤差約 {} 米。": "Location accuracy: about {} metres.",
   "{} 距離下一步約 {} 米，路線剩餘約 {} 米。":
       "{} Next step in about {} metres. About {} metres remaining.",
+  "{} 距離下一步約 {} 米。": "{} Next step in about {} metres.",
   "約 {} 米後，{}": "In about {} metres, {}",
   "聯絡 {}": "Contact {}",
   "聯絡 {}，電話 {}，開啟系統撥號": "Contact {}, phone {}. Opens the system dialler.",

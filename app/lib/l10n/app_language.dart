@@ -5,10 +5,15 @@ import '../vision/labels.dart';
 import '../vision/frame_region.dart';
 import 'english.dart';
 
+final _hanText = RegExp(r'[\u3400-\u9fff]');
+
 String appText(String text, AppLanguage language) {
   if (language == AppLanguage.chinese) return text;
   final exact = english[text];
   if (exact != null) return exact;
+  // All current dynamic translation templates contain Han text. Already
+  // localized English/provider wording should not rebuild/search regexes.
+  if (!_hanText.hasMatch(text)) return text;
   final translated = <String>[];
   for (final part in text.split('、')) {
     final region = FrameRegion.values.firstWhere((r) => part.startsWith(r.zh));

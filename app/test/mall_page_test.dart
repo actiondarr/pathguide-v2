@@ -13,6 +13,8 @@ import 'package:pathguide/mall/mall_record_page.dart';
 import 'package:pathguide/mall/mall_recording.dart';
 import 'package:pathguide/mall/mall_store.dart';
 import 'package:pathguide/settings/app_settings.dart';
+import 'package:pathguide/ui/guide_design.dart';
+import 'package:pathguide/vision/camera_health.dart';
 import 'package:pathguide/vision/detection.dart';
 import 'package:pathguide/vision/vision_source.dart';
 
@@ -855,6 +857,8 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
+          theme: await g15CaptureTheme(tester),
+          debugShowCheckedModeBanner: g15CaptureFolder.isEmpty,
           home: Builder(
             builder: (context) => Scaffold(
               body: TextButton(
@@ -865,13 +869,15 @@ void main() {
                       store: store,
                       saved: saved,
                       visionFactory: (feed) {
-                        final source = vision.Camera()
-                          ..ready.complete(
+                        final source = vision.Camera();
+                        if (detectors.isNotEmpty) {
+                          source.ready.complete(
                             const VisionSourceStatus(
                               ok: true,
                               message: 'ready',
                             ),
                           );
+                        }
                         detectors.add(source);
                         return source;
                       },
@@ -892,6 +898,69 @@ void main() {
       expect(native.current?['trackWalking'], isTrue);
       expect(announcements.last, contains('地下 · 萬寧 · 向 KFC'));
       expect(detectors, hasLength(1));
+      expect(find.text('記錄回饋'), findsNothing);
+      await preferences.setFeedbackEnabled(true);
+      await tester.pumpAndSettle();
+      expect(find.text('記錄回饋').hitTestable(), findsOneWidget);
+      await captureG15(tester, 'g18-diagnostic-direct');
+      await preferences.setFeedbackEnabled(false);
+      await tester.pumpAndSettle();
+      expect(find.text('記錄回饋'), findsNothing);
+      bool askEnabled() =>
+          tester
+              .widget<GuideRoundAction>(
+                find.byWidgetPredicate(
+                  (widget) =>
+                      widget is GuideRoundAction && widget.label == '問一下',
+                ),
+              )
+              .onPressed !=
+          null;
+      expect(askEnabled(), isFalse);
+      detectors.first.ready.complete(
+        const VisionSourceStatus(ok: true, message: 'ready'),
+      );
+      await tester.pump();
+      expect(
+        askEnabled(),
+        isFalse,
+        reason: 'Ready without a fresh frame is not usable.',
+      );
+      final base = DateTime.now().millisecondsSinceEpoch;
+      void emitRecognitionFrame(
+        CameraViewIssue health,
+        int at, {
+        String mode = 'dual_trial',
+      }) {
+        detectors.first.events.add(
+          VisionFrame(
+            cameraHealth: health,
+            observedAtMs: base + at,
+            modelMode: mode,
+            detections: const [],
+            inferenceMs: 1,
+            frameWidth: 640,
+            frameHeight: 480,
+          ),
+        );
+      }
+
+      emitRecognitionFrame(CameraViewIssue.clear, -800);
+      await tester.pump();
+      expect(askEnabled(), isTrue);
+      await captureG15(tester, 'g18-indoor-ask-ready');
+      emitRecognitionFrame(CameraViewIssue.viewChanged, -600);
+      await tester.pump();
+      expect(askEnabled(), isFalse);
+      emitRecognitionFrame(
+        CameraViewIssue.clear,
+        -400,
+        mode: 'mixed10_fallback',
+      );
+      await tester.pump();
+      expect(askEnabled(), isTrue);
+      await tester.pump(const Duration(seconds: 4));
+      expect(askEnabled(), isFalse);
       final semantics = tester.ensureSemantics();
       for (final label in ['重聽下一步', '暫停室內導航']) {
         expect(find.bySemanticsLabel(label), findsOneWidget);

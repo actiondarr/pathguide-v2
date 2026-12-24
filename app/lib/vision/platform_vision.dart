@@ -503,7 +503,9 @@ class PlatformVision implements VisionSource {
       sceneSignal: LiveSceneSignal.parse(raw[VisionKeys.sceneSignal]),
       cameraHealth: CameraViewIssue.parse(raw['cameraHealth']),
       modelMode: _modelMode,
-      modelEvidenceAgeMs: parseVisionDouble(raw['modelEvidenceAgeMs']) ?? 0,
+      // Native metadata is a capture-to-capture offset, not an inference age.
+      // Missing pilot evidence is invalid; health-only revocations need no offset.
+      modelEvidenceAgeMs: modelEvidenceOffset(raw, pilot: _modelMode != null),
       observedClassIds: _modelMode == null
           ? null
           : (raw['observedClassIds'] is List
@@ -541,4 +543,17 @@ class PlatformVision implements VisionSource {
     });
     return out;
   }
+}
+
+/// Pilot evidence is the gap from newest capture back to the oldest retained
+/// capture. Native already supplies the newest capture timestamp.
+double modelEvidenceOffset(Map<Object?, Object?> raw, {required bool pilot}) {
+  final health = raw['cameraHealth'];
+  if (health != null && health != 'clear') return 0;
+  if (!pilot) return parseVisionDouble(raw['modelEvidenceAgeMs']) ?? 0;
+  final offset = raw['modelEvidenceAgeMs'];
+  if (offset is! num || !offset.isFinite || offset < 0 || offset > 850) {
+    return double.nan;
+  }
+  return offset.toDouble();
 }

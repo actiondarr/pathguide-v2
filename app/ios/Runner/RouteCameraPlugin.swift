@@ -149,6 +149,7 @@ struct RouteCameraFrame {
       "rawWidth": width, "rawHeight": height, "uprightWidth": portrait ? height : width,
       "uprightHeight": portrait ? width : height, "rotationDegrees": rotation,
       "mirrored": false, "clockMapping": "unknown", "walkingValidated": false,
+      "viewEpoch": viewEpoch,
     ]
     if pts.isNumeric, let hostTime, hostTime.isNumeric, now.isNumeric,
        hostTime.epoch == now.epoch {
@@ -673,7 +674,7 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
         task.lastViewEpoch != frame.viewEpoch && frame.viewEpoch >= 0
       task.lastViewEpoch = frame.viewEpoch
       if (frame.health != nil && frame.health != "clear") || turned {
-        let health = turned && frame.health == "clear" ? "shake" : (frame.health ?? "unavailable")
+        let health = CameraViewHealth.eventIssue(health: frame.health, turned: turned)
         let header = frame.header(requestID: task.id, now: self.now())
         if let age = header["ageMs"] as? Double {
           var event = self.failure("objects")

@@ -97,8 +97,14 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   bool _guideQuestionOpen = false;
   int _guideCueEpoch = 0;
   GuideQuestionAnswer? _guideAnswer;
+  bool get _canAskGuide =>
+      _vision.ready &&
+      _vision.frame != null &&
+      _camera.running &&
+      speechAllowed &&
+      !_viewBlocked;
   Future<void> _askGuide() async {
-    if (_guideQuestionOpen) return;
+    if (_guideQuestionOpen || !_canAskGuide) return;
     _guideQuestionOpen = true;
     final cueEpoch = _guideCueEpoch;
     try {
@@ -148,7 +154,14 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       }.contains(_displayCue.kind) &&
       !_viewBlocked;
 
+  String get _diagnosticCameraState =>
+      _camera.viewIssue?.name ??
+      (_camera.running && _vision.requested
+          ? _vision.diagnosticCameraState
+          : _camera.status.name);
+
   void _visionChanged() {
+    if (mounted) _feedback.cameraState(_diagnosticCameraState);
     final notice = _vision.failureNotice;
     if (notice == null ||
         !speechAllowed ||
@@ -291,6 +304,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
 
   void _cameraChanged() {
     if (!mounted) return;
+    _feedback.cameraState(_diagnosticCameraState);
     if (_wasRunning && !_camera.running && !_ending) {
       _navigation.cameraPaused();
       _refresh();
@@ -409,6 +423,16 @@ class _MallGuidancePageState extends State<MallGuidancePage>
           return;
         }
       }
+      // The optional route-store await above can outlive the camera view.
+      if (!await _camera.observationStillCurrent(
+            result.frame,
+            result.observation.capturedAt,
+          ) ||
+          !mounted ||
+          _ending ||
+          !_camera.running) {
+        return;
+      }
       _navigation.observe(result.observation, now: _camera.now);
       if (!_entered && _navigation.confirmedStart) {
         _entered = true;
@@ -480,7 +504,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     if (!mounted || (!force && next == _displayCue)) return;
     _feedback.context = {
       'state': next.kind.name,
-      'camera': _camera.status.name,
+      'camera': _diagnosticCameraState,
       if (_navigation.passageToReport != null)
         'segment': _navigation.passageToReport,
     };
@@ -698,6 +722,9 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     final floor = _saved.map.floors[shop.floorId]?.label;
     final direction = _displayCue.direction;
     return GuideCameraStage(
+      feedback: settings.feedbackEnabled
+          ? CaptureFeedbackButton(trace: _feedback)
+          : null,
       navigationStyle: true,
       preview: ListenableBuilder(
         listenable: _vision,
@@ -765,13 +792,16 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         onClose: _closeHelp,
         resumeHint: '關閉求助後，按「重新定位並繼續」重新核對位置同面向。',
       ),
-      question: GuideRoundAction(
-        icon: Icons.mic,
-        label: t('問一下', 'Ask'),
-        size: GuideActionSize.camera,
-        labelPill: true,
-        boldLabel: true,
-        onPressed: _vision.ready && speechAllowed ? _askGuide : null,
+      question: ListenableBuilder(
+        listenable: _vision,
+        builder: (_, _) => GuideRoundAction(
+          icon: Icons.mic,
+          label: t('問一下', 'Ask'),
+          size: GuideActionSize.camera,
+          labelPill: true,
+          boldLabel: true,
+          onPressed: _canAskGuide ? _askGuide : null,
+        ),
       ),
       scene: GuideSceneAction(
         onCameraStage: true,
@@ -1018,13 +1048,12 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                   icon: const Icon(Icons.replay),
                   label: Text(t('重聽下一步', 'Repeat next instruction')),
                 ),
-                TextButton(
-                  onPressed:
-                      _vision.ready &&
-                          (mounted && _camera.running && speechAllowed)
-                      ? _askGuide
-                      : null,
-                  child: Text(t('問一下', 'Ask')),
+                ListenableBuilder(
+                  listenable: _vision,
+                  builder: (_, _) => TextButton(
+                    onPressed: _canAskGuide ? _askGuide : null,
+                    child: Text(t('問一下', 'Ask')),
+                  ),
                 ),
                 if (_guideAnswer case final answer? when answer.isCurrent())
                   Semantics(liveRegion: true, child: Text(answer.text)),

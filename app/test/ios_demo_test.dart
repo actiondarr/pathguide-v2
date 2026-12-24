@@ -30,7 +30,12 @@ void main() {
     // Widgets exercise native replies rather than asset-channel scheduling.
     // Use the exact bundled bytes, loaded outside the fake widget clock;
     // production SHA-256, size, extraction and manifest checks still run.
-    for (final name in ['yolo26s-pathguide', 'yolo26n-coco']) {
+    // Default-mode UI tests use mixed10 only; the exact pilot bytes are
+    // mandatory when and only when the compile-time trial is enabled.
+    for (final name
+        in dualModelTrialEnabled
+            ? ['yolo26s-pathguide', 'yolo26n-coco']
+            : <String>[]) {
       for (final suffix in ['json', 'tflite']) {
         final key = 'assets/models/$name.$suffix';
         modelFixtureAssets[key] = ByteData.sublistView(
@@ -59,6 +64,7 @@ void main() {
       'supportedClassIds': classes.toList(),
       'observedClassIds': loaded ? <int>[] : classes.toList(),
       'modelEvidenceAgeMs': 0,
+      if (!loaded) 'observedAtMs': DateTime.now().millisecondsSinceEpoch,
     };
   }
 
@@ -1319,7 +1325,8 @@ void main() {
         ],
         'frameWidth': 1280,
         'frameHeight': 720,
-        'observedAtMs': ?observedAtMs,
+        // Native pilot and fallback frames must carry fresh evidence time (R7).
+        'observedAtMs': observedAtMs ?? DateTime.now().millisecondsSinceEpoch,
       }),
       (_) {},
     );
@@ -1776,6 +1783,14 @@ void main() {
 
       await frame('clear', -2200);
       expect(painter(tester).mapped, hasLength(1));
+      await frame('viewChanged', -2150);
+      expect(painter(tester).mapped, isEmpty);
+      expect(find.textContaining('鏡頭晃動'), findsNothing);
+      await frame('clear', -2100);
+      expect(
+        painter(tester).mapped,
+        hasLength(1),
+      ); // no settling delay for healthy new view
       await frame('lowDetail', -2000);
       expect(painter(tester).mapped, isEmpty);
       expect(find.textContaining('畫面細節不足'), findsWidgets);

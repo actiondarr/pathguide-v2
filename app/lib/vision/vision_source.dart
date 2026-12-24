@@ -29,6 +29,9 @@ class VisionFrame {
   final LiveSceneSignal? sceneSignal;
   final CameraViewIssue? cameraHealth;
   final String? modelMode;
+
+  /// Native offset from newest capture to oldest merged capture, excluding
+  /// inference and delivery time; those are counted via [observedAtMs].
   final double modelEvidenceAgeMs;
   final Set<int>? observedClassIds;
 
@@ -63,15 +66,21 @@ class FrameFreshness {
 
   Duration? accept(VisionFrame frame, DateTime now) {
     final observed = frame.observedAtMs;
-    if (observed == null) return _last == null ? lifetime : null;
+    if (observed == null) {
+      // Legacy/test frames may omit timestamps; pilot evidence is never
+      // allowed that compatibility path, including absent model metadata.
+      return frame.modelMode == null && _last == null ? lifetime : null;
+    }
     final age = now.millisecondsSinceEpoch - observed;
     if (age < 0 || age >= lifetime.inMilliseconds) return null;
     if (_last != null && observed <= _last!) return null;
+    final oldest = frame.oldestEvidenceAtMs;
+    if (oldest == null) return null;
+    final remaining =
+        lifetime.inMilliseconds - (now.millisecondsSinceEpoch - oldest);
+    if (remaining <= 0) return null;
     _last = observed;
-    final modelAge = frame.modelEvidenceAgeMs;
-    if (!modelAge.isFinite || modelAge < 0) return null;
-    final remaining = lifetime.inMilliseconds - age - modelAge.ceil();
-    return remaining > 0 ? Duration(milliseconds: remaining) : null;
+    return Duration(milliseconds: remaining);
   }
 }
 

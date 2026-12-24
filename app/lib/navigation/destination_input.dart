@@ -71,14 +71,38 @@ sealed class DestinationInput {
             : parts;
         final kind = path.firstOrNull;
         if (kind == 'dir') {
-          final destination = field('destination') ?? field('daddr');
-          // /dir/origin/destination/ is also an explicit destination path.
+          final explicit = field('destination');
+          final legacy = field('daddr');
+          if (explicit != null && legacy != null && explicit != legacy) {
+            return const DestinationRejected(DestinationInputIssue.invalid);
+          }
+          final destination = explicit ?? legacy;
           if (destination != null) return _query(destination);
-          if (path.length >= 3 &&
-              path[2].isNotEmpty &&
-              !path[2].startsWith('@') &&
-              !path[2].startsWith('data=')) {
-            return _query(path[2].replaceAll('+', ' '));
+          // Google direction paths may contain multiple stops. The last
+          // actual stop, not the second segment, is the destination. Only
+          // known trailing map metadata can follow the stop list.
+          final stops = path.skip(1).toList();
+          while (stops.isNotEmpty &&
+              (stops.last.isEmpty ||
+                  stops.last.startsWith('@') ||
+                  stops.last.startsWith('data='))) {
+            stops.removeLast();
+          }
+          if (stops.length >= 2 &&
+              stops.last.isNotEmpty &&
+              stops
+                  .skip(1)
+                  .every(
+                    (stop) =>
+                        stop.isNotEmpty &&
+                        !stop.startsWith('@') &&
+                        !stop.startsWith('data='),
+                  )) {
+            if (stops.first.startsWith('@') ||
+                stops.first.startsWith('data=')) {
+              return const DestinationRejected(DestinationInputIssue.invalid);
+            }
+            return _query(stops.last.replaceAll('+', ' '));
           }
           return const DestinationRejected(
             DestinationInputIssue.unsupportedLink,

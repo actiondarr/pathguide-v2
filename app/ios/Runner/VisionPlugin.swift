@@ -96,6 +96,7 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
   private var invalidByReason: [String: Int64] = [:]
   private var inputStats = ""
   private var outputStats = ""
+  private var completedStatsFrames: Int64 = 0
   private var decodeStats = ""
   private var bufferState = ""
 
@@ -460,6 +461,8 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
       self?.modelPath = nil
       self?.busy = false
       self?.analyzedFrames = 0
+      self?.completedStatsFrames = 0
+      self?.outputStats = ""
       self?.analyzeErrors = 0
       self?.skippedReason = "相機已停止"
       group.leave()
@@ -630,7 +633,7 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
       // The Dart timestamp watermark rejects an older inference result.
       let generation = activeCaptureGeneration
       let event: [String: Any] = [
-        "cameraHealth": (health == "clear" && turned) ? "shake" : (health ?? "unavailable"), "observedAtMs": observedAtMs,
+        "cameraHealth": CameraViewHealth.eventIssue(health: health, turned: turned), "observedAtMs": observedAtMs,
         "detections": [], "inferenceMs": 0,
         "frameWidth": CVPixelBufferGetWidth(pixelBuffer),
         "frameHeight": CVPixelBufferGetHeight(pixelBuffer),
@@ -753,7 +756,10 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
       for (reason, count) in decoded.invalidByReason {
         invalidByReason[reason, default: 0] += Int64(count)
       }
-      outputStats = IOSYoloDecoder.stats(values)
+      completedStatsFrames += 1
+      if IOSYoloDecoder.shouldSampleStats(completed: completedStatsFrames) || previousMode != dualDetector?.mode {
+        outputStats = "sample=\(completedStatsFrames) " + IOSYoloDecoder.stats(values)
+      }
       decodeStats = decoded.stats
       analyzeError = ""
       skippedReason = ""
@@ -1057,10 +1063,12 @@ final class IOSDualDetector {
     let now = clock()
     guard (0...0.85).contains(now - at) else { return nil }
     let hot = thermal.rawValue >= ProcessInfo.ThermalState.serious.rawValue
-    if mode == "dual_trial" && thermal == .critical { degrade() }
+    let firstCriticalFallback = mode == "dual_trial" && thermal == .critical
+    if firstCriticalFallback { degrade() }
     let interval = mode == "dual_trial" ? (hot || overload > 0 ? 0.65 : 0.12) : (hot ? 0.65 : 0.0)
-    // Count completed scheduled work, not camera callbacks skipped while cooling.
-    guard now - lastCompleted >= interval || thermal == .critical else { return nil }
+    // Only the transition out of dual mode can bypass cooling. Continued
+    // critical heat must obey the same fallback interval as serious heat.
+    guard now - lastCompleted >= interval || firstCriticalFallback else { return nil }
     if mode == "dual_trial" && hot {
       overload += 1
       if overload >= 4 { degrade() }
@@ -1101,7 +1109,10 @@ final class IOSDualDetector {
     // Missing motion evidence is represented by a distinct view on every frame.
     snapshots[index] = (at, view, value.3)
     snapshots = snapshots.filter { $0.value.view == view && completed - $0.value.at <= 0.85 && completed >= $0.value.at }
-    evidenceAgeMs = (completed - (snapshots.values.map { $0.at }.min() ?? at)) * 1000
+    // Offset between the newest captured frame and oldest kept capture.
+    // Flutter separately accounts for capture-to-delivery elapsed time, so
+    // using completed here would count the current inference duration twice.
+    evidenceAgeMs = max(0, at - (snapshots.values.map { $0.at }.min() ?? at)) * 1000
     let boxes = IOSYoloDecoder.nonMaximumSuppression(snapshots.values.flatMap { $0.boxes }, iouThreshold: 0.45, maximum: 100)
     return (value.0, value.1, value.2, boxes, value.4)
   }
@@ -1430,6 +1441,10 @@ enum IOSYoloDecoder {
     return union > 0 ? intersection / union : 0
   }
 
+  static func shouldSampleStats(completed: Int64) -> Bool {
+    completed == 1 || (completed > 0 && completed % 100 == 0)
+  }
+
   static func stats(_ values: [Float32]) -> String {
     guard let minimum = values.min(), let maximum = values.max() else { return "empty" }
     let nonFinite = values.reduce(0) { $0 + ($1.isFinite ? 0 : 1) }
@@ -1668,6 +1683,12 @@ private final class VisionSceneRelay: NSObject, FlutterStreamHandler {
 /// Conservative engineering view-quality signal for the portrait chest pilot.
 /// No absolute heading or traversability claim; image/motion samples remain local.
 enum CameraViewHealth {
+  // View epochs protect old evidence; an otherwise usable new view is not
+  // a shaky camera and must not start the persistent interruption gate.
+  static func eventIssue(health: String?, turned: Bool) -> String {
+    if health == "clear" && turned { return "viewChanged" }
+    return health ?? "unavailable"
+  }
   static func classify(luma: [Int]?, gravity: CMAcceleration?, rate: Double?) -> String {
     guard let luma, luma.count == 64 else { return "unavailable" }
     let mean = Double(luma.reduce(0, +)) / 64

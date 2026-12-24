@@ -8,8 +8,12 @@ import 'package:pathguide/vision/model_manifest.dart';
 
 class _Assets extends CachingAssetBundle {
   final bytes = Uint8List.fromList([0, 1, 2, 3, 4, 5]);
+  int loads = 0;
   @override
-  Future<ByteData> load(String key) async => ByteData.sublistView(bytes, 1, 5);
+  Future<ByteData> load(String key) async {
+    loads++;
+    return ByteData.sublistView(bytes, 1, 5);
+  }
 }
 
 void main() {
@@ -56,15 +60,40 @@ void main() {
       await cache.setLastModified(stamp);
       expect(await prepare(), cache.path);
       expect((await cache.lastModified()).toUtc(), stamp);
+      expect(assets.loads, 1);
       expect(await dir.list().length, 1);
     },
   );
-  test('corrupt bundle cannot load or replace a valid cached model', () async {
-    await cache.writeAsBytes(expected);
-    assets.bytes[1] = 0;
-    await expectLater(prepare(), throwsStateError);
-    expect(await cache.readAsBytes(), expected);
-  });
+  test(
+    'verified cached model skips bundle; corrupt replacement is still rejected',
+    () async {
+      await cache.writeAsBytes(expected);
+      assets.bytes[1] = 0;
+      expect(await prepare(), cache.path);
+      expect(assets.loads, 0);
+      expect(await cache.readAsBytes(), expected);
+      await cache.writeAsBytes([0, 2, 3, 4]);
+      await expectLater(prepare(), throwsStateError);
+      expect(assets.loads, 1);
+      expect(await cache.readAsBytes(), [0, 2, 3, 4]);
+    },
+  );
+  test(
+    'a matching symlink is not accepted as the private cached model',
+    () async {
+      final other = File('${dir.path}/other.tflite');
+      await other.writeAsBytes(expected);
+      await Link(cache.path).create(other.path);
+      expect(await prepare(), cache.path);
+      expect(
+        FileSystemEntity.typeSync(cache.path, followLinks: false),
+        FileSystemEntityType.file,
+      );
+      expect(await cache.readAsBytes(), expected);
+      expect(await other.readAsBytes(), expected);
+      expect(assets.loads, 1);
+    },
+  );
   test('model file, byte count and digest are mandatory', () async {
     await expectLater(prepare(name: 'wrong.tflite'), throwsStateError);
     await expectLater(prepare(size: 5), throwsStateError);

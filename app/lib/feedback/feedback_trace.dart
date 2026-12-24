@@ -70,6 +70,16 @@ class FeedbackTrace {
     });
   }
 
+  /// Opt-in state changes only, never image/precise-location data. Update
+  /// context even when no new navigation cue or location event is generated.
+  void cameraState(String state) {
+    if (_closed || !settings.feedbackEnabled || context['camera'] == state) {
+      return;
+    }
+    context = {...context, 'camera': state};
+    event('cameraState');
+  }
+
   int queue(String text) {
     final ticket = ++_sequence;
     if (settings.feedbackEnabled) {

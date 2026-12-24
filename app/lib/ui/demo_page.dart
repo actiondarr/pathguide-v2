@@ -512,6 +512,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
   }
 
   void _pauseRecognition({bool interrupted = false}) {
+    if (_mode == SourceMode.camera) _feedback.cameraState('stopped');
     _resultExpiry?.cancel();
     _resumeAfterInterruption = interrupted;
     _initializing = false;
@@ -844,6 +845,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
       _cameraHealth = CameraHealthGate();
       _cameraHealthAnnounced = null;
       _lastFrameAt = DateTime.now();
+      if (mode == SourceMode.camera) _feedback.cameraState('starting');
       final source = _makeSource(mode);
       _source = source;
       setState(() {
@@ -1068,6 +1070,9 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
       _announcer.reset();
       unawaited(_voice.stopOwned(SpeechChannel.environment));
     }
+    if (_mode == SourceMode.camera) {
+      _feedback.cameraState(frame.cameraHealth?.name ?? 'freshFrame');
+    }
     final wasBlocked = _cameraHealth.blocked;
     if (!_cameraHealth.accept(frame.cameraHealth, frame.observedAtMs)) {
       _clearAnswer();
@@ -1255,6 +1260,9 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     final english = widget.settings.language == AppLanguage.english;
     return Scaffold(
       body: GuideCameraStage(
+        feedback: widget.settings.feedbackEnabled && _mode == SourceMode.camera
+            ? CaptureFeedbackButton(trace: _feedback)
+            : null,
         preview: ExcludeSemantics(child: _previewArea()),
         title: const AppText('即時物件辨識'),
         guidance: Column(

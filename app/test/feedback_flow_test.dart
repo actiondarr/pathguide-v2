@@ -119,6 +119,28 @@ void main() {
     },
   );
 
+  test('camera state refresh is opt-in, immediate, and deduplicated without route cue', () async {
+    final settings = AppSettings.memory();
+    final trace = FeedbackTrace(settings, 'indoorNavigation');
+    addTearDown(trace.dispose);
+    trace.cameraState('starting');
+    expect(trace.snapshot().events, isEmpty);
+    await settings.setFeedbackEnabled(true);
+    trace.context = {'state': 'located', 'segment': 2, 'lat': 22.3};
+    trace.cameraState('starting');
+    trace.cameraState('starting');
+    trace.cameraState('freshFrame');
+    trace.cameraState('shake');
+    expect(trace.snapshot().events.map((e) => e['camera']), [
+      'starting',
+      'freshFrame',
+      'shake',
+    ]);
+    expect(trace.snapshot().events.every((e) => !e.containsKey('lat')), isTrue);
+    await settings.setFeedbackEnabled(false);
+    expect(trace.snapshot().events, isEmpty);
+  });
+
   test(
     'anonymous export strips legacy sensitive details and remaps segments',
     () {

@@ -242,6 +242,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   }
 
   void _visionChanged() {
+    _feedback.cameraState(_vision.diagnosticCameraState);
     if (!_vision.ready && _sceneRequested) unawaited(_stopScene());
     final status = _vision.cameraHealthNotice ?? _vision.failureNotice;
     if (status != null && _cameraError != status) {
@@ -718,11 +719,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       _feedback.context = {
         if (usableOutdoorFix(fix, now, wallTime)) ...{'accuracy': fix.accuracy},
         'state': _replay!.state.name,
-        'camera': _vision.ready
-            ? 'ready'
-            : _vision.requested
-            ? 'startingOrUnavailable'
-            : 'stopped',
+        'camera': _vision.diagnosticCameraState,
         'segment': _replay!.matchedSegment,
       };
       _feedback.event('location');
@@ -918,6 +915,9 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       OutdoorReplayState.permission,
     }.contains(state);
     return GuideCameraStage(
+      feedback: settings.feedbackEnabled
+          ? CaptureFeedbackButton(trace: _feedback)
+          : null,
       preview: _vision.ready && _vision.source != null
           ? ExcludeSemantics(
               child: ListenableBuilder(
