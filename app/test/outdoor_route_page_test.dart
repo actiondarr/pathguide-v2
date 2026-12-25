@@ -90,6 +90,15 @@ class TestStore implements OutdoorRouteStore {
   }
 
   @override
+  Future<RouteSnapshot> setReverseApproval(
+    RouteLibraryEntry entry,
+    RouteSnapshot snapshot,
+    Set<int> verifiedSegments,
+  ) async => throw UnimplementedError(
+    'Return verification uses a real encrypted-store fixture.',
+  );
+
+  @override
   Future<RouteLibraryListing> list() async {
     final saved = snapshot!;
     return RouteLibraryListing([
@@ -755,6 +764,11 @@ void main() {
         await t.tap(find.text('開始重行'));
         await t.pump();
         expect(starts, 1);
+        await t.pumpAndSettle();
+        expect(
+          speech.spoken.where((s) => s.contains('已選擇熟路') && s.contains('實錄路線')),
+          hasLength(1),
+        );
         camera.ready.complete(
           VisionSourceStatus(
             ok: authorized,

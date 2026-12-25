@@ -9,6 +9,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../outdoor_routes/outdoor_track.dart';
 import '../serial_queue.dart';
 import 'route_package.dart';
 import 'route_file_policy.dart';
@@ -473,12 +474,24 @@ class EncryptedRouteStore {
           into[ref.key] = Uint8List.fromList(payload).asUnmodifiableView();
         }
       }
+      final approval = OutdoorReverseApproval.tryParse(info['reverseApproval']);
+      final track = document.outdoor;
       return RouteSnapshot(
         document,
         version,
         published,
         v['manifestSha'] as String,
         catalogName: entry['displayName'] as String?,
+        reverseApproval:
+            track != null &&
+                approval?.validFor(
+                      track,
+                      version,
+                      v['manifestSha'] as String,
+                    ) ==
+                    true
+            ? approval
+            : null,
       );
     } on RouteStoreFailure {
       rethrow;
@@ -569,6 +582,57 @@ class EncryptedRouteStore {
     final selected = version ?? entry['active'] ?? entry['draft'];
     return _read(id, selected as int, entry, key);
   });
+
+  /// Companion-reviewed reverse traversal is version-local metadata. It is
+  /// never inherited by a new route version or a repaired copy, and opening
+  /// a stale review cannot overwrite a later approval/revocation.
+  Future<RouteSnapshot> setOutdoorReverseApproval(
+    String id, {
+    required int version,
+    required String manifestSha,
+    required int expectedRevision,
+    required Set<int> verifiedSegments,
+  }) {
+    final sections = Set<int>.of(verifiedSegments);
+    final token = capture(id);
+    return _locked((key) async {
+      _guard(token);
+      final cat = await _catalog(key);
+      final entry = cat['routes'][id] as Map?;
+      if (entry == null) throw const RouteStoreFailure(RouteProblem.notFound);
+      if (entry['revision'] != expectedRevision ||
+          (entry['active'] != version && entry['draft'] != version)) {
+        throw const RouteStoreFailure(RouteProblem.conflict);
+      }
+      final snapshot = await _read(id, version, entry, key);
+      if (snapshot.manifestSha != manifestSha) {
+        throw const RouteStoreFailure(RouteProblem.conflict);
+      }
+      final track = snapshot.document.outdoor;
+      if (track == null) throw const RouteStoreFailure(RouteProblem.invalid);
+      final info = entry['versions']['$version'] as Map;
+      if (sections.isEmpty) {
+        if (!info.containsKey('reverseApproval')) return snapshot;
+        info.remove('reverseApproval');
+      } else {
+        final approval = OutdoorReverseApproval(
+          version: version,
+          manifestSha: manifestSha,
+          verifiedSegments: sections,
+          confirmedAt: DateTime.now().toUtc(),
+        );
+        if (!((snapshot.published && track.draftReason == null) ||
+                track.partiallyReplayable) ||
+            !approval.validFor(track, version, manifestSha)) {
+          throw const RouteStoreFailure(RouteProblem.invalid);
+        }
+        info['reverseApproval'] = approval.toMap();
+      }
+      entry['revision'] = expectedRevision + 1;
+      await _commit(cat, key, token: token, maintenance: true);
+      return _read(id, version, entry, key);
+    });
+  }
 
   /// Read geometry, media and current passage closures from the same commit.
   Future<

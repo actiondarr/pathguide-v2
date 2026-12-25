@@ -204,6 +204,23 @@ class MallGate {
   );
 }
 
+/// A separately walked, outward-facing arrival at a companion-verified
+/// physical gate. An inward MallStart alone never supplies this proof.
+class MallExit {
+  const MallExit(this.id, this.gateStartId, this.arrivalSegmentId);
+  final String id, gateStartId, arrivalSegmentId;
+  Map<String, Object> toMap() => {
+    'id': id,
+    'gateStart': gateStartId,
+    'arrivalSegment': arrivalSegmentId,
+  };
+  factory MallExit.fromMap(Map m) => MallExit(
+    m['id'] as String,
+    m['gateStart'] as String,
+    m['arrivalSegment'] as String,
+  );
+}
+
 class MallMap {
   MallMap({
     required this.id,
@@ -218,7 +235,9 @@ class MallMap {
     this.unfinished = const {},
     Iterable<MallLift> lifts = const [],
     Iterable<MallGate> gates = const [],
-  }) : gates = _index(gates, (g) => g.startId),
+    Iterable<MallExit> exits = const [],
+  }) : exits = _index(exits, (e) => e.id),
+       gates = _index(gates, (g) => g.startId),
        lifts = _index(lifts, (l) => l.waitId),
        floors = _index(floors, (floor) => floor.id),
        nodes = _index(nodes, (node) => node.id),
@@ -232,6 +251,7 @@ class MallMap {
 
   final String id, name;
   final Map<String, MallGate> gates;
+  final Map<String, MallExit> exits;
   final Map<String, MallLift> lifts;
   final Map<String, MallFloor> floors;
   final Map<String, MallNode> nodes;
@@ -293,6 +313,7 @@ class MallMap {
       ...segments.keys,
       ...shops.keys,
       ...signs.keys,
+      ...exits.keys,
     ];
     if (!_validId(id) ||
         !validLabel(name) ||
@@ -355,6 +376,17 @@ class MallMap {
         throw const FormatException('Invalid outdoor entrance');
       }
     }
+    final exitArrivals = <String>{};
+    for (final exit in exits.values) {
+      final gate = gates[exit.gateStartId];
+      final segment = segments[exit.arrivalSegmentId];
+      if (gate == null ||
+          segment == null ||
+          anchorNode(gate.startId)?.id != segment.toId ||
+          !exitArrivals.add(segment.id)) {
+        throw const FormatException('Invalid outward mall exit');
+      }
+    }
     for (final l in lifts.values) {
       final exit = l.exitId;
       if (!validLabel(l.group) ||
@@ -413,17 +445,183 @@ class MallMap {
       if (nodes[sign.nodeId]?.floorId == floorId) sign.viewId,
   ];
 
-  List<MallShop> search(String query) {
-    final text = query.trim().toLowerCase();
-    return shops.values
-        .where(
-          (shop) => [
-            shop.name,
-            shop.detail,
-            ...shop.aliases,
-          ].any((label) => label.toLowerCase().contains(text)),
-        )
+  // The search index is built only from the selected, verified record.
+  // Remove separators, not meaningful punctuation inside a name/unit number.
+  static List<String> _searchParts(String value) {
+    final halfWidth = String.fromCharCodes(
+      value.runes.map(
+        (code) => code >= 0xff01 && code <= 0xff5e ? code - 0xfee0 : code,
+      ),
+    );
+    return halfWidth
+        .toLowerCase()
+        .replaceAll(RegExp(r'\s+/\s+'), ' ')
+        .split(RegExp(r'[\s\u3000·・，,、;；:：]+'))
+        .where((part) => part.isNotEmpty)
         .toList();
+  }
+
+  static String _searchText(String value) => _searchParts(value).join();
+
+  static String _chineseFloorNumber(int value) {
+    const digits = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+    if (value < 10) return digits[value];
+    final tens = value ~/ 10;
+    final ones = value % 10;
+    return '${tens == 1 ? '' : digits[tens]}十'
+        '${ones == 0 ? '' : digits[ones]}';
+  }
+
+  // Aliases are permitted only for equivalent, explicit floor notation in
+  // the saved label. Never interpret the opaque floor ID, guess a number,
+  // or treat lower ground (LG) as a basement (B1).
+  static final _floorAliases = _buildFloorAliases();
+
+  static Map<String, Set<String>> _buildFloorAliases() {
+    final aliases = <String, Set<String>>{};
+    void add(Set<String> group) {
+      for (final value in group) {
+        aliases[value] = group;
+      }
+    }
+
+    add({'地下', 'g', 'gf', 'g/f', 'g樓', 'g楼', 'groundfloor'});
+    add({'lg', 'lgf', 'lg/f', 'lowergroundfloor'});
+    for (var floor = 1; floor <= 99; floor++) {
+      final chinese = _chineseFloorNumber(floor);
+      final normal = {
+        '$floor樓',
+        '$floor層',
+        '$floor楼',
+        '$floor层',
+        '${floor}f',
+        '$floor/f',
+        'l$floor',
+        'f$floor',
+        'level$floor',
+        '$chinese樓',
+        '$chinese層',
+        '$chinese楼',
+        '$chinese层',
+      };
+      add(normal);
+      // A bare ordinal is a valid floor label when it was explicitly saved
+      // as such, not a new broad query alias for every numbered floor.
+      aliases['$floor'] = {...normal, '$floor'};
+      aliases[chinese] = {...normal, chinese};
+      add({
+        'b$floor',
+        'b$floor樓',
+        'b${floor}f',
+        'basement$floor',
+        '地庫$floor樓',
+        '地庫$chinese樓',
+        '地库$floor楼',
+        '地库$chinese楼',
+      });
+    }
+    return aliases;
+  }
+
+  static Set<String> _floorSearchLabels(String label) {
+    final value = _searchText(label);
+    return _floorAliases[value] ?? {value};
+  }
+
+  static bool _floorBoundary(
+    String text,
+    int from,
+    int to,
+    String token,
+    Set<int> separators,
+  ) {
+    // Do not split an explicit larger floor number into a unit number and
+    // a smaller floor alias (e.g. "13樓" as unit "1" then floor "3樓").
+    const numbers = '0123456789零一二三四五六七八九十';
+    if (from > 0 &&
+        !separators.contains(from) &&
+        numbers.contains(text[from - 1]) &&
+        numbers.contains(token[0])) {
+      return false;
+    }
+    if (to < text.length &&
+        !separators.contains(to) &&
+        numbers.contains(token[token.length - 1]) &&
+        numbers.contains(text[to])) {
+      return false;
+    }
+    return true;
+  }
+
+  bool _compoundShopMatch(MallShop shop, String query, Set<int> separators) {
+    // A compound match uses two or more distinct recorded fields, including
+    // a shop identity (name/alias or unit detail). Every character must be
+    // consumed by a known field; no fuzzy matches or cross-map combination.
+    const mallBit = 1, shopBit = 2, detailBit = 4, floorBit = 8;
+    final fields = <(int, String)>[
+      (mallBit, _searchText(name)),
+      for (final label in [shop.name, ...shop.aliases])
+        (shopBit, _searchText(label)),
+      (detailBit, _searchText(shop.detail)),
+      for (final label in _floorSearchLabels(floors[shop.floorId]!.label))
+        (floorBit, label),
+    ].where((field) => field.$2.isNotEmpty).toSet();
+    final visited = <(int, int)>{};
+    bool consume(int offset, int used) {
+      if (offset == query.length) {
+        return used & (shopBit | detailBit) != 0 && (used & (used - 1)) != 0;
+      }
+      if (!visited.add((offset, used))) return false;
+      for (final (bit, token) in fields) {
+        if (used & bit != 0 || !query.startsWith(token, offset)) continue;
+        final end = offset + token.length;
+        if (bit == floorBit &&
+            !_floorBoundary(query, offset, end, token, separators)) {
+          continue;
+        }
+        if (consume(end, used | bit)) return true;
+      }
+      return false;
+    }
+
+    return consume(0, 0);
+  }
+
+  List<MallShop> search(String query, {bool includeMallOnly = false}) {
+    final text = query.trim().toLowerCase();
+    if (text.isEmpty) return shops.values.toList();
+    final parts = _searchParts(text);
+    final normalized = parts.join();
+    if (normalized.isEmpty) return [];
+    final separators = <int>{};
+    var length = 0;
+    for (final part in parts) {
+      length += part.length;
+      separators.add(length);
+    }
+    // The indoor mall-list search historically allowed a mall name alone;
+    // ordinary outdoor shop lookup and selected-map search did not.
+    if (includeMallOnly &&
+        (name.toLowerCase().contains(text) ||
+            _searchText(name).contains(normalized))) {
+      return shops.values.toList();
+    }
+    return shops.values.where((shop) {
+      final labels = [shop.name, shop.detail, ...shop.aliases];
+      // Preserve the old single-field substring match; also normalize common
+      // input variants before comparing against any one stored field.
+      if (labels.any(
+        (label) =>
+            label.toLowerCase().contains(text) ||
+            _searchText(label).contains(normalized),
+      )) {
+        return true;
+      }
+      // Known field labels are at most 120 characters. Four distinct fields
+      // are sufficient; a longer query cannot be a valid compound.
+      return normalized.length <= 480 &&
+          _compoundShopMatch(shop, normalized, separators);
+    }).toList();
   }
 
   /// BFS is over arrivals because a verified turn belongs to a particular
@@ -444,14 +642,71 @@ class MallMap {
     bool includeBlocked = false,
   }) {
     final shop = shops[shopId];
+    if (shop == null) return null;
+    return _itineraryTo(
+      incomingId,
+      shop.floorId,
+      shop.entrances.keys.toSet(),
+      includeBlocked,
+    );
+  }
+
+  /// Only stationary departure views at a recorded shop's actual arrival node.
+  /// A caller must still choose an open verified itinerary and re-localize.
+  Iterable<String> returnStarts(String shopId) {
+    final shop = shops[shopId];
+    if (shop == null) return const [];
+    final nodes = shop.entrances.keys
+        .map((id) => segments[id]?.toId)
+        .whereType<String>()
+        .toSet();
+    return starts.values
+        .where((start) => nodes.contains(start.nodeId))
+        .map((start) => start.id);
+  }
+
+  String? exitName(String exitId) {
+    final exit = exits[exitId];
+    return exit == null ? null : anchorNode(exit.gateStartId)?.name;
+  }
+
+  MallItinerary? itineraryToExit(
+    String incomingId,
+    String exitId, {
+    bool includeBlocked = false,
+  }) {
+    final exit = exits[exitId];
+    if (exit == null) return null;
+    final floor = anchorNode(exit.arrivalSegmentId)?.floorId;
+    if (floor == null) return null;
+    return _itineraryTo(incomingId, floor, {
+      exit.arrivalSegmentId,
+    }, includeBlocked);
+  }
+
+  List<MallSegment>? routeToExit(
+    String incomingId,
+    String exitId, {
+    bool includeBlocked = false,
+  }) {
+    final path = itineraryToExit(
+      incomingId,
+      exitId,
+      includeBlocked: includeBlocked,
+    );
+    return path == null ? null : [...path.before, ...path.after];
+  }
+
+  MallItinerary? _itineraryTo(
+    String incomingId,
+    String targetFloor,
+    Set<String> arrivals,
+    bool includeBlocked,
+  ) {
     final floor = anchorNode(incomingId)?.floorId;
-    if (shop == null || floor == null) return null;
-    if (floor == shop.floorId) {
-      final walk = _walk(
-        incomingId,
-        shop.entrances.keys.toSet(),
-        includeBlocked,
-      );
+    if (floor == null) return null;
+    if (floor == targetFloor) {
+      final walk = _walk(incomingId, arrivals, includeBlocked);
       return walk == null
           ? null
           : (before: walk, lift: null, after: const <MallSegment>[]);
@@ -461,12 +716,12 @@ class MallMap {
       final exit = lift.exitId;
       if (exit == null ||
           anchorNode(lift.waitId)!.floorId != floor ||
-          anchorNode(exit)!.floorId != shop.floorId) {
+          anchorNode(exit)!.floorId != targetFloor) {
         continue;
       }
       final before = _walk(incomingId, {lift.waitId}, includeBlocked);
       if (before == null) continue;
-      final after = _walk(exit, shop.entrances.keys.toSet(), includeBlocked);
+      final after = _walk(exit, arrivals, includeBlocked);
       if (after == null || after.isEmpty) continue;
       if (best == null ||
           before.length + after.length <
@@ -535,11 +790,13 @@ class MallMap {
       signs: signs.values,
       unfinished: unfinished,
       gates: gates.values,
+      exits: exits.values,
       lifts: lifts.values,
     );
   }
 
   Map<String, Object> toMap() => {
+    if (exits.isNotEmpty) 'exits': exits.values.map((e) => e.toMap()).toList(),
     if (gates.isNotEmpty) 'gates': gates.values.map((g) => g.toMap()).toList(),
     if (lifts.isNotEmpty) 'lifts': lifts.values.map((l) => l.toMap()).toList(),
     if (unfinished.isNotEmpty)
@@ -576,6 +833,7 @@ class MallMap {
       id: id,
       name: name,
       gates: (value['gates'] as List? ?? []).cast<Map>().map(MallGate.fromMap),
+      exits: (value['exits'] as List? ?? []).cast<Map>().map(MallExit.fromMap),
       lifts: (value['lifts'] as List? ?? []).cast<Map>().map(MallLift.fromMap),
       unfinished: Map.unmodifiable({
         for (final e in (value['unfinished'] as Map? ?? {}).entries)

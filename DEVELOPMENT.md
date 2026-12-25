@@ -142,6 +142,18 @@ Build51 2840c15 已保全，用戶批准剩餘三項，依序1 導航hub直入�
 
 驗證：focused 29/29；完整 Flutter 預設及雙模型+四AI/Firebase=false 各 1016 通過／8 預設跳過／0 失敗，靜態0，iOS Simulator 90/90。合成路線點按後直接進入實際 Flutter 運行畫面截圖，GPS 等待時無實錄方向。1.12.4 (53) 原 Bundle ID arm64 未簽署 Release 123.7 MB/83.4s 及舊私人 Profile 133.8 MB/69.4s，各188 檔，4 模型比對 Build52 逐 byte 相同；Profile Firebase/四AI/雙模型/原 debug 保留，scene 舊 photo trial off，readingChat 未部署。保留 Build52 及以前版本，無裝機、付費 AI、部署或真實資料刪除。實際 VoiceOver/GPS/步行驗收仍待 G2。
 
+### G1.10　導航接續及雙向熟路（Build 54 方案）
+
+基準 Build53 2d43ebd，使用者批准 A1→A7，逐階段實作及驗證；保留共用相機、既有路線、偏好及聲音優先。未經批准不部署、付費AI、裝機或真實資料刪除。
+
+- A1 開始／接續語音：普通戶外地點、已錄店舖至入口／室內接續、室內自行開始及普通/收藏實錄重行均用真實已選目的地／適用樓層或原路線名，經同一導航語音協調器一次性與第一個有效提示結合。實際語音提交先記一次；定位恢復／暫停繼續不重播，失效 cue 撤銷。專項27/27（中英、VoiceOver、跨樓層、恢復、延遲語音）、重行18/18。
+- A2 手動室內接續：有效 linked 戶外行程新「我已到達入口」與自動 GPS 觸發共用同一交接；手動只跳過 GPS 觸發，入室內前保留原任務暫停，要求現行 map revision、原入口/店舖、共用相機、兩新影格及停步/面向。失敗或返回保留目的地及重新定位；同行者協助核對不跳過鏡頭驗證。16/16 linked_walk + indoor_transfer，含 GPS poor、錯/未核對入口、雙點、返回及入口-only 不顯示掣。
+- A3 本機複合搜尋：確定性 matcher 支援已錄商場名、店名/別名、樓層與舖號詳情任意次序及中文連寫，正規化全半形及明確樓層等價記號；完整匹配所有條件，不猜樓層、不混跨商場、不使用 AI。保留單一欄位及室內商場名既有匹配；通行/入口真實分類不變。8/8 focused，含實際室內/戶外畫面、錯商場/樓層、13樓唔誤配 3樓，無自動導航。最新靜態0，existing mall/linked regression 29/29。
+- A4 戶外熟路回程：原始 GPS、時間、路標、錄音和 manifest 不變；方向獨立視圖，同行者預覽逐段確認已實際逆向通行及限制，許可按精確 route/version/manifest/segment 以加密 catalog 保存，撤銷、改名、重開、競爭修訂及新版本核對。已核對雙向才出明確去/回選擇，未核對收藏仍一按去程；回程重新計算轉向、核對起/終點及面向、不播原去程文字/錄音/路標；部分回程/缺口/原補錄橋獨立驗證，不能扮完整到達。核心及既有 regression 99/99、實際 UI 30/30（其中新4/4）、靜態0、合成畫面3張。
+- A5 室內反方向合法路網與出口：保留 MallMap 定向實錄/已核對轉向與配對升降機，不倒轉原相片。同行者可在店舖同一物理節點實拍新離開面向起點，再錄 return segment/turn/lift；獨立 MallExit 綁真正已錄向外到達段與原核對 inward gate，舊 map 缺 exits 安全兼容。出口目標不是店舖，出口 fresh 相片/停步/面向與版本、相機停止成功先自動 callback，不代表全程到達，失敗保留可重試。新 core+widget 8/8、錄路真人操作替身 2/2，既有錄路 UI 9/9 通過；最新 core/既有 route/linked/widget 回歸62/62、analyzer0；出口 observation 失效撤銷，stop 後重驗 map revision 才 callback。
+- A6 室內接續戶外回程：在已錄有合法出口的商場或已到店介面選擇實際離店位置、一次最終戶外目的地（本機已保存 Apple 地點或實錄起點地圖重新算路、已核實完整反向熟路）。只列由該店存在已錄合法出口且回程首端與真實 gate 相容的選擇；部分回程維持獨立熟路使用，聯程若未能完整到達可選明確地圖後備，不冒充全程。確認原 map/version/出口、停止相機及語音後自動開原地圖預覽或明確 reverse engine；固定最終地點，重新取得 GPS/起步方向，未核對終點不當完成；取消戶外保留室內待重新核對。3/3 實際加密合成 MallReturnPage→MallGuidancePage→NavigationPage/OutdoorReplayPage，錯 gate/veto/revocation、重新核對同一目的地、最終一次確認；既有相關 39/39、analyzer0。
+- A7 完整工程回歸及 G2 候選：靜態分析0、Flutter 預設及雙模型/四AI/Firebase=false 兩套各1049通過／8預設跳過／0失敗，iOS Simulator 90/90，Node24.24 現有依賴的離線 backend mock 73/73（正式Node22未驗）。Build54 1.12.4 (54) 原 Bundle ID arm64 未簽署 Release 123.9 MB/75.3s 及舊私人 Profile 134.0 MB/56.9s，各188檔、無 provisioning/signature，四個 TFLite 比對 Build53 byte 相同。原設定 Profile Firebase/四AI/雙模型/App Check debug 保留，scene 舊 photo flags off/default，Release dual only；readingChat 未部署。原資料/Build53及舊版保留，無裝機、付費AI/部署或真實資料刪除。主控需獨立唯讀驗證 A1–A7，再 G2 同行者陪同實測室內外雙向、錯入口/面向/跨樓層、Feature Print、VoiceOver、相機熱及GPS可靠性。合成 Flutter fixture 與工程通過不代表真機導航已正式驗收。
+
 <a id="g18"></a>
 ## G1.8　主控驗收修正與效能改善
 

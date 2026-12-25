@@ -12,6 +12,7 @@ import 'package:flutter/material.dart';
 
 import '../ui/screen_reader.dart';
 import '../l10n/app_language.dart';
+import '../l10n/navigation_text.dart';
 import '../navigation/navigation_camera_preview.dart';
 import '../tts/announcer.dart';
 import '../tts/speech_coordinator.dart';
@@ -28,6 +29,7 @@ import '../feedback/feedback_trace.dart';
 import '../tts/flutter_tts_speaker.dart';
 import 'mall_camera.dart';
 import 'mall_map.dart';
+import 'mall_return_page.dart';
 import 'mall_navigation.dart';
 import 'mall_recording.dart';
 import 'mall_store.dart';
@@ -40,19 +42,28 @@ class MallGuidancePage extends StatefulWidget {
     required this.store,
     required this.saved,
     required this.startId,
-    required this.shopId,
+    this.shopId,
+    this.exitId,
+    this.onExitVerified,
     this.previewBuilder,
     this.recognize = true,
     this.visionFactory,
     this.sharedCamera,
     this.onEntranceVerified,
     this.onFinished,
-  });
+  }) : assert((shopId == null) != (exitId == null)),
+       assert(exitId == null || onExitVerified != null);
 
   final AppSettings settings;
   final MallStore store;
   final MallSavedMap saved;
-  final String startId, shopId;
+  final String startId;
+  final String? shopId, exitId;
+
+  /// Called only after a fresh distinct outward arrival and successful
+  /// resource teardown. Push the next phase; return here if it is cancelled.
+  final Future<void> Function(BuildContext context, MallExit exit)?
+  onExitVerified;
   final WidgetBuilder? previewBuilder;
   final bool recognize;
   final MallCamera? sharedCamera;
@@ -71,10 +82,13 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     startId: widget.startId,
     verifyEntrance: widget.onEntranceVerified != null,
     shopId: widget.shopId,
+    exitId: widget.exitId,
   );
   late final _camera = widget.sharedCamera ?? MallCamera();
   late final _feedback = FeedbackTrace(settings, 'indoorNavigation');
   bool _entered = false, _invalidRoute = false;
+  bool _startAnnounced = false;
+  String? _pendingStartSpeech;
   bool _viewBlocked = false;
   bool get _recognize => settings.recognitionForTrip(widget.recognize);
   bool _foreground = true;
@@ -204,8 +218,25 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   }
 
   @override
-  void onSpeechSubmitted(String message, {required bool voiceOver}) =>
-      _feedback.submitted(message, voiceOver: voiceOver);
+  void onSpeechSubmitted(String message, {required bool voiceOver}) {
+    if (_pendingStartSpeech == message) _startAnnounced = true;
+    _feedback.submitted(message, voiceOver: voiceOver);
+  }
+
+  void _sayCue(String message) {
+    if (!_startAnnounced && _camera.running && !_invalidRoute) {
+      final start = navigationStartText(
+        _destinationName,
+        floor: _saved.map.floors[_destinationFloor]?.label,
+        language: settings.language,
+        indoor: true,
+        transfer: widget.onEntranceVerified != null,
+      );
+      message = '$start $message';
+      _pendingStartSpeech = message;
+    }
+    unawaited(say(message));
+  }
 
   Future<void> _output(String text) async {
     if (!mounted || !speechAllowed) return;
@@ -226,9 +257,26 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   bool _polling = false, _wasRunning = false, _ending = false, _reading = false;
   String? _walkingStatus;
   @override
-  bool get speechAllowed => !_helpOpen && !_ending && _foreground;
+  bool get speechAllowed =>
+      !_helpOpen &&
+      !_ending &&
+      !_exitTransferring &&
+      !_planningReturn &&
+      _foreground;
   AppSettings get settings => widget.settings;
-  MallShop get shop => _saved.map.shops[widget.shopId]!;
+  bool get _outward => widget.exitId != null;
+  MallExit? get _exit => _saved.map.exits[widget.exitId];
+  String get _destinationName => _outward
+      ? t(
+          '出口：${_saved.map.exitName(widget.exitId!)!}',
+          'Exit: ${_saved.map.exitName(widget.exitId!)!}',
+        )
+      : _saved.map.shops[widget.shopId]!.name;
+  String get _destinationFloor => _outward
+      ? _saved.map.anchorNode(_exit!.arrivalSegmentId)!.floorId
+      : _saved.map.shops[widget.shopId]!.floorId;
+  bool _exitTransferring = false;
+  String? _exitNotice;
   String t(String zh, String en) => mallText(settings, zh, en);
 
   @override
@@ -244,12 +292,15 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         id: _saved.media[features[id]]!,
     };
     final doorViews = {
-      if (widget.onEntranceVerified != null)
+      if (widget.onEntranceVerified != null || _outward)
         _saved.map.anchorView(widget.startId)!,
       for (final lift in _saved.map.lifts.values)
         if (lift.exitId != null) _saved.map.anchorView(lift.exitId!)!,
-      for (final edgeId in shop.entrances.keys)
-        _saved.map.segments[edgeId]!.endViewId,
+      if (_exit case final exit?)
+        _saved.map.segments[exit.arrivalSegmentId]!.endViewId
+      else
+        for (final edgeId in _saved.map.shops[widget.shopId]!.entrances.keys)
+          _saved.map.segments[edgeId]!.endViewId,
     };
     _entranceImages = {
       for (final v in _saved.views)
@@ -287,6 +338,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   }
 
   Future<void> _start() async {
+    if (_exitTransferring) return;
+    _exitNotice = null;
     await _camera.start(_saved.map.id, _saved.version, walking: true);
     if (!mounted || _ending) return;
     if (!_camera.running) {
@@ -366,6 +419,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         !_foreground ||
         !_camera.running ||
         _ending ||
+        _exitTransferring ||
         _invalidRoute) {
       return;
     }
@@ -438,8 +492,127 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         widget.onEntranceVerified?.call();
       }
       _refresh();
+      if (_exit case final exit?
+          when result.observation.alignedEntranceView ==
+                  _saved.map.segments[exit.arrivalSegmentId]!.endViewId &&
+              _navigation.exitConfirmed(_camera.now)) {
+        await _transferExit(result.frame, result.observation.capturedAt);
+      }
     } finally {
       _polling = false;
+    }
+  }
+
+  Future<void> _transferExit(RouteKeyframe frame, Duration capturedAt) async {
+    final exit = _exit;
+    final callback = widget.onExitVerified;
+    bool foregroundRoute() =>
+        mounted &&
+        _foreground &&
+        !_ending &&
+        !_helpOpen &&
+        ModalRoute.of(context)?.isCurrent == true;
+    if (exit == null ||
+        callback == null ||
+        _exitTransferring ||
+        !foregroundRoute() ||
+        !_camera.running ||
+        _viewBlocked ||
+        !_navigation.exitConfirmed(_camera.now)) {
+      return;
+    }
+    final generation = _camera.generation;
+    bool currentBeforeStop() =>
+        foregroundRoute() &&
+        _camera.running &&
+        !_viewBlocked &&
+        generation == _camera.generation &&
+        _navigation.exitConfirmed(_camera.now);
+    setState(() => _exitTransferring = true);
+    try {
+      bool mapCurrent;
+      try {
+        mapCurrent = await widget.store.isCurrent(_saved);
+      } catch (_) {
+        mapCurrent = false;
+      }
+      if (!foregroundRoute()) return;
+      if (!mapCurrent) {
+        setState(() => _invalidRoute = true);
+        _navigation.cameraPaused();
+        _refresh();
+        await _camera.stop();
+        return;
+      }
+      if (!currentBeforeStop() ||
+          !await _camera.observationStillCurrent(frame, capturedAt) ||
+          !currentBeforeStop()) {
+        return;
+      }
+
+      // Release both shared frame consumer and speech before the camera lease.
+      // If we cannot release any owner, never start the next phase.
+      await Future.wait([_voice.stop(), _vision.setRunning(false)]);
+      if (!currentBeforeStop() ||
+          !await _camera.observationStillCurrent(frame, capturedAt) ||
+          !currentBeforeStop()) {
+        return;
+      }
+      _navigation.cameraPaused();
+      _refresh();
+      final stopped = await _camera.stop(reason: RouteCaptureStatus.paused);
+      if (!stopped ||
+          !foregroundRoute() ||
+          _camera.running ||
+          _camera.now < capturedAt ||
+          _camera.now - capturedAt > MallNavigation.maximumFrameAge) {
+        _exitNotice = t(
+          '未能安全接續戶外。請重新定位並繼續。',
+          'Outdoor transfer could not be verified. Recheck position and resume.',
+        );
+        return;
+      }
+      // The map may have changed while waiting for resource release. Never
+      // transfer a stale gate or blocked path, even if camera stop succeeded.
+      if (!await widget.store.isCurrent(_saved)) {
+        if (mounted) setState(() => _invalidRoute = true);
+        return;
+      }
+      if (!mounted ||
+          !foregroundRoute() ||
+          _camera.now - capturedAt > MallNavigation.maximumFrameAge) {
+        _exitNotice = t(
+          '出口核對已過期。請重新定位並繼續。',
+          'Exit verification expired. Recheck position and resume.',
+        );
+        return;
+      }
+      await callback(context, exit);
+      if (mounted) {
+        _exitNotice = t(
+          '已保留返程。請重新確認出口位置及面向，再接續戶外。',
+          'Return trip retained. Recheck exit position and facing before continuing outdoors.',
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        _navigation.cameraPaused();
+        _refresh();
+        await _camera.stop(reason: RouteCaptureStatus.paused);
+        _exitNotice = t(
+          '接續未完成。請重新定位並繼續。',
+          'Transfer incomplete. Recheck position and resume.',
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _exitTransferring = false);
+        if (_exitNotice != null && foregroundRoute()) {
+          focusGuidanceRecovery(_recoveryFocus);
+          unawaited(say(_exitNotice!));
+        }
+        _syncVision();
+      }
     }
   }
 
@@ -521,14 +694,19 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         next.kind == MallCueKind.ended) {
       unawaited(_voice.stop());
     } else {
-      unawaited(say(_message(next)));
+      _sayCue(_message(next));
     }
   }
 
-  String get _invalidMessage => t(
-    '路網已改變或無法讀取，已停方向。請返回戶外行程重新規劃。',
-    'Map changed or unavailable. Directions stopped. Return to the outdoor trip and replan.',
-  );
+  String get _invalidMessage => _outward
+      ? t(
+          '路網已改變或無法讀取，已停方向。請返回路線選擇再核對返程。',
+          'Map changed or unavailable. Directions stopped. Return to route selection and check the return trip.',
+        )
+      : t(
+          '路網已改變或無法讀取，已停方向。請返回戶外行程重新規劃。',
+          'Map changed or unavailable. Directions stopped. Return to the outdoor trip and replan.',
+        );
 
   String _message(MallCue cue) {
     if (_invalidRoute) return _invalidMessage;
@@ -546,12 +724,12 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         : mallDirection(settings, cue.direction!);
     return switch (cue.kind) {
       MallCueKind.lift => t(
-        '已到 $point。請搭 ${_navigation.liftGroup} 升降機去 ${_saved.map.floors[shop.floorId]!.label}。步行提示已停，出𨋢後請企定核對樓層同面向。',
-        'At $point. Take lift ${_navigation.liftGroup} to ${_saved.map.floors[shop.floorId]!.label}. Walking directions paused. Stand still at the exit for a floor and facing check.',
+        '已到 $point。請搭 ${_navigation.liftGroup} 升降機去 ${_saved.map.floors[_destinationFloor]!.label}。步行提示已停，出𨋢後請企定核對樓層同面向。',
+        'At $point. Take lift ${_navigation.liftGroup} to ${_saved.map.floors[_destinationFloor]!.label}. Walking directions paused. Stand still at the exit for a floor and facing check.',
       ),
       MallCueKind.checkExit => t(
-        '未確認 ${_saved.map.floors[shop.floorId]!.label} 嘅出口同面向。請對準出口樓層標示，方向提示已停。',
-        'Exit and facing on ${_saved.map.floors[shop.floorId]!.label} unconfirmed. Face the floor sign. Directions paused.',
+        '未確認 ${_saved.map.floors[_destinationFloor]!.label} 嘅出口同面向。請對準出口樓層標示，方向提示已停。',
+        'Exit and facing on ${_saved.map.floors[_destinationFloor]!.label} unconfirmed. Face the floor sign. Directions paused.',
       ),
       MallCueKind.cameraPaused => t(
         '方向提示已暫停，相機已中斷。請停低，按「重新定位並繼續」重新開始核對。',
@@ -567,30 +745,30 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                 '方向提示已暫停，正重新辨認位置同面向。最近確認位置係 $point。',
                 'Directions paused. Checking your position and facing. Last confirmed at $point.',
               ),
-      MallCueKind.alignmentHelp => t(
-        '未認到起點。錄製資料係${startLabel()}。請停低，核對樓層同面向，確保鏡頭冇遮擋。可以按重新辨認位置，或者返回再揀起點。',
-        'Start not confirmed. Recorded start: ${startLabel()}. Stop, check the floor and facing, and uncover the camera. Recheck position or go back to choose another start.',
-      ),
+      MallCueKind.alignmentHelp =>
+        widget.onEntranceVerified != null && !_entered
+            ? t(
+                '未認到入口。錄製資料係${startLabel()}。請停低，請同行者核對入口、樓層及向內面向，確保鏡頭冇遮擋，再重新定位或返回戶外行程。',
+                'Entrance not confirmed. Recorded start: ${startLabel()}. Stop. Ask a companion to check the entrance, floor and inward facing. Uncover the camera, then recheck position or return to the outdoor trip.',
+              )
+            : t(
+                '未認到起點。錄製資料係${startLabel()}。請停低，核對樓層同面向，確保鏡頭冇遮擋。可以按重新辨認位置，或者返回再揀起點。',
+                'Start not confirmed. Recorded start: ${startLabel()}. Stop, check the floor and facing, and uncover the camera. Recheck position or go back to choose another start.',
+              ),
       MallCueKind.recovered =>
         settings.detailedNavigation
             ? t(
-                '已重新確認 $point 同面向。恢復去 ${shop.name} 嘅導航。',
-                'Position and facing confirmed again at $point. Guidance to ${shop.name} resumed.',
+                '已重新確認 $point 同面向。恢復去 $_destinationName 嘅導航。',
+                'Position and facing confirmed again at $point. Guidance to $_destinationName resumed.',
               )
             : t(
                 '已重新確認 $point 同面向。恢復導航。',
                 'Position and facing confirmed again at $point. Guidance resumed.',
               ),
-      MallCueKind.located =>
-        settings.detailedNavigation
-            ? t(
-                '已確認 $point。開始去 ${shop.name}，沿已錄通道直行。',
-                'Confirmed $point. Go straight along the recorded passage to ${shop.name}.',
-              )
-            : t(
-                '已確認 $point。沿已錄通道直行。',
-                'Confirmed $point. Go straight along the recorded passage.',
-              ),
+      MallCueKind.located => t(
+        '已確認 $point。沿已錄通道直行。',
+        'Confirmed $point. Go straight along the recorded passage.',
+      ),
       MallCueKind.checking => t('正核對沿途畫面。', 'Checking the recorded views.'),
       MallCueKind.prepareTurn => t(
         '就到 $point，準備$turn。',
@@ -603,8 +781,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       MallCueKind.rerouted =>
         settings.detailedNavigation
             ? t(
-                '已確認 $point，改用另一條已錄路線去 ${shop.name}。喺呢度$turn。',
-                'Confirmed $point. Using another recorded route to ${shop.name}. ${turn.substring(0, 1).toUpperCase()}${turn.substring(1)} here.',
+                '已確認 $point，改用另一條已錄路線去 $_destinationName。喺呢度$turn。',
+                'Confirmed $point. Using another recorded route to $_destinationName. ${turn.substring(0, 1).toUpperCase()}${turn.substring(1)} here.',
               )
             : t(
                 '已確認 $point，改用另一條已錄路線。喺呢度$turn。',
@@ -613,12 +791,12 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       MallCueKind.unmapped =>
         point == null
             ? t(
-                '由所揀起點去 ${shop.name} 嘅路段未錄齊。',
-                'The recorded route from this starting point to ${shop.name} is incomplete.',
+                '由所揀起點去 $_destinationName 嘅路段未錄齊。',
+                'The recorded route from this starting point to $_destinationName is incomplete.',
               )
             : t(
-                '已確認 $point。由呢度去 ${shop.name} 嘅後段未錄。方向提示已暫停。',
-                'Confirmed $point. The rest of the route to ${shop.name} is unrecorded. Directions paused.',
+                '已確認 $point。由呢度去 $_destinationName 嘅後段未錄。方向提示已暫停。',
+                'Confirmed $point. The rest of the route to $_destinationName is unrecorded. Directions paused.',
               ),
       MallCueKind.lost => t(
         '方向提示已暫停。請企定，確認鏡頭冇遮擋，向前等候重新辨認。如果仍然未認到，按「重新辨認位置」，或請同行者協助。',
@@ -628,14 +806,26 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         '有路段封閉。方向提示已暫停，請停低重新辨認位置。',
         'A passage is closed. Directions paused. Stop and recheck your position.',
       ),
-      MallCueKind.arrived => t(
-        '已到 ${shop.name} 記錄嘅入口位置。入口喺${mallSide(settings, cue.side!)}。',
-        'You have reached the recorded entrance for ${shop.name}. It is ${mallSide(settings, cue.side!)}.',
-      ),
-      MallCueKind.checkingEntrance => t(
-        '請停低，保持行近店門時嘅面向，等候核對入口。',
-        'Stop and stay facing in the direction of approach while the entrance is checked.',
-      ),
+      MallCueKind.arrived =>
+        _outward
+            ? t(
+                '已核對 $_destinationName 嘅向外出口位置同面向。正準備接續戶外返程。',
+                'Recorded outward exit at $_destinationName and facing confirmed. Preparing outdoor return.',
+              )
+            : t(
+                '已到 $_destinationName 記錄嘅入口位置。入口喺${mallSide(settings, cue.side!)}。',
+                'You have reached the recorded entrance for $_destinationName. It is ${mallSide(settings, cue.side!)}.',
+              ),
+      MallCueKind.checkingEntrance =>
+        _outward
+            ? t(
+                '請停低，保持錄製出口時嘅向外面向，等候核對出口。',
+                'Stop and face outward as recorded while the exit is checked.',
+              )
+            : t(
+                '請停低，保持行近店門時嘅面向，等候核對入口。',
+                'Stop and stay facing in the direction of approach while the entrance is checked.',
+              ),
       MallCueKind.ended => t('導航已結束。', 'Guidance ended.'),
     };
   }
@@ -666,14 +856,14 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   }
 
   Future<void> _back() async {
-    if (_ending) return;
-    if (_displayCue.kind == MallCueKind.arrived) return _end();
+    if (_ending || _exitTransferring) return;
+    if (!_outward && _displayCue.kind == MallCueKind.arrived) return _end();
     _pauseForHelp();
     final end = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(
-          t('結束去 ${shop.name} 嘅導航？', 'End guidance to ${shop.name}?'),
+          t('結束去 $_destinationName 嘅導航？', 'End guidance to $_destinationName?'),
         ),
         actions: [
           TextButton(
@@ -696,10 +886,53 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     }
   }
 
+  bool _planningReturn = false;
+  Future<void> _planReturnFromArrival() async {
+    final departureShop = widget.shopId;
+    if (_outward ||
+        departureShop == null ||
+        _planningReturn ||
+        _ending ||
+        _displayCue.kind != MallCueKind.arrived ||
+        !mallHasReturnFrom(_saved.map, departureShop)) {
+      return;
+    }
+    setState(() => _planningReturn = true);
+    try {
+      await Future.wait([_voice.stop(), _vision.setRunning(false)]);
+      if (!mounted || !_foreground || _ending) return;
+      _navigation.cameraPaused();
+      _refresh();
+      if (!await _camera.stop(reason: RouteCaptureStatus.paused) ||
+          !mounted ||
+          !_foreground ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => MallReturnPage(
+            settings: settings,
+            store: widget.store,
+            saved: _saved,
+            initialShopId: departureShop,
+            previewBuilder: widget.previewBuilder,
+            onFinished: widget.onFinished,
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _planningReturn = false);
+        focusGuidanceRecovery(_recoveryFocus);
+      }
+    }
+  }
+
   bool _arrivalCompletion = false;
   Future<void> _end() async {
-    if (_ending) return;
-    _arrivalCompletion |= _displayCue.kind == MallCueKind.arrived;
+    if (_ending || _planningReturn) return;
+    _arrivalCompletion |= !_outward && _displayCue.kind == MallCueKind.arrived;
     setState(() => _ending = true);
     _syncVision();
     _navigation.end();
@@ -719,7 +952,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     required String? cameraStatus,
   }) {
     final feed = _camera.sceneFeed();
-    final floor = _saved.map.floors[shop.floorId]?.label;
+    final floor = _saved.map.floors[_destinationFloor]?.label;
     final direction = _displayCue.direction;
     return GuideCameraStage(
       feedback: settings.feedbackEnabled
@@ -738,7 +971,9 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       ),
       title: GuideRouteHeading(
         title: t('室內導航', 'Indoor guidance'),
-        destination: floor == null ? shop.name : '${shop.name} · $floor',
+        destination: floor == null
+            ? _destinationName
+            : '$_destinationName · $floor',
       ),
       statusRibbon: ListenableBuilder(
         listenable: _vision,
@@ -927,11 +1162,14 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     ].contains(_camera.status);
     final cameraStatus = mallCameraStatus(settings, _camera.status);
     final arrived =
-        _arrivalCompletion || _displayCue.kind == MallCueKind.arrived;
+        !_outward &&
+        (_arrivalCompletion || _displayCue.kind == MallCueKind.arrived);
+    final outwardReady = _outward && _displayCue.kind == MallCueKind.arrived;
     final recoverWithCamera =
         _camera.running &&
         !_invalidRoute &&
         !_ending &&
+        !_exitTransferring &&
         const {
           MallCueKind.lost,
           MallCueKind.alignmentHelp,
@@ -940,12 +1178,18 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     final recoverWithoutCamera =
         !_camera.running &&
         !_ending &&
+        !_exitTransferring &&
         (_camera.status == RouteCaptureStatus.stopUnconfirmed ||
             (!_invalidRoute &&
                 !waitingForCamera &&
                 _displayCue.kind != MallCueKind.ended &&
                 !arrived));
-    if (_camera.running && !arrived && !_ending && !_invalidRoute) {
+    if (_camera.running &&
+        !arrived &&
+        !outwardReady &&
+        !_ending &&
+        !_invalidRoute &&
+        !_exitTransferring) {
       return PopScope<MallSavedMap>(
         canPop: false,
         onPopInvokedWithResult: (didPop, _) {
@@ -966,7 +1210,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       },
       child: Scaffold(
         appBar: AppBar(
-          title: Text(shop.name),
+          title: Text(_destinationName),
           actions: [
             if (!_ending)
               NavigationHelpButton(
@@ -986,6 +1230,10 @@ class _MallGuidancePageState extends State<MallGuidancePage>
             padding: const EdgeInsets.all(16),
             children: [
               if (cameraStatus != null) Text(cameraStatus),
+              if (_exitNotice != null)
+                Semantics(liveRegion: true, child: Text(_exitNotice!)),
+              if (_exitTransferring || outwardReady)
+                const LinearProgressIndicator(),
               if (arrived) ...[
                 const ExcludeSemantics(
                   child: Center(
@@ -1010,6 +1258,16 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                 FilledButton(
                   onPressed: _ending ? null : _end,
                   child: Text(t('完成導航', 'Finish guidance')),
+                ),
+              if (arrived &&
+                  !_outward &&
+                  widget.shopId != null &&
+                  mallHasReturnFrom(_saved.map, widget.shopId!))
+                OutlinedButton(
+                  onPressed: _planningReturn || _ending
+                      ? null
+                      : _planReturnFromArrival,
+                  child: Text(t('返回戶外目的地', 'Return to an outdoor destination')),
                 ),
               if (recoverWithCamera || recoverWithoutCamera)
                 FilledButton(
@@ -1143,8 +1401,11 @@ class _IndoorOutput implements Speaker {
   _IndoorOutput(this.page);
   final _MallGuidancePageState page;
   @override
-  Future<void> speak(String text) =>
-      page._output(appText(text, page.settings.language));
+  Future<void> speak(String text) => page._output(
+    page._pendingStartSpeech == text
+        ? text
+        : appText(text, page.settings.language),
+  );
   @override
   Future<void> stop() => page._stopOutput();
   @override

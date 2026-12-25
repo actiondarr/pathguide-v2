@@ -92,6 +92,7 @@ class MallRecording {
        _turns = {...?existing?.map.turns},
        _shops = {...?existing?.map.shops},
        _gates = {...?existing?.map.gates},
+       _exits = {...?existing?.map.exits},
        _lifts = {...?existing?.map.lifts},
        _unfinished = {...?existing?.map.unfinished},
        _signs = {...?existing?.map.signs},
@@ -116,6 +117,37 @@ class MallRecording {
   final Map<String, MallShop> _shops;
   final Map<String, MallSign> _signs;
   final Map<String, MallGate> _gates;
+  final Map<String, MallExit> _exits;
+  Iterable<MallExit> get exits => _exits.values;
+  Map<String, String> get exitGateChoices {
+    final edge = _segments[_incomingId];
+    if (edge == null ||
+        edge.blocked ||
+        _direction != null ||
+        _exits.values.any((e) => e.arrivalSegmentId == edge.id)) {
+      return const {};
+    }
+    return {
+      for (final gate in _gates.values)
+        if (_starts[gate.startId]?.nodeId == edge.toId)
+          gate.startId: _nodes[edge.toId]!.name,
+    };
+  }
+
+  MallGate? exitGate(String gateStartId) =>
+      exitGateChoices.containsKey(gateStartId) ? _gates[gateStartId] : null;
+
+  /// The companion attests actual outward orientation only after a new
+  /// directed arrival has been captured; never duplicate an inward image.
+  MallExit recordExit(String gateStartId) {
+    if (exitGate(gateStartId) == null) {
+      throw const FormatException('Invalid outward exit');
+    }
+    final exit = MallExit(newId(), gateStartId, _incomingId!);
+    _exits[exit.id] = exit;
+    return exit;
+  }
+
   void connectGate(MallGate gate) {
     if (gate.startId != _incomingId ||
         !atStart ||
@@ -503,6 +535,7 @@ class MallRecording {
       signs: _signs.values,
       unfinished: unfinished,
       gates: _gates.values,
+      exits: _exits.values,
       lifts: _lifts.values,
     );
   }

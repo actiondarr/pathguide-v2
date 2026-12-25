@@ -49,6 +49,8 @@ class OutdoorReplayPage extends OutdoorRoutePage {
     this.preview,
     this.onFinished,
     this.startImmediately = false,
+    this.direction = OutdoorReplayDirection.forward,
+    this.refreshReverseApproval,
   });
 
   final RouteSnapshot snapshot;
@@ -56,6 +58,8 @@ class OutdoorReplayPage extends OutdoorRoutePage {
   final Widget? preview;
   final VoidCallback? onFinished;
   final bool startImmediately;
+  final OutdoorReplayDirection direction;
+  final Future<RouteSnapshot?> Function()? refreshReverseApproval;
 
   @override
   State<OutdoorReplayPage> createState() => _OutdoorReplayPageState();
@@ -64,10 +68,21 @@ class OutdoorReplayPage extends OutdoorRoutePage {
 class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   late final _track = widget.snapshot.document.outdoor!;
   late final _startNotes = _track.startNotes.toList();
+  bool get _return => widget.direction == OutdoorReplayDirection.reverse;
+  String get _routeName => _return
+      ? tr(
+          '${widget.snapshot.displayName} · 回程',
+          '${widget.snapshot.displayName} · Return',
+        )
+      : widget.snapshot.displayName;
+  bool _validatingReturn = false, _returnUnavailable = false;
+  int _returnEpoch = 0;
   bool get _published =>
-      (widget.snapshot.published && _track.draftReason == null) ||
-      _track.partiallyReplayable;
+      (!_return || (widget.snapshot.canReplayReverse && !_returnUnavailable)) &&
+      ((widget.snapshot.published && _track.draftReason == null) ||
+          _track.partiallyReplayable);
   bool get _showStartNotes =>
+      !_return &&
       _startNotes.isNotEmpty &&
       _published &&
       (_replay == null ||
@@ -194,10 +209,15 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   bool _confirmingExit = false;
   bool _exitInterrupted = false;
   bool _selectionAnnouncementPending = false;
-  String get _selectionIntro => tr(
-    "已選擇熟路「${widget.snapshot.displayName}」。",
-    'Selected recorded walk "${widget.snapshot.displayName}".',
-  );
+  String get _selectionIntro => _return
+      ? tr(
+          '已選擇熟路「${widget.snapshot.displayName}」回程。',
+          'Selected return walk "${widget.snapshot.displayName}".',
+        )
+      : tr(
+          '已選擇熟路「${widget.snapshot.displayName}」。',
+          'Selected recorded walk "${widget.snapshot.displayName}".',
+        );
   bool get _recognize => settings.navigationRecognition;
   bool _sceneStarting = false, _sceneRequested = false;
   String? _fallbackAnnouncement;
@@ -605,8 +625,10 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       'Waiting for a precise fix to check the recorded route.',
     ),
     OutdoorReplayState.wrongStart => tr(
-      '目前未喺錄製起點。請返回當日錄製嘅起點再試。',
-      'You are away from the recorded start. Return there and try again.',
+      _return ? '目前未喺回程起點。請返回已核對回程起點再試。' : '目前未喺錄製起點。請返回當日錄製嘅起點再試。',
+      _return
+          ? 'You are away from the verified return start. Return there and retry.'
+          : 'You are away from the recorded start. Return there and try again.',
     ),
     OutdoorReplayState.checkingDirection =>
       _replay!.inGap
@@ -624,12 +646,14 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
               'Near the start. The recorded path does not give a clear initial direction. Stand still and check the landmark or ask a companion.',
             ),
     OutdoorReplayState.reverse => tr(
-      '你可能沿反方向行緊。請停低，核對當日錄製方向。',
-      'You may be walking in reverse. Stop and check the recorded direction.',
+      '你可能沿所選路線嘅反方向行緊。請停低核對行走方向。',
+      'You may be walking opposite to the selected direction. Stop and check your direction.',
     ),
     OutdoorReplayState.following => tr(
-      '已對上實錄軌跡，沿錄製方向重行。',
-      'Matched the recorded track. Follow the recorded direction.',
+      _return ? '已對上實錄軌跡，沿已核對回程方向重行。' : '已對上實錄軌跡，沿錄製方向重行。',
+      _return
+          ? 'Matched the recorded track. Follow the verified return direction.'
+          : 'Matched the recorded track. Follow the recorded direction.',
     ),
     OutdoorReplayState.offRoute => tr(
       '你可能已偏離實錄路線。請停低，核對所在位置。',
@@ -686,6 +710,11 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
           ? tr(
               '已結束可用實錄路段，未確認全程到達。',
               'Available recorded sections finished. Full-trip arrival was not verified.',
+            )
+          : _return
+          ? tr(
+              '你已確認到達回程終點，重行結束。',
+              'Return endpoint confirmed. Replay finished.',
             )
           : tr('你已確認到達，重行結束。', 'Arrival confirmed. Replay finished.'),
   };
@@ -858,8 +887,50 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     child: Text(tr('用地圖規劃至下一個實錄路段', 'Plan map route to next recorded section')),
   );
 
-  void _begin() {
-    _replay ??= OutdoorReplay(_track);
+  Future<void> _begin() async {
+    if (!_published || _validatingReturn) return;
+    var snapshot = widget.snapshot;
+    if (_return && widget.refreshReverseApproval != null) {
+      final epoch = ++_returnEpoch;
+      setState(() => _validatingReturn = true);
+      try {
+        final actual = await widget.refreshReverseApproval!();
+        if (!mounted || _leaving || !foreground || epoch != _returnEpoch) {
+          return;
+        }
+        if (actual == null ||
+            !actual.canReplayReverse ||
+            actual.version != snapshot.version ||
+            actual.manifestSha != snapshot.manifestSha ||
+            !setEquals(
+              actual.reverseApproval?.verifiedSegments,
+              snapshot.reverseApproval?.verifiedSegments,
+            )) {
+          throw StateError('Return approval changed');
+        }
+        snapshot = actual;
+      } catch (_) {
+        if (mounted && !_leaving && epoch == _returnEpoch) {
+          setState(() => _returnUnavailable = true);
+          unawaited(
+            say(
+              tr(
+                '回程核對已改變或無法確認，請返回路線列表重新選擇。',
+                'Return approval changed or could not be verified. Return to the route list and select again.',
+              ),
+            ),
+          );
+        }
+        return;
+      } finally {
+        if (mounted && epoch == _returnEpoch) {
+          setState(() => _validatingReturn = false);
+        }
+      }
+    }
+    if (!mounted || _leaving || !foreground) return;
+    if (_replay == null) _selectionAnnouncementPending = true;
+    _replay ??= OutdoorReplay.forDirection(snapshot, widget.direction);
     _change(() => _replay!.suspend(OutdoorReplayState.waiting), announce: true);
     _syncTracking(true);
   }
@@ -917,9 +988,11 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       _syncTracking(false);
       // Record completion only after the replay engine accepts the user's
       // explicit, independently verified endpoint confirmation.
-      unawaited(
-        settings.recordCompletedOutdoorRoute(widget.snapshot.document.id),
-      );
+      if (!_replay!.partial) {
+        unawaited(
+          settings.recordCompletedOutdoorRoute(widget.snapshot.document.id),
+        );
+      }
     }
   }
 
@@ -1086,6 +1159,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       }
     }
     _leaving = true;
+    ++_returnEpoch;
     _clearHeading();
     // Request camera stop before exiting; a native permission/startup call
     // must not trap the user in an already-ended location session.
@@ -1127,6 +1201,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   void dispose() {
     _recoveryFocus.dispose();
     _leaving = true;
+    ++_returnEpoch;
     _clearHeading();
     settings.removeListener(_settingsChanged);
     _vision.removeListener(_visionChanged);
@@ -1170,7 +1245,14 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       title: Text(tr('戶外重行', 'Recorded walk')),
       guidance: Column(
         children: [
-          Text(widget.snapshot.displayName),
+          Text(_routeName),
+          if (_return && replay.partial)
+            Text(
+              tr(
+                '部分回程可用，唔代表全程到達。',
+                'Partial return only. Full-trip arrival is not verified.',
+              ),
+            ),
           GuideStatus(
             message:
                 _headingMessage ??
@@ -1354,7 +1436,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       child: Scaffold(
         appBar: AppBar(
           leading: BackButton(onPressed: _back),
-          title: Text(widget.snapshot.displayName),
+          title: Text(_routeName),
           actions: [
             if (replay != null && state != OutdoorReplayState.arrived)
               NavigationHelpButton(
@@ -1378,6 +1460,30 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
             padding: const EdgeInsets.all(20),
             children: [
               Text(outdoorTrackLabel(_track, english)),
+              if (_return && !_returnUnavailable)
+                Text(
+                  widget.snapshot.canReplayReverse
+                      ? tr(
+                          '回程只使用已實地核對嘅路段，仍須重新定位。',
+                          'Return only follows physically verified sections. Position still needs checking.',
+                        )
+                      : tr(
+                          '未有有效回程核對，無法開始回程。',
+                          'No valid return approval. Return cannot start.',
+                        ),
+                ),
+              if (_return &&
+                  widget.snapshot.canReplayReverse &&
+                  OutdoorReplay.forDirection(
+                    widget.snapshot,
+                    widget.direction,
+                  ).partial)
+                Text(
+                  tr(
+                    '部分回程可用，唔代表全程到達。',
+                    'Partial return only. Full-trip arrival is not verified.',
+                  ),
+                ),
               Text(
                 tr(
                   '${outdoorDistanceLabel(_track.distance, english)}，${_track.pointCount} 個軌跡點，${_track.marks.length} 個路標',
@@ -1385,10 +1491,24 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                 ),
               ),
               const SizedBox(height: 16),
+              if (_returnUnavailable)
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    tr(
+                      '回程核對已改變或無法確認，請返回路線列表重新選擇。',
+                      'Return approval changed or could not be verified. Return to the route list and select again.',
+                    ),
+                  ),
+                ),
               if (replay == null && _published)
                 FilledButton(
-                  onPressed: _begin,
-                  child: Text(tr('開始重行', 'Start replay')),
+                  onPressed: _validatingReturn ? null : _begin,
+                  child: Text(
+                    _return
+                        ? tr('開始回程', 'Start return')
+                        : tr('開始重行', 'Start replay'),
+                  ),
                 ),
               if (replay == null && _showStartNotes) _startClues(),
               if (replay != null && state != null) ...[
@@ -1396,7 +1516,9 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                 if (state == OutdoorReplayState.paused)
                   FilledButton(
                     focusNode: _recoveryFocus,
-                    onPressed: _begin,
+                    onPressed: _validatingReturn || _returnUnavailable
+                        ? null
+                        : _begin,
                     child: Text(tr('繼續重行', 'Resume replay')),
                   ),
                 if (_fallbackAnnouncement != null &&
@@ -1512,7 +1634,9 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                   OutdoorReplayState.gap,
                 }.contains(state))
                   FilledButton(
-                    onPressed: _begin,
+                    onPressed: _validatingReturn || _returnUnavailable
+                        ? null
+                        : _begin,
                     child: Text(tr('再試定位', 'Retry location')),
                   ),
               ],

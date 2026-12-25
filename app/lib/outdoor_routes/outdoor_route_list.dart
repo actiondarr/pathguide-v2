@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 
 import '../route_memory/route_package.dart';
 import '../settings/app_settings.dart';
@@ -6,6 +7,7 @@ import '../ui/saved_route_actions.dart';
 import 'outdoor_gap_repair.dart';
 import 'outdoor_gap_repair_page.dart';
 import 'outdoor_replay_page.dart';
+import 'outdoor_track.dart';
 import 'outdoor_recording_page.dart';
 import 'outdoor_recorder.dart';
 import 'outdoor_route_overview.dart';
@@ -20,6 +22,7 @@ class OutdoorRouteList extends StatefulWidget {
     this.showHeading = true,
     this.openStore,
     this.replayBuilder,
+    this.directionalReplayBuilder,
     this.startFavoritesImmediately = false,
     this.onFinished,
     this.mode = OutdoorRouteListMode.all,
@@ -29,6 +32,12 @@ class OutdoorRouteList extends StatefulWidget {
   final VoidCallback? onFinished;
   final bool showHeading;
   final Widget Function(RouteSnapshot, bool startImmediately)? replayBuilder;
+  final Widget Function(
+    RouteSnapshot,
+    OutdoorReplayDirection,
+    bool startImmediately,
+  )?
+  directionalReplayBuilder;
   final bool startFavoritesImmediately;
   final Future<OutdoorRouteStore> Function()? openStore;
 
@@ -124,6 +133,32 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
       ? _store!.store.read(entry.id, version: entry.activeVersion)
       : _store!.read(entry);
 
+  Future<RouteLibraryEntry> _freshEntry(String id) async =>
+      (await _store!.list()).routes.where((item) => item.id == id).single;
+
+  Future<RouteSnapshot?> _freshReverse(
+    RouteLibraryEntry entry,
+    RouteSnapshot snapshot,
+  ) async {
+    final latest = await _freshEntry(entry.id);
+    if (latest.revision != entry.revision || latest.problem != null) {
+      return null;
+    }
+    final actual = await _readVisible(latest);
+    if (!actual.canReplayReverse ||
+        actual.version != snapshot.version ||
+        actual.manifestSha != snapshot.manifestSha ||
+        !setEquals(
+          actual.reverseApproval?.verifiedSegments,
+          snapshot.reverseApproval?.verifiedSegments,
+        ) ||
+        actual.reverseApproval?.confirmedAt !=
+            snapshot.reverseApproval?.confirmedAt) {
+      return null;
+    }
+    return actual;
+  }
+
   bool _blocked(RouteLibraryEntry entry) =>
       entry.problem != null ||
       (_unreadableDrafts.contains(entry.id) &&
@@ -189,9 +224,11 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
       _actionError = null;
     });
     var savedRepairCopy = false;
+    var attemptedReverseChange = false;
     var repairing = false;
     try {
-      final snapshot = await _readVisible(entry);
+      var snapshot = await _readVisible(entry);
+      var approvalEntry = entry;
       final track = snapshot.document.outdoor;
       if (!mounted) return;
       if (track == null) throw const FormatException('Not an outdoor route');
@@ -201,6 +238,43 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
             name: snapshot.displayName,
             track: track,
             english: widget.settings.language == AppLanguage.english,
+            reverseVerifiedSegments:
+                snapshot.reverseApproval?.verifiedSegments.toSet() ?? const {},
+            onVerifyReverse: track.replayable
+                ? (indices) async {
+                    attemptedReverseChange = true;
+                    final latest = await _freshEntry(entry.id);
+                    if (latest.revision != approvalEntry.revision ||
+                        latest.problem != null) {
+                      throw StateError(
+                        'Route changed before return verification',
+                      );
+                    }
+                    final updated = await _store!.setReverseApproval(
+                      latest,
+                      snapshot,
+                      indices,
+                    );
+                    final latestEntry = await _freshEntry(entry.id);
+                    final actual = await _readVisible(latestEntry);
+                    if (actual.manifestSha != updated.manifestSha ||
+                        actual.version != updated.version ||
+                        actual.reverseApproval?.confirmedAt !=
+                            updated.reverseApproval?.confirmedAt ||
+                        !setEquals(
+                          actual.reverseApproval?.verifiedSegments,
+                          updated.reverseApproval?.verifiedSegments,
+                        )) {
+                      throw StateError(
+                        'Return verification changed while saving',
+                      );
+                    }
+                    approvalEntry = latestEntry;
+                    snapshot = actual;
+                    return actual.reverseApproval?.verifiedSegments.toSet() ??
+                        const <int>{};
+                  }
+                : null,
             onRepairGap: (left) async {
               if (!mounted ||
                   repairing ||
@@ -249,7 +323,7 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
       }
     } finally {
       if (mounted) {
-        if (savedRepairCopy) {
+        if (savedRepairCopy || attemptedReverseChange) {
           await _load();
         } else {
           setState(() => _busy = false);
@@ -265,7 +339,7 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
       _actionError = null;
     });
     try {
-      final snapshot = await _readVisible(entry);
+      var snapshot = await _readVisible(entry);
       final outdoor = snapshot.document.outdoor;
       if (!mounted) return;
       if (widget.mode == OutdoorRouteListMode.drafts &&
@@ -315,13 +389,66 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
           outdoor != null &&
           ((snapshot.published && outdoor.draftReason == null) ||
               outdoor.partiallyReplayable);
+      var direction = OutdoorReplayDirection.forward;
+      if (snapshot.canReplayReverse) {
+        final selected = await showDialog<OutdoorReplayDirection>(
+          context: context,
+          builder: (dialog) => AlertDialog(
+            title: Text(tr('選擇行走方向', 'Choose walking direction')),
+            content: Text(
+              tr(
+                '「${snapshot.displayName}」已核對回程。請選擇去程或回程；未核對路段唔會提供實錄方向。',
+                '"${snapshot.displayName}" has verified return sections. Choose outbound or return. Unverified sections will not provide recorded guidance.',
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialog),
+                child: Text(tr('取消', 'Cancel')),
+              ),
+              FilledButton(
+                onPressed: () =>
+                    Navigator.pop(dialog, OutdoorReplayDirection.forward),
+                child: Text(tr('去程', 'Outbound')),
+              ),
+              FilledButton(
+                onPressed: () =>
+                    Navigator.pop(dialog, OutdoorReplayDirection.reverse),
+                child: Text(tr('回程', 'Return')),
+              ),
+            ],
+          ),
+        );
+        if (selected == null || !mounted) return;
+        direction = selected;
+        if (direction == OutdoorReplayDirection.reverse) {
+          final latest = await _freshReverse(entry, snapshot);
+          if (latest == null || !mounted) {
+            if (mounted) await _load();
+            throw StateError('Return approval changed');
+          }
+          snapshot = latest;
+        }
+      }
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
           builder: (_) =>
-              widget.replayBuilder?.call(snapshot, startImmediately) ??
+              widget.directionalReplayBuilder?.call(
+                snapshot,
+                direction,
+                startImmediately,
+              ) ??
+              (direction == OutdoorReplayDirection.forward
+                  ? widget.replayBuilder?.call(snapshot, startImmediately)
+                  : null) ??
               OutdoorReplayPage(
                 settings: widget.settings,
                 snapshot: snapshot,
+                direction: direction,
+                refreshReverseApproval:
+                    direction == OutdoorReplayDirection.reverse
+                    ? () => _freshReverse(entry, snapshot)
+                    : null,
                 startImmediately: startImmediately,
                 onFinished: widget.onFinished,
               ),
@@ -330,7 +457,10 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
     } catch (_) {
       if (mounted) {
         setState(
-          () => _actionError = tr('暫時未能開啟呢條路線。', 'Could not open this route.'),
+          () => _actionError = tr(
+            '暫時未能開啟呢條路線。請重新核對路線。',
+            'Could not open this route. Check the route again.',
+          ),
         );
       }
     } finally {

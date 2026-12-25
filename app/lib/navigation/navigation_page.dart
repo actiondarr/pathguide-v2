@@ -75,8 +75,12 @@ class NavigationPage extends StatefulWidget {
     this.onFinished,
     this.openOutdoorStore,
     this.initialDestination,
+    this.returnNavigation = false,
+    this.onReturnCancelled,
   });
   final Place? initialDestination;
+  final bool returnNavigation;
+  final VoidCallback? onReturnCancelled;
   final VoidCallback? onBack, onRecordedRoutes, onFinished;
   final Future<OutdoorRouteStore> Function()? openOutdoorStore;
   final Future<MallPlan?> Function()? chooseIndoor;
@@ -118,6 +122,8 @@ class _NavigationPageState extends State<NavigationPage>
   final _query = TextEditingController();
   int _outputGeneration = 0, _voiceGeneration = 0, _lastAnnouncement = 0;
   int _backendGeneration = 0;
+  Place? _announcedTrip;
+  String? _pendingStartSpeech;
   bool _foreground = true, _listening = false;
   bool _confirmingEnd = false;
   MallPlan? _indoor;
@@ -404,11 +410,28 @@ class _NavigationPageState extends State<NavigationPage>
     setState(() {});
   }
 
-  Future<void> _checkGate(MallDestination target, MallGate gate) async {
-    if (_crossing || _blocked || _familiarDialog || !_nav.canConfirmEntrance) {
+  bool get _canManuallyCheckGate =>
+      _target != null &&
+      _gate != null &&
+      _nav.hasTask &&
+      identical(_nav.destination, _via) &&
+      !_blocked &&
+      !_familiarDialog;
+
+  Future<void> _checkGate(
+    MallDestination target,
+    MallGate gate, {
+    bool manual = false,
+  }) async {
+    if (!_canManuallyCheckGate ||
+        !identical(_target, target) ||
+        !identical(_gate, gate) ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        (!manual && !_nav.canConfirmEntrance)) {
       return;
     }
     _crossing = true;
+    _linkNotice = null;
     final destination = _nav.destination;
     final ticket = ++_searchTicket;
     bool valid() =>
@@ -485,6 +508,10 @@ class _NavigationPageState extends State<NavigationPage>
         _releaseWalkingCamera();
         _syncRecognition();
         setState(() {});
+        if (_linkNotice != null && identical(destination, _nav.destination)) {
+          focusGuidanceRecovery(_recoveryFocus);
+          unawaited(_say(_linkNotice!));
+        }
       }
     }
   }
@@ -616,6 +643,9 @@ class _NavigationPageState extends State<NavigationPage>
 
   void _changed() {
     if (!mounted) return;
+    if (!_nav.hasTask || !identical(_announcedTrip, _nav.destination)) {
+      _announcedTrip = null;
+    }
     if (!identical(_nav.destination, _via)) {
       _target = null;
       _gate = null;
@@ -654,7 +684,12 @@ class _NavigationPageState extends State<NavigationPage>
       if (text == null) {
         unawaited(_stop());
       } else if (!_blocked) {
-        unawaited(_say(_nav.canConfirmEntrance ? _entrancePrompt(text) : text));
+        unawaited(
+          _say(
+            _nav.canConfirmEntrance ? _entrancePrompt(text) : text,
+            startCue: _nav.hasDirection,
+          ),
+        );
       }
     }
     setState(() {});
@@ -665,8 +700,21 @@ class _NavigationPageState extends State<NavigationPage>
     await _voiceOutput.stop();
   }
 
-  Future<void> _say(String text) async {
-    _feedback.queue(context.tr(text));
+  Future<void> _say(String text, {bool startCue = false}) async {
+    final trip = _nav.destination;
+    if (startCue && trip != null && !identical(_announcedTrip, trip)) {
+      final target = _target;
+      final label = target == null
+          ? trip.name
+          : '${target.shop.name} · ${target.map.name}';
+      final floor = target?.map.floors[target.shop.floorId]?.label;
+      text =
+          '${navigationStartText(label, floor: floor, language: widget.settings.language)} ${appText(text, widget.settings.language)}';
+      _pendingStartSpeech = text;
+    } else {
+      _pendingStartSpeech = null;
+    }
+    _feedback.queue(_pendingStartSpeech == text ? text : context.tr(text));
     final generation = ++_outputGeneration;
     final requiresFix =
         _nav.state == NavigationState.navigating ||
@@ -677,7 +725,8 @@ class _NavigationPageState extends State<NavigationPage>
           mounted &&
           !_blocked &&
           generation == _outputGeneration &&
-          (!requiresFix || _nav.hasDirection),
+          (!requiresFix ||
+              (_nav.hasDirection && identical(trip, _nav.destination))),
     );
     if (mounted) _announceCameraNotice();
   }
@@ -685,11 +734,27 @@ class _NavigationPageState extends State<NavigationPage>
   Future<void> _outputSpeak(String text) async {
     if (!mounted || _blocked) return;
     final generation = _backendGeneration;
-    text = context.tr(text);
+    final trip = _nav.destination;
+    final start =
+        _voiceOutput.owner == SpeechChannel.navigation &&
+        _pendingStartSpeech == text &&
+        trip != null;
+    bool current() =>
+        mounted &&
+        generation == _backendGeneration &&
+        !_blocked &&
+        (!start || (identical(trip, _nav.destination) && _nav.hasDirection));
+    void submitted(bool voiceOver) {
+      if (start) _announcedTrip = trip;
+      _feedback.submitted(text, voiceOver: voiceOver);
+    }
+
+    if (!start) text = context.tr(text);
     try {
       if (MediaQuery.accessibleNavigationOf(context)) {
         _voiceOutput.protectScreenReaderCue(text);
-        _feedback.submitted(text, voiceOver: true);
+        if (!current()) return;
+        submitted(true);
         await context.announceToScreenReader(text);
       } else {
         final tts = _speaker;
@@ -697,7 +762,7 @@ class _NavigationPageState extends State<NavigationPage>
           await tts.setSpeechRate(widget.settings.speechSpeed.rate);
           await tts.setAppLanguage(widget.settings.language);
           await tts.initialize();
-          if (!mounted || generation != _backendGeneration || _blocked) {
+          if (!current()) {
             return;
           }
           if (tts.resolvedLanguage == null) throw StateError('tts unavailable');
@@ -706,7 +771,8 @@ class _NavigationPageState extends State<NavigationPage>
             setState(() => _speechStatus = '此裝置未提供粵語，正使用其他中文語音。');
           }
         }
-        _feedback.submitted(text, voiceOver: false);
+        if (!current()) return;
+        submitted(false);
         await _speaker.speak(text);
       }
     } catch (_) {
@@ -1079,6 +1145,8 @@ class _NavigationPageState extends State<NavigationPage>
     unawaited(_stop());
     final session = _nav.session;
     final confirmingArrival = _nav.canConfirmEntrance;
+    bool finalReturnVerified() =>
+        _nav.canConfirmEntrance && identical(session, _nav.session);
     final offerIndoor =
         _target == null && _manualIndoorAvailable && _nav.canConfirmEntrance;
     bool validEntrance() =>
@@ -1125,7 +1193,8 @@ class _NavigationPageState extends State<NavigationPage>
             FilledButton(
               onPressed: () => Navigator.pop(context, _EndChoice.finish),
               child: Text(
-                confirmingArrival
+                confirmingArrival &&
+                        (!widget.returnNavigation || finalReturnVerified())
                     ? _text('完成導航', 'Finish navigation')
                     : context.tr('確認結束'),
               ),
@@ -1138,6 +1207,9 @@ class _NavigationPageState extends State<NavigationPage>
     final indoor = choice == _EndChoice.indoor;
     final plan = _indoor;
     final recognize = _recognize;
+    final verifiedFinal =
+        confirmingArrival &&
+        (!widget.returnNavigation || finalReturnVerified());
     var finished = false;
     try {
       if (choice == _EndChoice.review) {
@@ -1163,8 +1235,10 @@ class _NavigationPageState extends State<NavigationPage>
           _nav.state == NavigationState.idle &&
           ModalRoute.of(context)?.isCurrent == true) {
         widget.onIndoor?.call(plan, recognize);
-      } else if (!indoor && confirmingArrival) {
+      } else if (!indoor && verifiedFinal) {
         widget.onFinished?.call();
+      } else if (widget.returnNavigation) {
+        widget.onReturnCancelled?.call();
       }
     } else if (_nav.hasTask) {
       focusGuidanceRecovery(_recoveryFocus);
@@ -1588,7 +1662,10 @@ class _NavigationPageState extends State<NavigationPage>
   }
 
   Future<void> _retryGuidance() async {
-    if (mounted && _foreground) await _nav.start();
+    if (mounted && _foreground) {
+      setState(() => _linkNotice = null);
+      await _nav.start();
+    }
   }
 
   bool _allowSceneObjectSpeech = true;
@@ -1728,6 +1805,14 @@ class _NavigationPageState extends State<NavigationPage>
             announce: context.needsLiveRegion,
           ),
           if (result != null || healthNotice != null) location,
+          if (_linkNotice != null)
+            Semantics(liveRegion: true, child: Text(_linkNotice!)),
+          if (_canManuallyCheckGate)
+            OutlinedButton(
+              key: const ValueKey('manual-entrance-check'),
+              onPressed: () => _checkGate(_target!, _gate!, manual: true),
+              child: Text(_text('我已到達入口', 'I am at the entrance')),
+            ),
           if (_nav.familiarRecorder case final recorder?)
             Semantics(
               liveRegion: true,
@@ -1948,7 +2033,16 @@ class _NavigationPageState extends State<NavigationPage>
   Widget build(BuildContext context) {
     final nav = _nav, route = nav.route, place = nav.destination;
     final hasTask = nav.hasTask;
-    if (hasTask) return _activeGuide();
+    if (hasTask) {
+      if (!widget.returnNavigation) return _activeGuide();
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) unawaited(_end());
+        },
+        child: _activeGuide(),
+      );
+    }
     final previewReady = nav.state == NavigationState.preview && route != null;
     return SafeArea(
       child: Column(
@@ -1964,7 +2058,9 @@ class _NavigationPageState extends State<NavigationPage>
                     child: TextButton.icon(
                       onPressed: widget.onBack,
                       icon: const Icon(Icons.arrow_back),
-                      label: const AppText('返回路線導航'),
+                      label: widget.returnNavigation
+                          ? Text(_text('返回室內行程', 'Return to indoor trip'))
+                          : const AppText('返回路線導航'),
                     ),
                   ),
                 Semantics(
@@ -2004,8 +2100,18 @@ class _NavigationPageState extends State<NavigationPage>
                 // Prefer familiar destinations before asking the user to
                 // enter a new destination. Keep this in the ListView's
                 // natural visual and screen-reader traversal order.
-                if (place == null) _savedShortcuts(),
-                if (!hasTask) ...[
+                if (place == null && !widget.returnNavigation)
+                  _savedShortcuts(),
+                if (widget.returnNavigation &&
+                    place == null &&
+                    !nav.busy &&
+                    widget.initialDestination != null)
+                  _button(
+                    _text('重新取得返程路線', 'Retry return route'),
+                    () => nav.select(widget.initialDestination!),
+                    primary: true,
+                  ),
+                if (!hasTask && !widget.returnNavigation) ...[
                   TextField(
                     controller: _query,
                     enabled: _canChooseDestination,
@@ -2220,7 +2326,7 @@ class _NavigationPageState extends State<NavigationPage>
                             : _text('收藏已連接店舖', 'Favourite linked shop'),
                       ),
                     ),
-                  if (_via == null)
+                  if (_via == null && !widget.returnNavigation)
                     _button(
                       '收藏目的地',
                       nav.busy
@@ -2234,7 +2340,8 @@ class _NavigationPageState extends State<NavigationPage>
                               if (label != null) await nav.favorite(label);
                             },
                     ),
-                  if (!hasTask) _button('修改目的地', () => nav.end()),
+                  if (!hasTask && !widget.returnNavigation)
+                    _button('修改目的地', () => nav.end()),
                 ],
                 if (place == null && widget.onRecordedRoutes != null)
                   GuideManagementEntry(

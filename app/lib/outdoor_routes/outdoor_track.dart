@@ -138,6 +138,73 @@ typedef OutdoorSpeed = ({DateTime time, double metresPerSecond});
 
 enum OutdoorDraftReason { noStart, singlePoint, gap, shortTrack, capacity }
 
+/// A selected traversal direction, not a modification to the recorded points.
+enum OutdoorReplayDirection { forward, reverse }
+
+/// An explicit on-site companion attestation for individual recorded sections.
+/// Stored separately in the encrypted catalog, bound to the exact route version
+/// and immutable recording manifest; never inferred from a forward recording.
+class OutdoorReverseApproval {
+  OutdoorReverseApproval({
+    required this.version,
+    required this.manifestSha,
+    required Iterable<int> verifiedSegments,
+    required this.confirmedAt,
+  }) : verifiedSegments = Set.unmodifiable(verifiedSegments);
+
+  final int version;
+  final String manifestSha;
+  final Set<int> verifiedSegments;
+  final DateTime confirmedAt;
+
+  bool validFor(OutdoorTrack track, int version, String manifestSha) =>
+      this.version == version &&
+      version > 0 &&
+      this.manifestSha == manifestSha &&
+      RegExp(r'^[a-f0-9]{64}$').hasMatch(manifestSha) &&
+      confirmedAt.isUtc &&
+      track.latestObservationTime != null &&
+      !confirmedAt.isBefore(track.latestObservationTime!) &&
+      track.replayable &&
+      verifiedSegments.isNotEmpty &&
+      track.replayableSegmentIndices.toSet().containsAll(verifiedSegments);
+
+  Map<String, Object> toMap() => {
+    'version': version,
+    'manifestSha': manifestSha,
+    'verifiedSegments': verifiedSegments.toList()..sort(),
+    'confirmedAt': confirmedAt.toIso8601String(),
+    'companionAttested': true,
+  };
+
+  /// Optional metadata can only enable reverse after strict validation. A
+  /// missing, malformed or stale record leaves forward replay readable.
+  static OutdoorReverseApproval? tryParse(Object? raw) {
+    if (raw is! Map || raw['companionAttested'] != true) return null;
+    final version = raw['version'], sha = raw['manifestSha'];
+    final ids = raw['verifiedSegments'], date = raw['confirmedAt'];
+    if (version is! int ||
+        version <= 0 ||
+        sha is! String ||
+        !RegExp(r'^[a-f0-9]{64}$').hasMatch(sha) ||
+        ids is! List ||
+        ids.isEmpty ||
+        ids.any((id) => id is! int || id < 0) ||
+        ids.toSet().length != ids.length ||
+        date is! String) {
+      return null;
+    }
+    final confirmed = DateTime.tryParse(date);
+    if (confirmed == null || !confirmed.isUtc) return null;
+    return OutdoorReverseApproval(
+      version: version,
+      manifestSha: sha,
+      verifiedSegments: ids.cast<int>(),
+      confirmedAt: confirmed,
+    );
+  }
+}
+
 class OutdoorTrack {
   OutdoorTrack({
     required Iterable<List<OutdoorPoint>> segments,

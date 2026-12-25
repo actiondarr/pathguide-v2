@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import '../navigation/navigation_models.dart';
 import '../navigation/route_progress.dart';
+import '../route_memory/route_package.dart';
 import 'outdoor_track.dart';
 
 enum OutdoorFacing { left, right, opposite, aligned }
@@ -27,18 +28,68 @@ enum OutdoorReplayState {
 /// matcher is retained; at a gap it is reset to the next recorded segment and
 /// requires its normal start position and walking-direction evidence again.
 class OutdoorReplay {
-  OutdoorReplay(this._track) {
+  OutdoorReplay(OutdoorTrack track)
+    : this._(track, OutdoorReplayDirection.forward);
+
+  /// Reverse is explicit and allowed only by the independently reviewed
+  /// segment list bound to this exact immutable recording.
+  factory OutdoorReplay.forDirection(
+    RouteSnapshot snapshot,
+    OutdoorReplayDirection direction,
+  ) {
+    final track = snapshot.document.outdoor;
+    if (track == null ||
+        (direction == OutdoorReplayDirection.reverse &&
+            !snapshot.canReplayReverse)) {
+      throw ArgumentError('Outdoor replay direction is unavailable');
+    }
+    return OutdoorReplay._(
+      track,
+      direction,
+      reverseSections: direction == OutdoorReplayDirection.reverse
+          ? snapshot.reverseApproval!.verifiedSegments
+          : const {},
+    );
+  }
+
+  OutdoorReplay._(
+    this._track,
+    this.direction, {
+    Set<int> reverseSections = const {},
+  }) {
     if (!_track.replayable) {
       throw ArgumentError('Outdoor route has no usable recorded segment');
     }
-    _indices = _track.draftReason == null
+    _indices = _reverse
+        ? _track.replayableSegmentIndices.reversed
+              .where(reverseSections.contains)
+              .toList()
+        : _track.draftReason == null
         ? [0]
         : _track.replayableSegmentIndices;
-    _engine = _OutdoorSegmentReplay(_track, _indices.first);
-    _inGap = _indices.first != 0;
+    if (_indices.isEmpty) {
+      throw ArgumentError('Outdoor route has no approved section');
+    }
+    _engine = _makeSegment(_indices.first);
+    _inGap =
+        _indices.first != (_reverse ? _track.traversalSegmentIndices.last : 0);
   }
 
   final OutdoorTrack _track;
+  final OutdoorReplayDirection direction;
+  bool get _reverse => direction == OutdoorReplayDirection.reverse;
+  _OutdoorSegmentReplay _makeSegment(int i) =>
+      _OutdoorSegmentReplay(_track, i, reverse: _reverse);
+  List<OutdoorPoint> _oriented(int i) => _reverse
+      ? _track.segments[i].reversed.toList(growable: false)
+      : _track.segments[i];
+
+  /// Actual first/last usable section endpoints in the selected direction;
+  /// a partial route does NOT imply these are the full-route endpoints.
+  Coordinate get startCoordinate => _oriented(_indices.first).first.coordinate;
+  Coordinate get endCoordinate => _oriented(_indices.last).last.coordinate;
+  bool _verifiedJoin(int from, int to) =>
+      !_reverse && _track.hasVerifiedTraversalJoin(from, to);
   late final List<int> _indices;
   late _OutdoorSegmentReplay _engine;
   int _index = 0;
@@ -47,23 +98,19 @@ class OutdoorReplay {
   DateTime? _lastSample;
   int get currentRecordedSegment => _indices[_index];
   bool get inGap => _inGap;
-  bool get partial => _track.partiallyReplayable;
+  bool get partial =>
+      _track.partiallyReplayable ||
+      (_reverse && _indices.length != _track.traversalSegmentIndices.length);
   bool get lastRecordedSection => _index == _indices.length - 1;
   bool get atVerifiedRepairJoin =>
       _inGap &&
       _index > 0 &&
-      _track.hasVerifiedTraversalJoin(
-        _indices[_index - 1],
-        currentRecordedSegment,
-      );
+      _verifiedJoin(_indices[_index - 1], currentRecordedSegment);
   bool get nextVerifiedRepairJoin =>
       !lastRecordedSection &&
-      _track.hasVerifiedTraversalJoin(
-        currentRecordedSegment,
-        _indices[_index + 1],
-      );
+      _verifiedJoin(currentRecordedSegment, _indices[_index + 1]);
   Coordinate? get nextRecordedStart {
-    final start = _track.segments[currentRecordedSegment].first;
+    final start = _oriented(currentRecordedSegment).first;
     return _inGap && start.accuracy <= 8 ? start.coordinate : null;
   }
 
@@ -125,40 +172,69 @@ class OutdoorReplay {
       final candidate = _engine.geometry
           .projections(fix.coordinate)
           .firstOrNull;
-      if (candidate != null &&
-          candidate.distance <= 8 &&
-          _indices
-              .where(
-                (i) =>
-                    i != currentRecordedSegment &&
-                    !(_index > 0 &&
-                        i == _indices[_index - 1] &&
-                        _track.hasVerifiedTraversalJoin(
-                          i,
-                          currentRecordedSegment,
-                        )) &&
-                    !(_index + 1 < _indices.length &&
-                        i == _indices[_index + 1] &&
-                        _track.hasVerifiedTraversalJoin(
-                          currentRecordedSegment,
-                          i,
-                        )),
-              )
-              .any((i) {
-                final other = RouteGeometry(
-                  _track.segments[i].map((p) => p.coordinate).toList(),
-                ).projections(fix.coordinate).firstOrNull;
-                return other != null &&
-                    other.distance <= 8 &&
-                    other.distance <= candidate.distance + 3;
-              })) {
-        suspend(OutdoorReplayState.ambiguous);
-        return;
+      if (candidate != null && candidate.distance <= 8) {
+        final competing =
+            (_reverse ? _track.replayableSegmentIndices : _indices)
+                .where(
+                  (i) =>
+                      i != currentRecordedSegment &&
+                      !(_index > 0 &&
+                          i == _indices[_index - 1] &&
+                          _verifiedJoin(i, currentRecordedSegment)) &&
+                      !(_index + 1 < _indices.length &&
+                          i == _indices[_index + 1] &&
+                          _verifiedJoin(currentRecordedSegment, i)),
+                )
+                .where((i) {
+                  final other = RouteGeometry(
+                    _track.segments[i].map((p) => p.coordinate).toList(),
+                  ).projections(fix.coordinate).firstOrNull;
+                  return other != null &&
+                      other.distance <= 8 &&
+                      other.distance <= candidate.distance + 3;
+                })
+                .toList();
+        if (competing.isNotEmpty) {
+          // A reverse bridge can end at the same actual point as the next
+          // reviewed section. The old forward join is NOT verified here.
+          // Permit only a new stationary start observation at that shared
+          // endpoint; until movement independently separates the match from
+          // the preceding recording, there are no recorded direction cues.
+          final order = _track.traversalSegmentIndices.reversed.toList();
+          final current = order.indexOf(currentRecordedSegment);
+          final sharedEndpoint =
+              _reverse &&
+              current > 0 &&
+              competing.length == 1 &&
+              competing.single == order[current - 1] &&
+              candidate.along <= 6.5 &&
+              _oriented(competing.single).last.coordinate.distanceTo(
+                    _oriented(currentRecordedSegment).first.coordinate,
+                  ) <=
+                  6.5;
+          if (sharedEndpoint) {
+            final stationary =
+                fix.accuracy <= 8 &&
+                fix.coordinate.distanceTo(
+                      _oriented(currentRecordedSegment).first.coordinate,
+                    ) <=
+                    6 &&
+                fix.speed != null &&
+                validOutdoorSpeed(fix.speed!) &&
+                fix.speed! <= 0.3;
+            if (stationary && _engine._startObservation == null) {
+              _engine.fix(fix, now, wallTime);
+            }
+            return;
+          }
+          suspend(OutdoorReplayState.ambiguous);
+          return;
+        }
       }
     }
     _engine.fix(fix, now, wallTime);
     if (_engine.positionMatched) _inGap = false;
-    final endpoint = _track.segments[currentRecordedSegment].last.coordinate;
+    final endpoint = _oriented(currentRecordedSegment).last.coordinate;
     if (_engine.positionMatched &&
         usableOutdoorFix(fix, now, wallTime) &&
         fix.accuracy <= 8 &&
@@ -178,7 +254,7 @@ class OutdoorReplay {
       // independently recorded piece; its start and direction are verified anew.
       suspend(OutdoorReplayState.gap);
       _index++;
-      _engine = _OutdoorSegmentReplay(_track, _indices[_index]);
+      _engine = _makeSegment(_indices[_index]);
       _inGap = true;
     }
   }
@@ -189,12 +265,26 @@ class OutdoorReplay {
 }
 
 class _OutdoorSegmentReplay {
-  _OutdoorSegmentReplay(OutdoorTrack track, this.segmentIndex)
-    : geometry = RouteGeometry(
-        track.segments[segmentIndex].map((p) => p.coordinate).toList(),
-      ),
-      _track = track {
-    for (final mark in track.marks.where((m) => m.segment == segmentIndex)) {
+  _OutdoorSegmentReplay(
+    OutdoorTrack track,
+    this.segmentIndex, {
+    required bool reverse,
+  }) : _points = reverse
+           ? track.segments[segmentIndex].reversed.toList(growable: false)
+           : track.segments[segmentIndex],
+       geometry = RouteGeometry(
+         (reverse
+                 ? track.segments[segmentIndex].reversed
+                 : track.segments[segmentIndex])
+             .map((p) => p.coordinate)
+             .toList(),
+       ) {
+    // Recorded labels, text and audio may encode forward-only directions.
+    // Reverse turns are re-derived from geometry, not transformed recordings.
+    for (final mark
+        in reverse
+            ? const <OutdoorMark>[]
+            : track.marks.where((m) => m.segment == segmentIndex)) {
       final anchor = geometry.cumulative[mark.pointIndex];
       final match = geometry
           .projections(mark.point.coordinate)
@@ -225,7 +315,7 @@ class _OutdoorSegmentReplay {
   }
 
   final RouteGeometry geometry;
-  final OutdoorTrack _track;
+  final List<OutdoorPoint> _points;
   final int segmentIndex;
   final _turns = <({double along, bool left})>[];
   final _marks = <({double along, OutdoorMark mark})>[];
@@ -262,8 +352,8 @@ class _OutdoorSegmentReplay {
   }
 
   double get remaining => math.max(0, geometry.length - along);
-  OutdoorPoint get _start => _track.segments[segmentIndex].first;
-  OutdoorPoint get _end => _track.segments[segmentIndex].last;
+  OutdoorPoint get _start => _points.first;
+  OutdoorPoint get _end => _points.last;
 
   // Direction of the recorded departure, independent of the phone's facing.
   late final double? _departure = _departureBearing();
@@ -271,7 +361,7 @@ class _OutdoorSegmentReplay {
   bool get hasDepartureBearing => _departure != null;
 
   double? _departureBearing() {
-    final points = _track.segments[segmentIndex];
+    final points = _points;
     if (_start.accuracy > 8) return null;
     double? first;
     for (var i = 1; i < points.length && geometry.cumulative[i] <= 30; i++) {

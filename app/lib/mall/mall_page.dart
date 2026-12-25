@@ -10,6 +10,7 @@ import '../settings/app_settings.dart';
 import 'mall_guidance_page.dart';
 import 'mall_map.dart';
 import 'mall_record_page.dart';
+import 'mall_return_page.dart';
 import 'mall_recording.dart';
 import 'mall_store.dart';
 import 'mall_topology_page.dart';
@@ -166,13 +167,7 @@ class _MallPageState extends State<MallPage> {
       try {
         final saved = await store.read(entry);
         final map = saved.map;
-        final mallMatches =
-            query.isNotEmpty &&
-            map.name.toLowerCase().contains(query.toLowerCase());
-        for (final shop
-            in query.isEmpty || mallMatches
-                ? map.shops.values
-                : map.search(query)) {
+        for (final shop in map.search(query, includeMallOnly: true)) {
           if (query.isEmpty && !savedKeys.contains(_shopKey(map.id, shop.id))) {
             continue;
           }
@@ -1354,6 +1349,30 @@ class _MallSearchPageState extends State<_MallSearchPage> {
             if (_familiarNotice != null)
               Semantics(liveRegion: true, child: Text(_familiarNotice!)),
             if (widget.familiar && shop == null) _mapFamiliarShortcuts(),
+            if (widget.familiar &&
+                _map.shops.values.any((s) => mallHasReturnFrom(_map, s.id)))
+              OutlinedButton(
+                onPressed: _checkingMap || _mapUnavailable
+                    ? null
+                    : () async {
+                        if (!await _confirmCurrentMap() || !context.mounted) {
+                          return;
+                        }
+                        await Navigator.of(context).push<void>(
+                          MaterialPageRoute(
+                            builder: (_) => MallReturnPage(
+                              settings: widget.settings,
+                              store: widget.store,
+                              saved: _saved,
+                              initialShopId: shop?.id,
+                              previewBuilder: widget.previewBuilder,
+                              onFinished: widget.onFinished,
+                            ),
+                          ),
+                        );
+                      },
+                child: Text(t('返回戶外目的地', 'Return to an outdoor destination')),
+              ),
             TextField(
               decoration: InputDecoration(
                 labelText: t(

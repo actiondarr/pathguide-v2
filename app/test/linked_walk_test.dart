@@ -80,6 +80,8 @@ void main() {
     'entrance only',
     'temporary closure',
     'familiar handoff',
+    'manual gate success',
+    'manual gate cancel',
   ]) {
     final enabled = scenario == 'lift';
     testWidgets(
@@ -278,11 +280,22 @@ void main() {
             findsOneWidget,
           );
           await tapLabel(t, 'Start navigation');
+          await t.pumpAndSettle();
+          final cue = spoken.where(
+            (s) => s.startsWith('Starting outdoor guidance.'),
+          );
+          expect(cue, hasLength(1));
+          expect(cue.single, contains(nav.destination!.name));
+          expect(cue.single, isNot(contains('書店')));
           approach(service);
           service.now += const Duration(seconds: 4);
           service.emit(194);
           await t.pumpAndSettle();
           expect(find.byType(MallGuidancePage), findsNothing);
+          expect(
+            find.byKey(const ValueKey('manual-entrance-check')),
+            findsNothing,
+          );
           expect(
             spoken.any((word) => word.contains('continue indoors')),
             isFalse,
@@ -308,6 +321,16 @@ void main() {
         await tapLabel(t, '開始導航');
         await t.pumpAndSettle();
         expect(nav.hasTask, isTrue);
+        expect(
+          find.byKey(const ValueKey('manual-entrance-check')),
+          findsOneWidget,
+        );
+        final outdoorCue = spoken.where((s) => s.startsWith('開始戶外導航，目的地：'));
+        expect(outdoorCue, hasLength(1));
+        expect(
+          outdoorCue.single,
+          contains(enabled ? 'Cafe · 測試商場，L7' : '書店 · 測試商場，地下'),
+        );
         if (scenario == 'familiar handoff') {
           await tapLabel(t, '更多操作');
           await tapLabel(t, '精簡導航');
@@ -342,37 +365,54 @@ void main() {
         service.emit(0, accuracy: 26);
         await t.pumpAndSettle();
         expect(find.byType(MallGuidancePage), findsNothing);
-        for (final metres in [
-          0,
-          20,
-          40,
-          60,
-          80,
-          100,
-          120,
-          140,
-          160,
-          170,
-          176,
-          177,
-        ]) {
-          service.now += const Duration(seconds: 10);
-          service.emit(metres.toDouble());
-        }
-        await t.pumpAndSettle();
-        expect(find.byType(MallGuidancePage), findsNothing);
-        expect(nav.state, NavigationState.navigating);
-        if (scenario == 'same floor') {
-          await captureG15(t, '07-outdoor-guidance');
-        }
-        for (final metres in [190, 194]) {
-          service.now += const Duration(seconds: 10);
-          service.emit(metres.toDouble());
+        if (scenario.startsWith('manual gate')) {
+          expect(nav.state, NavigationState.locationPoor);
+          expect(find.byType(MallGuidancePage), findsNothing);
+          final manual = find.byKey(const ValueKey('manual-entrance-check'));
+          await captureG15(t, 'g110-a2-manual-entrance');
+          await t.tap(manual);
+          // If the control is still present before settling, a second tap must
+          // not start another camera/indoor route.
+          if (manual.evaluate().isNotEmpty) {
+            await t.tap(manual, warnIfMissed: false);
+          }
+        } else {
+          for (final metres in [
+            0,
+            20,
+            40,
+            60,
+            80,
+            100,
+            120,
+            140,
+            160,
+            170,
+            176,
+            177,
+          ]) {
+            service.now += const Duration(seconds: 10);
+            service.emit(metres.toDouble());
+          }
+          await t.pumpAndSettle();
+          expect(find.byType(MallGuidancePage), findsNothing);
+          expect(nav.state, NavigationState.navigating);
+          if (scenario == 'same floor') {
+            await captureG15(t, '07-outdoor-guidance');
+          }
+          for (final metres in [190, 194]) {
+            service.now += const Duration(seconds: 10);
+            service.emit(metres.toDouble());
+          }
         }
         await waitFor(t, find.byType(MallGuidancePage));
         await waitFor(t, find.text('暫停室內導航'));
         expect(nav.state, NavigationState.paused);
         expect(nav.destination?.name, label);
+        final transferCue = spoken.where((s) => s.startsWith('接續室內導航，目的地：'));
+        expect(transferCue, hasLength(1));
+        expect(transferCue.single, contains(enabled ? 'Cafe，L7' : '書店，地下'));
+        expect(transferCue.single, contains('正核對起點'));
         expect(cameras.isNotEmpty, enabled);
         if (enabled) {
           expect(settings.objectSpeech, isFalse);
@@ -412,7 +452,9 @@ void main() {
         await frame(99, 0);
         await frame(1, 0);
         expect(nav.state, NavigationState.paused);
-        if (scenario == 'cancel' || scenario == 'closure') {
+        if (scenario == 'cancel' ||
+            scenario == 'closure' ||
+            scenario == 'manual gate cancel') {
           if (scenario == 'closure') {
             await t.runAsync(() async {
               final current = await store.readCurrent(d.id);
@@ -441,7 +483,7 @@ void main() {
           await waitFor(t, find.text('繼續導航'));
           expect(nav.destination?.name, label);
           expect(nav.state, NavigationState.paused);
-          expect(spoken.where((s) => s.contains('開始去')), isEmpty);
+          expect(spoken.where((s) => s.contains('沿已錄通道直行')), isEmpty);
           expect(native.calls, contains('stop'));
         } else {
           await frame(1, 0);
@@ -454,10 +496,13 @@ void main() {
           if (scenario == 'familiar handoff') {
             expect(settings.navigationDetail, NavigationDetail.concise);
             expect(spoken.where((s) => s.contains('沿已錄通道直行')), hasLength(1));
-            expect(spoken.where((s) => s.contains('開始去')), isEmpty);
           } else {
-            expect(spoken.where((s) => s.contains('開始去')), hasLength(1));
+            expect(spoken.where((s) => s.contains('沿已錄通道直行')), hasLength(1));
           }
+          expect(
+            spoken.where((s) => s.startsWith('接續室內導航，目的地：')),
+            hasLength(1),
+          );
           await frame(2, 3);
           await frame(3, 6);
           if (scenario == 'temporary closure') {

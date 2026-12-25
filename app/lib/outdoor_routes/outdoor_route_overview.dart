@@ -177,11 +177,15 @@ class OutdoorRoutePreviewPage extends StatelessWidget {
     required this.track,
     required this.english,
     this.onRepairGap,
+    this.reverseVerifiedSegments = const {},
+    this.onVerifyReverse,
   });
   final String name;
   final OutdoorTrack track;
   final bool english;
   final Future<void> Function(int leftOriginalSegment)? onRepairGap;
+  final Set<int> reverseVerifiedSegments;
+  final Future<Set<int>> Function(Set<int>)? onVerifyReverse;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -195,6 +199,13 @@ class OutdoorRoutePreviewPage extends StatelessWidget {
           Text(outdoorTrackLabel(track, english)),
           const SizedBox(height: 16),
           OutdoorRouteOverview(track: track, english: english),
+          if (onVerifyReverse != null && track.replayable)
+            _ReverseApprovalPanel(
+              track: track,
+              english: english,
+              initial: reverseVerifiedSegments,
+              save: onVerifyReverse!,
+            ),
           if (track.partiallyReplayable) ...[
             const SizedBox(height: 12),
             Text(
@@ -458,4 +469,150 @@ class _TrackPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _TrackPainter oldDelegate) =>
       oldDelegate.track != track || oldDelegate.pins != pins;
+}
+
+/// The only return-approval control is on the companion review page. It never
+/// invents a route or treats a checked box as fresh localization.
+class _ReverseApprovalPanel extends StatefulWidget {
+  const _ReverseApprovalPanel({
+    required this.track,
+    required this.english,
+    required this.initial,
+    required this.save,
+  });
+
+  final OutdoorTrack track;
+  final bool english;
+  final Set<int> initial;
+  final Future<Set<int>> Function(Set<int>) save;
+
+  @override
+  State<_ReverseApprovalPanel> createState() => _ReverseApprovalPanelState();
+}
+
+class _ReverseApprovalPanelState extends State<_ReverseApprovalPanel> {
+  late Set<int> _saved = {...widget.initial};
+  late Set<int> _selected = {..._saved};
+  bool _saving = false;
+  String? _notice;
+
+  String t(String zh, String en) => widget.english ? en : zh;
+
+  Future<void> _confirm() async {
+    if (_saving || setEquals(_saved, _selected)) return;
+    final selected = {..._selected};
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text(
+          selected.isEmpty
+              ? t('撤銷回程核對？', 'Revoke return approval?')
+              : t('確認回程實地核對', 'Confirm physical return verification'),
+        ),
+        content: Text(
+          selected.isEmpty
+              ? t(
+                  '只撤銷回程使用權；原有去程、路段、路標及錄音不變。',
+                  'Only return approval will be removed. The outbound route, tracks, landmarks and recordings stay unchanged.',
+                )
+              : t(
+                  '同行者必須由每段原終點行到原起點，實地核對可以反方向通行、行人方向、單向通道及障礙。已核對 ${selected.length} 段；唔會補造缺口或反向播放去程提示。未核對路段冇實錄指引。',
+                  'A companion must have physically walked each selected segment from its original end to its original start, confirming legal return access, walking direction, one-way passages and obstacles. ${selected.length} sections selected. Gaps and outbound voice cues will not be invented or reversed. Unverified sections lack recorded guidance.',
+                ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: Text(t('取消', 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: Text(
+              selected.isEmpty
+                  ? t('確認撤銷', 'Revoke')
+                  : t('已實地核對，儲存', 'Physically verified, save'),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true || !mounted) return;
+    setState(() {
+      _saving = true;
+      _notice = null;
+    });
+    try {
+      final saved = await widget.save(selected);
+      if (!mounted) return;
+      setState(() {
+        _saved = {...saved};
+        _selected = {...saved};
+        _notice = t('回程核對已儲存。', 'Return verification saved.');
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _selected = {..._saved};
+        _notice = t(
+          '暫時未能核實儲存結果。已保留先前顯示狀態；請返回列表並重新開啟路線核對。',
+          'Could not verify the saved result. Previous displayed state retained; return to the list and reopen the route to check.',
+        );
+      });
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => ExpansionTile(
+    tilePadding: EdgeInsets.zero,
+    title: Text(t('同行者核對回程', 'Companion return verification')),
+    subtitle: Text(
+      t('已核對 ${_saved.length} 段', '${_saved.length} verified sections'),
+    ),
+    children: [
+      Text(
+        t(
+          '只勾選你已實際由原終點行到原起點，而且確認合法安全通行嘅路段。回程與去程分開核對；未核對路段唔會提供方向。',
+          'Check only sections you have actually walked from their original end to original start and confirmed as legal and passable. Return and outbound are verified separately. Unverified sections do not provide directions.',
+        ),
+      ),
+      for (final index in widget.track.replayableSegmentIndices)
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          value: _selected.contains(index),
+          onChanged: _saving
+              ? null
+              : (value) => setState(() {
+                  if (value == true) {
+                    _selected.add(index);
+                  } else {
+                    _selected.remove(index);
+                  }
+                }),
+          title: Text(
+            t(
+              '第 ${index + 1} 段，已實地核對回程',
+              'Section ${index + 1}, return physically verified',
+            ),
+          ),
+          subtitle: Text(
+            t(
+              '${outdoorDistance(widget.track.segments[index]).round()} 米 · 由原終點到原起點',
+              '${outdoorDistance(widget.track.segments[index]).round()} metres · original end to original start',
+            ),
+          ),
+        ),
+      if (_saved.isNotEmpty && _selected.isNotEmpty)
+        TextButton(
+          onPressed: _saving ? null : () => setState(() => _selected.clear()),
+          child: Text(t('清除全部核對', 'Clear all approvals')),
+        ),
+      FilledButton(
+        onPressed: _saving || setEquals(_saved, _selected) ? null : _confirm,
+        child: Text(t('儲存回程核對', 'Save return verification')),
+      ),
+      if (_notice != null) Semantics(liveRegion: true, child: Text(_notice!)),
+    ],
+  );
 }

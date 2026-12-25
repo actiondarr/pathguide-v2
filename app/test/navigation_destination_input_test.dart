@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -78,7 +80,64 @@ NavigationController controller(f.Services services) => NavigationController(
   clock: () => services.now,
 );
 
+class DelayedStartSpeaker extends f.RecordingNavigationSpeaker {
+  Completer<void>? delayedStop;
+  @override
+  Future<void> stop() async {
+    await delayedStop?.future;
+  }
+}
+
 void main() {
+  testWidgets(
+    'delayed start utterance is revoked on pause; next valid start announces once in concise mode',
+    (tester) async {
+      final services = f.Services();
+      final nav = controller(services);
+      final speaker = DelayedStartSpeaker();
+      final settings = AppSettings.memory();
+      await settings.setNavigationRecognition(false);
+      await settings.setNavigationDetail(NavigationDetail.concise);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: NavigationPage(
+              settings: settings,
+              controller: nav,
+              speaker: speaker,
+              speech: f.SilentSpeech(),
+              mapBuilder: (_, _) => const SizedBox(),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await nav.select(f.place());
+      await tester.pumpAndSettle();
+      speaker.delayedStop = Completer<void>();
+      await nav.start();
+      await tester.pumpAndSettle();
+      expect(nav.state, NavigationState.navigating);
+      expect(speaker.words.where((s) => s.startsWith('開始戶外導航，目的地：')), isEmpty);
+      await tester.runAsync(nav.pause);
+      speaker.delayedStop!.complete();
+      speaker.delayedStop = null;
+      await tester.pumpAndSettle();
+      expect(speaker.words.where((s) => s.startsWith('開始戶外導航，目的地：')), isEmpty);
+      await tester.runAsync(nav.start);
+      await tester.pumpAndSettle();
+      final cue = speaker.words.where((s) => s.startsWith('開始戶外導航，目的地：'));
+      expect(cue, hasLength(1));
+      expect(cue.single, contains('測試目的地'));
+      expect(cue.single, contains('沿測試街前進'));
+      await tester.runAsync(nav.pause);
+      await tester.runAsync(nav.start);
+      await tester.pumpAndSettle();
+      expect(cue, hasLength(1));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    },
+  );
   test('address and explicit destination map links are parsed locally; no URL redirects', () {
     String query(String text) =>
         (DestinationInput.parse(text) as DestinationQuery).text;
@@ -307,6 +366,19 @@ void main() {
       await tester.pumpAndSettle();
       expect(nav.session!.route.id, 'second');
       expect(services.starts, 1);
+      final startCue = speaker.words.where((s) => s.startsWith('開始戶外導航，目的地：'));
+      expect(startCue, hasLength(1));
+      expect(startCue.single, contains('測試目的地'));
+      expect(startCue.single, contains('沿備選路線前進'));
+      await tester.runAsync(() async {
+        await nav.pause();
+        await nav.start();
+      });
+      await tester.pumpAndSettle();
+      expect(
+        speaker.words.where((s) => s.startsWith('開始戶外導航，目的地：')),
+        hasLength(1),
+      );
       await tester.pumpWidget(const SizedBox());
       await tester.pumpAndSettle();
     },

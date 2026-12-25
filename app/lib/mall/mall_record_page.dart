@@ -349,6 +349,160 @@ class _MallRecordPageState extends State<MallRecordPage> {
     }
   });
 
+  // An arrival and a departure are different camera poses at the same
+  // physical node. Never use the arrival image to invent a reverse approach.
+  MallNode? get _departureNode {
+    final incoming = draft.incomingId;
+    if (incoming == null || !draft.atArrival || draft.direction != null) {
+      return null;
+    }
+    final node = draft.node(incoming);
+    if (node == null ||
+        !draft.floorShops.any(
+          (shop) => shop.entrances.keys.any(
+            (arrival) => draft.node(arrival)?.id == node.id,
+          ),
+        )) {
+      return null;
+    }
+    return node;
+  }
+
+  Future<void> _recordDeparture() async {
+    final incoming = draft.incomingId;
+    final node = _departureNode;
+    if (node == null || !_camera.running || _busy) return;
+    final name = node.name;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        scrollable: true,
+        title: Text(t('另錄離開方向', 'Record a separate departure')),
+        content: Text(
+          t(
+            '請企喺 $name 原本停靠嘅同一實際位置，轉向你真正要離開嘅方向，手機朝前。確認後拍攝一張新相。原有到店方向及路段保留；離開路線須另錄或核實接駁。',
+            'Stand at the exact recorded stopping point at $name. Turn to the actual direction you will leave and aim the phone forward. Confirm to take a new photo. The existing approach is retained; record or verify a separate departure route.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: Text(t('取消', 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: Text(t('已面向離開方向，拍攝', 'Facing departure direction, capture')),
+          ),
+        ],
+      ),
+    );
+    bool current() =>
+        mounted &&
+        _camera.running &&
+        draft.incomingId == incoming &&
+        draft.direction == null &&
+        _departureNode?.id == node.id;
+    if (confirmed != true || !current()) return;
+    await _act(() async {
+      final image = await _takePhoto();
+      if (image == null || !current()) return;
+      draft.recordStart(
+        name: name,
+        facing: mallStartFacing(settings, MallDirection.straight),
+        capture: image,
+        existingNodeId: node.id,
+      );
+      _recordedDoor = null;
+      _notice = t(
+        '已另錄 $name 嘅離開方向，請揀下一段實際行走方向。原有到店路線保留。',
+        'A separate departure from $name is recorded. Choose the actual next direction. The existing approach is retained.',
+      );
+    });
+  }
+
+  Future<void> _recordOutdoorExit() async {
+    final incoming = draft.incomingId;
+    final choices = draft.exitGateChoices;
+    if (!_camera.running || _busy || choices.isEmpty) return;
+    final gateId = await showDialog<String>(
+      context: context,
+      builder: (dialog) => SimpleDialog(
+        title: Text(t('選擇已核實戶外入口', 'Choose the verified outdoor gate')),
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+            child: Text(
+              t(
+                '只列出同目前已錄到達位置相符嘅入口。',
+                'Only gates at the current recorded arrival position are listed.',
+              ),
+            ),
+          ),
+          for (final entry in choices.entries)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(dialog, entry.key),
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+              child: Text(
+                [
+                  entry.value,
+                  if (draft.approaches[entry.key] case final approach?)
+                    approach.label,
+                  if (draft.exitGate(entry.key) case final gate?)
+                    '${gate.coordinate.latitude.toStringAsFixed(6)}, ${gate.coordinate.longitude.toStringAsFixed(6)} · ±${gate.accuracy.ceil()} m',
+                ].join(' · '),
+              ),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: Text(t('取消', 'Cancel')),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || gateId == null) return;
+    bool current() =>
+        mounted &&
+        _camera.running &&
+        draft.incomingId == incoming &&
+        draft.direction == null &&
+        draft.exitGateChoices.containsKey(gateId);
+    if (!current()) return;
+    final name = choices[gateId]!;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        scrollable: true,
+        title: Text(t('確認實際戶外出口', 'Confirm actual outdoor exit')),
+        content: Text(
+          t(
+            '請確認你已沿啱啱錄製嘅路段實際行到 $name，站喺同一戶外入口嘅實際位置，面向商場外。鏡頭已記錄行向出口嘅到達畫面，而唔係朝商場內嘅起點相片。',
+            'Confirm you physically walked the passage just recorded to $name, are at the same outdoor gate, and face out of the mall. The recorded arrival view must face the way out, not be the existing inward-facing start photo.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: Text(t('取消', 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: Text(t('已實際到達並面向戶外', 'At the actual gate, facing outdoors')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !current()) return;
+    await _act(() {
+      // Core validates same node, actual arrival and verified gate.
+      draft.recordExit(gateId);
+      _recordedDoor = null;
+      _notice = t(
+        '已記錄戶外出口：$name。請儲存路網。',
+        'Outdoor exit recorded: $name. Save the map.',
+      );
+    });
+  }
+
   Future<void> _connectGate() => _act(() async {
     final id = draft.incomingId;
     if (id == null || !draft.atStart) return;
@@ -693,6 +847,14 @@ class _MallRecordPageState extends State<MallRecordPage> {
           () => setState(() => _recordedDoor = null),
           filled: true,
         ),
+        if (_departureNode != null)
+          _button(
+            '由目的地另錄離開方向',
+            'Record a separate departure from destination',
+            _recordDeparture,
+          ),
+        if (draft.exitGateChoices.isNotEmpty)
+          _button('記錄戶外出口', 'Record outdoor exit', _recordOutdoorExit),
         _button(
           '返回其他已錄位置繼續',
           'Continue from another recorded position',
@@ -714,6 +876,14 @@ class _MallRecordPageState extends State<MallRecordPage> {
           'Choose the direction for the next passage relative to the recorded facing.',
         ),
         _chooseDirection(),
+        if (_departureNode != null)
+          _button(
+            '由目的地另錄離開方向',
+            'Record a separate departure from destination',
+            _recordDeparture,
+          ),
+        if (draft.exitGateChoices.isNotEmpty)
+          _button('記錄戶外出口', 'Record outdoor exit', _recordOutdoorExit),
         if (draft.connectionsToVerify.isNotEmpty)
           _button('接駁已錄走廊', 'Connect to a recorded passage', _connect),
       ] else ...[
@@ -864,6 +1034,11 @@ class _MallRecordPageState extends State<MallRecordPage> {
                   '${lift.group} from ${draft.floorLabel(lift.waitId)} to ${draft.floorLabel(lift.exitId!)}',
                 ),
         ),
+      for (final exit in draft.exits)
+        if (draft.node(exit.gateStartId) case final gate?)
+          Text(
+            t('已核實戶外出口：${gate.name}', 'Verified outdoor exit: ${gate.name}'),
+          ),
       for (final key in draft.unfinished.keys)
         Text(
           t(

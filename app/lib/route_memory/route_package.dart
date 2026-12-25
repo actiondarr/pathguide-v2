@@ -642,8 +642,18 @@ class RouteSnapshot {
     this.published,
     this.manifestSha, {
     this.catalogName,
+    this.reverseApproval,
   });
   final String? catalogName;
+  final OutdoorReverseApproval? reverseApproval;
+  bool get canReplayReverse {
+    final track = document.outdoor;
+    return track != null &&
+        ((published && track.draftReason == null) ||
+            track.partiallyReplayable) &&
+        reverseApproval?.validFor(track, version, manifestSha) == true;
+  }
+
   String get displayName => catalogName ?? document.name;
   final RouteDocument document;
   final int version;

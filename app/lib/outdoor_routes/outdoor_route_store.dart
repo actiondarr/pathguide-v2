@@ -19,6 +19,18 @@ class OutdoorRouteStore {
   Future<RouteSnapshot> read(RouteLibraryEntry entry) =>
       store.read(entry.id, version: entry.draftVersion ?? entry.activeVersion);
 
+  Future<RouteSnapshot> setReverseApproval(
+    RouteLibraryEntry entry,
+    RouteSnapshot snapshot,
+    Set<int> verifiedSegments,
+  ) => store.setOutdoorReverseApproval(
+    entry.id,
+    version: snapshot.version,
+    manifestSha: snapshot.manifestSha,
+    expectedRevision: entry.revision,
+    verifiedSegments: verifiedSegments,
+  );
+
   Future<void> rename(RouteLibraryEntry entry, String name) => store.rename(
     entry.id,
     name,

@@ -897,6 +897,7 @@ void main() {
       await waitFor(tester, find.text('暫停室內導航'));
       expect(native.current?['trackWalking'], isTrue);
       expect(announcements.last, contains('地下 · 萬寧 · 向 KFC'));
+      expect(announcements.last, startsWith('開始室內導航，目的地：書店，地下。'));
       expect(detectors, hasLength(1));
       expect(find.text('記錄回饋'), findsNothing);
       await preferences.setFeedbackEnabled(true);
@@ -1029,13 +1030,17 @@ void main() {
       );
       await frame(1, 0);
       expect(announcements.where((s) => s.contains('步行訊號未能使用')), hasLength(1));
-      expect(announcements.any((s) => s.contains('開始去')), isFalse);
+      expect(announcements.any((s) => s.contains('沿已錄通道直行')), isFalse);
       walkingStatus = 'available';
       await frame(1, 0);
       await frame(1, 0);
-      expect(announcements.any((s) => s.contains('開始去')), isFalse);
+      expect(announcements.any((s) => s.contains('沿已錄通道直行')), isFalse);
       await frame(1, 0);
-      expect(announcements.last, contains('開始去'));
+      expect(announcements.last, contains('沿已錄通道直行'));
+      expect(
+        announcements.where((s) => s.startsWith('開始室內導航，目的地：')),
+        hasLength(1),
+      );
       await tapLabel(tester, '更多操作');
       await tapLabel(tester, '精簡導航');
       await tapLabel(tester, '關閉物件播報');
