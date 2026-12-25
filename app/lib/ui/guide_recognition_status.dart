@@ -152,25 +152,48 @@ Widget guideCameraRetryButton({
   required VoidCallback onPressed,
   bool stop = false,
   bool camera = false,
-}) => OutlinedButton(
-  key: const ValueKey('guide-camera-retry'),
-  onPressed: onPressed,
-  style: OutlinedButton.styleFrom(
-    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-    minimumSize: const Size(44, 44),
-  ),
-  child: Text(
-    language == AppLanguage.english
-        ? (stop
-              ? 'Retry camera stop'
-              : camera
-              ? 'Retry camera'
-              : 'Retry recognition')
-        : (stop
-              ? '重試停止相機'
-              : camera
-              ? '重試開相機'
-              : '重試辨識'),
-    textAlign: TextAlign.center,
-  ),
-);
+}) {
+  final english = language == AppLanguage.english;
+  final label = english
+      ? (stop
+            ? 'Retry camera stop'
+            : camera
+            ? 'Retry camera'
+            : 'Retry recognition')
+      : (stop
+            ? '重試停止相機'
+            : camera
+            ? '重試開相機'
+            : '重試辨識');
+  return LayoutBuilder(
+    builder: (context, constraints) {
+      // The middle side action has little width on 2x compact screens. A
+      // short visible label avoids squeezing the guidance viewport. Tooltip
+      // and semantic label preserve exactly which operation is retried.
+      final compact =
+          MediaQuery.sizeOf(context).width < 350 ||
+          MediaQuery.sizeOf(context).height < 580 ||
+          MediaQuery.textScalerOf(context).scale(16) > 24;
+      final short = english
+          ? (stop ? 'Retry stop' : 'Retry')
+          : (stop ? '重試停止' : '重試');
+      return Tooltip(
+        message: label,
+        excludeFromSemantics: true,
+        child: OutlinedButton(
+          key: const ValueKey('guide-camera-retry'),
+          onPressed: onPressed,
+          style: OutlinedButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            minimumSize: const Size(44, 44),
+          ),
+          child: Text(
+            compact ? short : label,
+            semanticsLabel: label,
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+    },
+  );
+}

@@ -10,6 +10,9 @@ import 'package:pathguide/navigation/navigation_models.dart';
 import 'package:pathguide/navigation/navigation_page.dart';
 import 'package:pathguide/settings/app_settings.dart';
 
+import 'support/h5_runtime_controls.dart';
+import 'support/g15_capture.dart';
+
 import 'navigation_test.dart' as fixture;
 
 NavigationController controller(fixture.Services services) =>
@@ -70,7 +73,7 @@ void main() {
       await tester.pumpAndSettle();
       final controls = find.byKey(const ValueKey('guide-primary-controls'));
       final before = tester.getRect(controls);
-      for (final name in ['重播下一步', '暫停導航', '更多操作', '結束導航']) {
+      for (final name in ['辨識設定', '暫停導航', '更多操作', '結束導航']) {
         expect(find.byTooltip(name).hitTestable(), findsOneWidget);
         expect(find.bySemanticsLabel(name), findsOneWidget);
         expect(
@@ -90,8 +93,8 @@ void main() {
       expect(find.text('目前位置'), findsOneWidget);
       await tester.tap(find.text('關閉'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('重播下一步'));
-      await tester.pumpAndSettle();
+      await h5OpenAndClose(tester);
+      await h5Repeat(tester, '重播下一步');
       expect(speaker.words.last, contains('距離下一步'));
 
       const captureDir = String.fromEnvironment('NAVIGATION_TEST_CAPTURE_DIR');
@@ -225,6 +228,68 @@ void main() {
       await services.stream.close();
     },
   );
+  for (final compact in [false, true]) {
+    testWidgets('H5 actual map guidance settings screenshot ($compact)', (
+      t,
+    ) async {
+      final theme = await g15CaptureTheme(t);
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = compact
+          ? const Size(320, 568)
+          : const Size(430, 932);
+      addTearDown(t.view.reset);
+      final services = fixture.Services();
+      final nav = controller(services);
+      final speaker = fixture.RecordingNavigationSpeaker();
+      await nav.select(fixture.place());
+      await nav.start();
+      final settings = AppSettings.memory();
+      addTearDown(settings.dispose);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          debugShowCheckedModeBanner: false,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(compact ? 2 : 1)),
+            child: child!,
+          ),
+          home: Scaffold(
+            body: NavigationPage(
+              settings: settings,
+              controller: nav,
+              speech: fixture.SilentSpeech(),
+              speaker: speaker,
+              mapBuilder: (_, _) =>
+                  const SizedBox(height: 800, child: Text('路線地圖')),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final action = find.byTooltip('辨識設定');
+      expect(action.hitTestable(), findsOneWidget);
+      await captureG15(t, 'h5-map-guidance-${compact ? 'compact' : 'normal'}');
+      await t.tap(action);
+      await t.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('runtime-trip-recognition')),
+        findsOneWidget,
+      );
+      await captureG15(t, 'h5-map-settings-${compact ? 'compact' : 'normal'}');
+      final done = find.byKey(const ValueKey('runtime-recognition-done'));
+      expect(done.hitTestable(), findsOneWidget);
+      await t.tap(done);
+      await t.pumpAndSettle();
+      expect(action.hitTestable(), findsOneWidget);
+      await h5Repeat(t, '重播下一步');
+      expect(speaker.words.last, contains('距離下一步'));
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+      await t.pump();
+      await services.stream.close();
+    });
+  }
 }
 
 class DelayedAddressServices extends fixture.Services {

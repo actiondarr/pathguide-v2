@@ -84,6 +84,24 @@ class _RouteActor extends SerialQueue {
   final Map<String, int> routeEpoch = {};
 }
 
+/// In-memory capability for one fully authenticated immutable outdoor version.
+/// It is not a route archive or a reusable credential. Only the store creates it
+/// after authenticating the exact selected manifest and every referenced blob.
+class BoundOutdoorMedia {
+  BoundOutdoorMedia._(
+    this._directory,
+    this._id,
+    this._version,
+    this._manifestSha,
+    this._revision,
+    this._versionInfoSha,
+    this.media,
+  );
+  final String _directory, _id, _manifestSha, _versionInfoSha;
+  final int _version, _revision;
+  final Map<String, Uint8List> media;
+}
+
 class RouteWriteToken {
   RouteWriteToken._(this._owner, this.id, this._epoch, this._routeEpoch);
   final EncryptedRouteStore _owner;
@@ -473,6 +491,10 @@ class EncryptedRouteStore {
       final published = v['published'] as bool;
       if (v['version'] != version ||
           document.id != id ||
+          (document.outdoor?.coveredPassages.isNotEmpty == true &&
+              document.views.any(
+                (v) => (v.observation['routeVersion'] as int) > version,
+              )) ||
           routeSha256(utf8.encode(jsonEncode(v['document']))) !=
               v['manifestSha'] ||
           (published && !document.complete)) {
@@ -786,6 +808,92 @@ class EncryptedRouteStore {
     }
   }
 
+  /// Atomically bind the selected outdoor version and fully authenticate its
+  /// manifest/media. No history or unrelated route is decrypted.
+  Future<BoundOutdoorMedia> readBoundOutdoorMedia(
+    RouteSnapshot expected, {
+    bool requireReverse = false,
+  }) => _locked((key) async {
+    if (expected.document.outdoor == null || _mall) {
+      throw const RouteStoreFailure(RouteProblem.incompatible);
+    }
+    final id = expected.document.id, version = expected.version;
+    final cat = await _catalog(key);
+    final entry = cat['routes'][id] as Map?;
+    if (entry == null || (entry['draft'] ?? entry['active']) != version) {
+      throw const RouteStoreFailure(RouteProblem.conflict);
+    }
+    final values = <String, Uint8List>{};
+    final actual = await _read(id, version, entry, key, into: values);
+    if (actual.manifestSha != expected.manifestSha ||
+        actual.document.outdoor == null ||
+        (requireReverse &&
+            (!actual.canReplayReverse ||
+                jsonEncode(actual.reverseApproval?.toMap()) !=
+                    jsonEncode(expected.reverseApproval?.toMap())))) {
+      throw const RouteStoreFailure(RouteProblem.conflict);
+    }
+    final info = (entry['versions'] as Map)['$version'] as Map;
+    return BoundOutdoorMedia._(
+      directory.path,
+      id,
+      version,
+      actual.manifestSha,
+      entry['revision'] as int,
+      routeSha256(utf8.encode(jsonEncode(info))),
+      Map.unmodifiable(values),
+    );
+  });
+
+  /// Revocation/selection guard for live replay. The loaded bytes remain
+  /// immutable and fully authenticated; rechecking their entire file library
+  /// inside a short-lived camera observation would exhaust its freshness.
+  /// Verify the authenticated catalog, exact version record (including all
+  /// media indices and reverse approval) and exact selected version envelope.
+  Future<bool> isBoundOutdoorCurrent(BoundOutdoorMedia binding) async {
+    try {
+      return await _locked((key) async {
+        if (_mall || directory.path != binding._directory) return false;
+        try {
+          final cat = await _catalog(key),
+              id = binding._id,
+              version = binding._version;
+          final entry = cat['routes'][id] as Map?;
+          if (entry == null ||
+              (entry['draft'] ?? entry['active']) != version ||
+              entry['revision'] != binding._revision) {
+            return false;
+          }
+          final info = (entry['versions'] as Map)['$version'] as Map?;
+          if (info == null ||
+              routeSha256(utf8.encode(jsonEncode(info))) !=
+                  binding._versionInfoSha) {
+            return false;
+          }
+          final v = _decodeMap(
+            await _unsealBytes(
+              File('${_routeDir(id).path}/${info['file']}'),
+              key,
+              '$id/$version',
+              limit: _versionEnvelopeLimit,
+              expectedSha: info['sha'] as String,
+            ),
+          );
+          final document = v['document'] as Map;
+          return v['version'] == version &&
+              document['id'] == id &&
+              v['manifestSha'] == binding._manifestSha &&
+              routeSha256(utf8.encode(jsonEncode(document))) ==
+                  binding._manifestSha;
+        } catch (_) {
+          return false;
+        }
+      });
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Verify the version once and retain only requested immutable blobs. This
   /// prevents N individual feature reads from repeating full-image verification.
   Future<Map<String, Uint8List>> readMediaBatch(
@@ -912,6 +1020,12 @@ class EncryptedRouteStore {
         throw const RouteStoreFailure(RouteProblem.capacity);
       }
       final version = previous?['next'] as int? ?? 1;
+      if (document.outdoor?.coveredPassages.isNotEmpty == true &&
+          document.views.any(
+            (v) => (v.observation['routeVersion'] as int) > version,
+          )) {
+        throw const RouteStoreFailure(RouteProblem.invalid);
+      }
       final doc = document.toMap();
       final docBytes = utf8.encode(jsonEncode(doc));
       if (docBytes.length - document.encodedAudioNoteLength >

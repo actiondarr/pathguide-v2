@@ -4,6 +4,7 @@ import '../navigation/navigation_models.dart';
 import '../navigation/route_progress.dart';
 import '../route_memory/route_package.dart';
 import 'outdoor_track.dart';
+import 'outdoor_covered_passage.dart';
 
 enum OutdoorFacing { left, right, opposite, aligned }
 
@@ -106,6 +107,80 @@ class OutdoorReplay {
       _inGap &&
       _index > 0 &&
       _verifiedJoin(_indices[_index - 1], currentRecordedSegment);
+  OutdoorCoveredPassage? get coveredPassage {
+    if (!_inGap || _index == 0) return null;
+    final from = _indices[_index - 1], to = currentRecordedSegment;
+    final matches = _track.coveredPassages.where(
+      (passage) =>
+          passage.reverse == _reverse &&
+          (_reverse
+              ? passage.rightSegment == from && passage.leftSegment == to
+              : passage.leftSegment == from && passage.rightSegment == to) &&
+          passage.usableFor(_track),
+    );
+    return matches.length == 1 ? matches.single : null;
+  }
+
+  Duration? _coveredExitUntil, _coveredProofAt, _coveredSeamAt;
+  DateTime? _coveredProofUtc, _coveredFirstFixUtc;
+  Coordinate? _coveredFirstFixCoordinate;
+  int _coveredExitFixes = 0;
+  bool _coveredSeamVerified = false;
+  bool get coveredInProgress => coveredPassage != null;
+  bool get coveredSeamVerified => coveredInProgress && _coveredSeamVerified;
+
+  /// Controller supplies an independently verified fresh directed visual exit.
+  /// GPS remains required at the existing recorded seam and for direction.
+  bool coveredExitCurrent(Duration now) =>
+      coveredInProgress &&
+      !_coveredSeamVerified &&
+      _coveredExitUntil != null &&
+      _coveredProofAt != null &&
+      now >= _coveredProofAt! &&
+      now <= _coveredExitUntil!;
+
+  bool authorizeCoveredExit(
+    Duration now,
+    Duration firstCapturedAt,
+    Duration secondCapturedAt, {
+    required DateTime secondCapturedAtUtc,
+  }) {
+    if (!coveredInProgress ||
+        _coveredSeamVerified ||
+        coveredExitCurrent(now) ||
+        !secondCapturedAtUtc.isUtc ||
+        firstCapturedAt.isNegative ||
+        firstCapturedAt >= secondCapturedAt ||
+        secondCapturedAt > now ||
+        now - firstCapturedAt > const Duration(seconds: 2)) {
+      return false;
+    }
+    // Both votes were independently fresh at authorization. Use the newer
+    // verified frame as the bounded witness clock, not a refreshed timestamp.
+    _coveredProofAt = secondCapturedAt;
+    _coveredProofUtc = secondCapturedAtUtc;
+    _coveredFirstFixUtc = null;
+    _coveredFirstFixCoordinate = null;
+    _coveredExitFixes = 0;
+    _coveredExitUntil = secondCapturedAt + const Duration(seconds: 2);
+    return true;
+  }
+
+  void revokeCoveredExit() {
+    if (_coveredSeamVerified && coveredInProgress) {
+      // A verified seam is a temporary GPS start, never reusable after loss.
+      _engine.suspend(OutdoorReplayState.gap);
+    }
+    _coveredExitUntil = null;
+    _coveredProofAt = null;
+    _coveredProofUtc = null;
+    _coveredFirstFixUtc = null;
+    _coveredFirstFixCoordinate = null;
+    _coveredSeamAt = null;
+    _coveredExitFixes = 0;
+    _coveredSeamVerified = false;
+  }
+
   bool get nextVerifiedRepairJoin =>
       !lastRecordedSection &&
       _verifiedJoin(currentRecordedSegment, _indices[_index + 1]);
@@ -161,10 +236,19 @@ class OutdoorReplay {
   int get cue => _index * 1000000 + _engine.cue;
   void tick(Duration now) {
     _engine.tick(now);
+    if (coveredInProgress &&
+        _coveredSeamVerified &&
+        (_coveredSeamAt == null ||
+            now - _coveredSeamAt! >= outdoorReplayLoss ||
+            _engine._startObservation == null)) {
+      revokeCoveredExit();
+      _engine.suspend(OutdoorReplayState.gap);
+    }
     if (!_engine.positionMatched) _boundaryFixes = 0;
   }
 
   void suspend(OutdoorReplayState reason) {
+    revokeCoveredExit();
     _boundaryFixes = 0;
     _engine.suspend(reason);
   }
@@ -181,6 +265,48 @@ class OutdoorReplay {
       return;
     }
     _lastSample = sample;
+    var coveredPairReady = false;
+    if (coveredInProgress && !_coveredSeamVerified) {
+      final expiry = _coveredExitUntil;
+      final start = _oriented(currentRecordedSegment).first;
+      if (expiry == null ||
+          now > expiry ||
+          _coveredProofAt == null ||
+          fix.receivedAt < _coveredProofAt! ||
+          _coveredProofUtc == null ||
+          sample.isBefore(_coveredProofUtc!) ||
+          !usableOutdoorFix(fix, now, wallTime) ||
+          fix.accuracy > 8 ||
+          start.accuracy > 8 ||
+          fix.coordinate.distanceTo(start.coordinate) > 6 ||
+          fix.speed == null ||
+          !validOutdoorSpeed(fix.speed!) ||
+          fix.speed! > 0.3 ||
+          fix.speedAccuracy == null ||
+          !fix.speedAccuracy!.isFinite ||
+          fix.speedAccuracy! < 0 ||
+          fix.speedAccuracy! > 0.5) {
+        _coveredExitFixes = 0;
+        _coveredFirstFixUtc = null;
+        _coveredFirstFixCoordinate = null;
+        return;
+      }
+      if (_coveredExitFixes == 0) {
+        _coveredExitFixes = 1;
+        _coveredFirstFixUtc = sample;
+        _coveredFirstFixCoordinate = fix.coordinate;
+        return;
+      }
+      final interval = sample.difference(_coveredFirstFixUtc!);
+      if (interval < const Duration(seconds: 1)) return;
+      if (interval > outdoorFixAge ||
+          fix.coordinate.distanceTo(_coveredFirstFixCoordinate!) > 5) {
+        _coveredFirstFixUtc = sample;
+        _coveredFirstFixCoordinate = fix.coordinate;
+        return;
+      }
+      coveredPairReady = true;
+    }
     // During a gap, reject an ambiguous match to other recorded pieces.
     // Repeated/crossing corridors cannot jump the replay to a later segment.
     if (_inGap && usableOutdoorFix(fix, now, wallTime)) {
@@ -227,7 +353,7 @@ class OutdoorReplay {
                     _oriented(currentRecordedSegment).first.coordinate,
                   ) <=
                   6.5;
-          if (sharedEndpoint) {
+          if (sharedEndpoint && !coveredInProgress) {
             final stationary =
                 fix.accuracy <= 8 &&
                 fix.coordinate.distanceTo(
@@ -248,7 +374,23 @@ class OutdoorReplay {
       }
     }
     _engine.fix(fix, now, wallTime);
-    if (_engine.positionMatched) _inGap = false;
+    if (coveredInProgress) {
+      if (coveredPairReady &&
+          _engine.state == OutdoorReplayState.checkingDirection &&
+          _engine._startObservation != null) {
+        _coveredSeamVerified = true;
+        _coveredSeamAt = now;
+      } else if (!_engine.positionMatched &&
+          (!_coveredSeamVerified ||
+              _engine.state != OutdoorReplayState.checkingDirection)) {
+        revokeCoveredExit();
+        _engine.suspend(OutdoorReplayState.gap);
+      }
+    }
+    if (_engine.positionMatched) {
+      _inGap = false;
+      revokeCoveredExit();
+    }
     final endpoint = _oriented(currentRecordedSegment).last.coordinate;
     if (_engine.positionMatched &&
         usableOutdoorFix(fix, now, wallTime) &&
@@ -269,6 +411,7 @@ class OutdoorReplay {
       // independently recorded piece; its start and direction are verified anew.
       suspend(OutdoorReplayState.gap);
       _index++;
+      revokeCoveredExit();
       _engine = _makeSegment(_indices[_index]);
       _inGap = true;
     }

@@ -5,6 +5,7 @@ import '../ui/guide_live_question.dart';
 import '../ui/guide_scene_action.dart';
 import '../ui/app_theme.dart';
 import '../ui/guide_design.dart';
+import '../ui/guide_recognition_settings.dart';
 import '../ui/guide_recognition_status.dart';
 import '../ui/guide_reading.dart';
 
@@ -1463,11 +1464,13 @@ class _MallGuidancePageState extends State<MallGuidancePage>
           }
         },
       ),
-      repeat: GuideRoundAction(
-        icon: Icons.volume_up,
-        boldLabel: true,
-        label: t('重聽下一步', 'Repeat next instruction'),
-        onPressed: _ending ? null : _repeatGuidance,
+      repeat: GuideRecognitionSettingsAction(
+        settings: settings,
+        sceneConfigured:
+            Theme.of(context).platform == TargetPlatform.iOS &&
+            const bool.fromEnvironment('SCENE_DESCRIPTION_ENABLED'),
+        tripRecognition: () => _recognize,
+        onTripRecognitionChanged: _syncVision,
       ),
       pause: GuideRoundAction(
         boldLabel: true,
@@ -1510,6 +1513,15 @@ class _MallGuidancePageState extends State<MallGuidancePage>
           shrinkWrap: true,
           padding: const EdgeInsets.all(16),
           children: [
+            OutlinedButton(
+              onPressed: _ending
+                  ? null
+                  : () {
+                      Navigator.pop(sheetContext);
+                      if (mounted && !_ending) _repeatGuidance();
+                    },
+              child: Text(t('重聽下一步', 'Repeat next instruction')),
+            ),
             ListenableBuilder(
               listenable: settings,
               builder: (_, _) => WalkingRecognitionControls(

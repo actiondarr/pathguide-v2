@@ -200,7 +200,11 @@ String outdoorDurationLabel(Duration duration, bool english) {
 }
 
 String outdoorTrackLabel(OutdoorTrack track, bool english) =>
-    track.partiallyReplayable
+    track.partiallyReplayable && track.coveredPassages.isNotEmpty
+    ? (english
+          ? 'Recorded GPS sections and covered landmarks retained. GPS gaps remain; any visual continuation requires independent verification.'
+          : '已保留 GPS 路段及有蓋地標。GPS 缺口仍在，相機地標接續須獨立核對。')
+    : track.partiallyReplayable
     ? (english
           ? 'Recorded sections available. Gaps have no recorded directions; repair is optional.'
           : '已錄路段可用。缺口無實錄指引，可選擇補錄。')

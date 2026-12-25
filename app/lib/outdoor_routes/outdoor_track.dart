@@ -4,6 +4,7 @@ import '../navigation/navigation_models.dart';
 import '../route_memory/route_media.dart';
 import '../route_memory/route_package.dart' show RoutePoint;
 import 'outdoor_gap_repair.dart' show OutdoorGapJoin;
+import 'outdoor_covered_passage.dart';
 
 const outdoorFixAge = Duration(seconds: 5);
 const outdoorRecordingLoss = Duration(seconds: 20);
@@ -30,7 +31,15 @@ enum OutdoorMarkKind {
   bypassLeft('向左繞過', 'Go around to the left'),
   bypassRight('向右繞過', 'Go around to the right'),
   audio('錄音', 'Audio'),
-  text('文字', 'Text');
+  text('文字', 'Text'),
+  pedestrianSignal('行人過路燈', 'Pedestrian crossing signal'),
+  zebraCrossing('斑馬線', 'Zebra crossing'),
+  audibleCrossing('有聲行人過路裝置', 'Audible pedestrian crossing device'),
+  crossingRefuge('過路安全島', 'Pedestrian refuge island'),
+  ramp('斜道', 'Ramp'),
+  lift('升降機', 'Lift'),
+  escalator('扶手電梯', 'Escalator'),
+  mtrExit('港鐵站出口', 'MTR station exit');
 
   const OutdoorMarkKind(this.zh, this.en);
   final String zh, en;
@@ -215,8 +224,10 @@ class OutdoorTrack {
     required this.atCapacity,
     Iterable<OutdoorGapJoin> gapRepairs = const [],
     Map<int, DateTime> manualGapConnections = const {},
+    Iterable<OutdoorCoveredPassage> coveredPassages = const [],
   }) : gapRepairs = List.unmodifiable(gapRepairs),
        manualGapConnections = Map.unmodifiable(manualGapConnections),
+       coveredPassages = List.unmodifiable(coveredPassages),
        segments = List.unmodifiable(
          segments.map(List<OutdoorPoint>.unmodifiable),
        ),
@@ -244,6 +255,7 @@ class OutdoorTrack {
   /// is metadata only: no points, marks, measured distance, replayable
   /// section, reverse approval or verified traversal join is created.
   final Map<int, DateTime> manualGapConnections;
+  final List<OutdoorCoveredPassage> coveredPassages;
 
   bool canAnnotateGap(int left) =>
       hasGap &&
@@ -278,6 +290,7 @@ class OutdoorTrack {
       atCapacity: atCapacity,
       gapRepairs: gapRepairs,
       manualGapConnections: updated,
+      coveredPassages: coveredPassages,
     );
   }
 
@@ -324,6 +337,10 @@ class OutdoorTrack {
       for (final mark in marks) mark.point.time,
       for (final speed in speeds) speed.time,
       for (final repair in gapRepairs) repair.endWitnesses.last.time,
+      for (final passage in coveredPassages) ...[
+        ...passage.anchors.map((a) => a.capturedAt),
+        ...passage.exitWitnesses.map((p) => p.time),
+      ],
     ]) {
       if (latest == null || time.isAfter(latest)) latest = time;
     }
@@ -396,6 +413,9 @@ class OutdoorTrack {
       gapRepairs: ((data['gapRepairs'] as List?) ?? const []).map(
         (r) => OutdoorGapJoin.fromMap(r as Map),
       ),
+      coveredPassages: ((data['coveredPassages'] as List?) ?? const []).map(
+        (p) => OutdoorCoveredPassage.fromMap(p as Map),
+      ),
       manualGapConnections: _readManualGapConnections(
         data['manualGapConnections'],
       ),
@@ -423,6 +443,8 @@ class OutdoorTrack {
     'atCapacity': atCapacity,
     if (gapRepairs.isNotEmpty)
       'gapRepairs': gapRepairs.map((r) => r.toMap()).toList(),
+    if (coveredPassages.isNotEmpty)
+      'coveredPassages': coveredPassages.map((p) => p.toMap()).toList(),
     if (manualGapConnections.isNotEmpty)
       'manualGapConnections': [
         for (final left in manualGapConnections.keys.toList()..sort())
@@ -469,6 +491,21 @@ class OutdoorTrack {
           )) {
         throw const FormatException('Invalid gap repair evidence');
       }
+    }
+    if (coveredPassages.length > OutdoorCoveredPassage.maxPassages ||
+        (coveredPassages.isNotEmpty && !hasGap) ||
+        coveredPassages.map((p) => p.id).toSet().length !=
+            coveredPassages.length ||
+        coveredPassages.any(
+          (p) => !p.structurallyValid || p.leftSegment >= originalSegmentCount,
+        )) {
+      throw const FormatException('Invalid covered passages');
+    }
+    final anchors = [for (final p in coveredPassages) ...p.anchors];
+    if (anchors.length > RouteMediaBounds.viewsPerRoute ||
+        anchors.map((a) => a.id).toSet().length != anchors.length ||
+        anchors.map((a) => a.viewId).toSet().length != anchors.length) {
+      throw const FormatException('Invalid covered anchors');
     }
     if (manualGapConnections.entries.any(
       (entry) => !canAnnotateGap(entry.key) || !entry.value.isUtc,

@@ -96,7 +96,8 @@ class GuideRoundAction extends StatelessWidget {
       (compact
           ? switch (label) {
               'Confirm entrance and finish' ||
-              'Confirm entrance and end' => 'End',
+              'Confirm entrance and end' ||
+              'End replay' => 'End',
               'Check entrance or finish' => 'Entry',
               'Repeat next instruction' || 'Repeat next step' => 'Repeat',
               'Repeat arrival message' => 'Repeat arrival',

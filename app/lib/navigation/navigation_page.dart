@@ -11,6 +11,7 @@ import '../ui/guide_live_question.dart';
 import '../ui/guide_scene_action.dart';
 import '../ui/app_theme.dart';
 import '../ui/guide_design.dart';
+import '../ui/guide_recognition_settings.dart';
 import '../ui/guide_start_action.dart';
 import '../ui/guide_recognition_status.dart';
 import '../ui/guide_reading.dart';
@@ -1997,13 +1998,13 @@ class _NavigationPageState extends State<NavigationPage>
           }
         },
       ),
-      repeat: GuideRoundAction(
-        icon: Icons.volume_up,
-        boldLabel: true,
-        label: context.tr(nearby ? '重播到達提示' : '重播下一步'),
-        onPressed: nav.busy || recovery
-            ? null
-            : () => _say(_repeatInstruction()),
+      repeat: GuideRecognitionSettingsAction(
+        settings: widget.settings,
+        sceneConfigured:
+            Theme.of(context).platform == TargetPlatform.iOS &&
+            const bool.fromEnvironment('SCENE_DESCRIPTION_ENABLED'),
+        tripRecognition: () => _recognize,
+        onTripRecognitionChanged: _syncRecognition,
       ),
       pause: GuideRoundAction(
         boldLabel: true,
@@ -2043,6 +2044,36 @@ class _NavigationPageState extends State<NavigationPage>
         shrinkWrap: true,
         padding: const EdgeInsets.all(16),
         children: [
+          ListenableBuilder(
+            listenable: _nav,
+            builder: (_, _) => OutlinedButton(
+              onPressed:
+                  _nav.busy ||
+                      {
+                        NavigationState.paused,
+                        NavigationState.failed,
+                        NavigationState.locationPoor,
+                      }.contains(_nav.state)
+                  ? null
+                  : () {
+                      Navigator.pop(sheetContext);
+                      if (mounted &&
+                          !_nav.busy &&
+                          !{
+                            NavigationState.paused,
+                            NavigationState.failed,
+                            NavigationState.locationPoor,
+                          }.contains(_nav.state)) {
+                        _say(_repeatInstruction());
+                      }
+                    },
+              child: Text(
+                context.tr(
+                  _nav.state == NavigationState.nearby ? '重播到達提示' : '重播下一步',
+                ),
+              ),
+            ),
+          ),
           ListenableBuilder(
             listenable: widget.settings,
             builder: (_, _) => WalkingRecognitionControls(

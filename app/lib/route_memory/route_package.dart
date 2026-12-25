@@ -179,7 +179,8 @@ class RouteDocument {
   static bool validId(String id) =>
       RegExp(r'^[A-Za-z0-9_-]{1,80}$').hasMatch(id);
   bool get compatible =>
-      source == RouteContentSource.outdoor ||
+      (source == RouteContentSource.outdoor &&
+          outdoor!.coveredPassages.isEmpty) ||
       (source == RouteContentSource.synthetic
           ? featureRevision == 'p0-synthetic-v1' &&
                 preprocessRevision == 'none-synthetic'
@@ -240,9 +241,70 @@ class RouteDocument {
           name.length > 120 ||
           nodes.isNotEmpty ||
           edges.isNotEmpty ||
-          views.isNotEmpty ||
           markFailures.isNotEmpty) {
         throw const RouteStoreFailure(RouteProblem.invalid);
+      }
+      final passages = outdoor!.coveredPassages;
+      final anchors = {
+        for (final p in passages)
+          for (final a in p.anchors) a.viewId: a,
+      };
+      if (views.length != anchors.length ||
+          views.map((v) => v.viewId).toSet().length != views.length ||
+          views.map((v) => v.imageSha).toSet().length != views.length ||
+          views.map((v) => v.featureSha).toSet().length != views.length ||
+          (passages.isEmpty && views.isNotEmpty)) {
+        throw const RouteStoreFailure(RouteProblem.invalid);
+      }
+      final indexed = {for (final v in views) v.viewId: v};
+      for (final v in views) {
+        v.validate(id);
+        final anchor = anchors[v.viewId];
+        final saved = DateTime.parse(v.savedAtUtc);
+        if (anchor == null ||
+            anchor.id != v.nodeId ||
+            anchor.capturedAt.millisecondsSinceEpoch !=
+                saved.millisecondsSinceEpoch ||
+            v.featureSha == null ||
+            v.observation['rotationDegrees'] != 90 ||
+            v.observation['cameraHealth'] != 'clear' ||
+            v.observation['viewEpoch'] is! int ||
+            (anchor.headingDegrees != null &&
+                !((v.observation['stationaryHostSeconds'] is num) &&
+                    (v.observation['capturedHostSeconds'] as num) >=
+                        (v.observation['stationaryHostSeconds'] as num) &&
+                    (v.observation['capturedHostSeconds'] as num) -
+                            (v.observation['stationaryHostSeconds'] as num) <=
+                        0.30))) {
+          throw const RouteStoreFailure(RouteProblem.invalid);
+        }
+      }
+      for (final p in passages) {
+        CapturedRouteView? previous;
+        for (final a in p.anchors) {
+          final v = indexed[a.viewId]!;
+          final fields = v.observation;
+          if (previous != null) {
+            final before = previous.observation;
+            if ([
+              'routeVersion',
+              'session',
+              'generation',
+              'clockEpoch',
+              'captureClockId',
+            ].any(
+              (key) =>
+                  fields[key] != before[key] ||
+                  (fields['sequence'] as int) <= (before['sequence'] as int) ||
+                  (fields['viewEpoch'] as int) < (before['viewEpoch'] as int) ||
+                  (fields['capturedHostSeconds'] as num) <=
+                      (before['capturedHostSeconds'] as num),
+            )) {
+              throw const RouteStoreFailure(RouteProblem.invalid);
+            }
+          }
+          previous = v;
+        }
       }
       return;
     }
@@ -410,12 +472,17 @@ class RouteDocument {
         }
       : outdoor != null
       ? {
-          'schemaVersion': 9,
+          'schemaVersion': outdoor!.coveredPassages.isEmpty ? 9 : 11,
           'source': source.name,
           'direction': 'recorded',
           'id': id,
           'name': name,
           'outdoor': outdoor!.toMap(),
+          if (outdoor!.coveredPassages.isNotEmpty) ...{
+            'featureRevision': featureRevision,
+            'preprocessRevision': preprocessRevision,
+            'views': [for (final view in views) view.toMap()],
+          },
         }
       : {
           'schemaVersion': source == RouteContentSource.synthetic
@@ -510,9 +577,14 @@ class RouteDocument {
         ],
       );
     }
-    if (schema == 9 &&
+    if ((schema == 9 || schema == 11) &&
         v['source'] == 'outdoor' &&
         v['direction'] == 'recorded') {
+      final track = OutdoorTrack.fromMap(v['outdoor'] as Map);
+      if ((schema == 11) != track.coveredPassages.isNotEmpty ||
+          (schema == 9 && v.containsKey('views'))) {
+        throw const RouteStoreFailure(RouteProblem.invalid);
+      }
       return RouteDocument(
         id: v['id'] as String,
         name: v['name'] as String,
@@ -520,7 +592,22 @@ class RouteDocument {
         nodes: const [],
         edges: const [],
         source: RouteContentSource.outdoor,
-        outdoor: OutdoorTrack.fromMap(v['outdoor'] as Map),
+        outdoor: track,
+        views: schema == 11
+            ? (v['views'] as List)
+                  .map(
+                    (e) => CapturedRouteView.fromMap(
+                      Map<String, dynamic>.from(e as Map),
+                    ),
+                  )
+                  .toList()
+            : const [],
+        featureRevision: schema == 11
+            ? v['featureRevision'] as String
+            : 'p0-synthetic-v1',
+        preprocessRevision: schema == 11
+            ? v['preprocessRevision'] as String
+            : 'none-synthetic',
       );
     }
     final hasFloorEvidence = [3, 4, 5, 6, 7, 8].contains(schema);

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../navigation/navigation_models.dart';
+import '../route_memory/route_package.dart';
 import 'outdoor_gap_repair.dart';
 import 'outdoor_route_overview.dart';
 import 'outdoor_route_page_state.dart';
@@ -23,11 +24,15 @@ class OutdoorGapRepairPage extends OutdoorRoutePage {
     required this.leftSegment,
     required this.sourceName,
     this.openStore,
+    this.sourceEntry,
+    this.sourceSnapshot,
   });
 
   final OutdoorTrack original;
   final int leftSegment;
   final String sourceName;
+  final RouteLibraryEntry? sourceEntry;
+  final RouteSnapshot? sourceSnapshot;
   final Future<OutdoorRouteStore> Function()? openStore;
 
   @override
@@ -52,7 +57,9 @@ class _OutdoorGapRepairPageState
       if (prefix.length + character.length + suffix.length > 120) break;
       prefix += character;
     }
-    _name.text = prefix + suffix;
+    _name.text = widget.sourceSnapshot == null
+        ? prefix + suffix
+        : widget.sourceName;
   }
 
   String get _status => switch (_session?.phase) {
@@ -71,8 +78,12 @@ class _OutdoorGapRepairPageState
               'The repair exceeds recording limits. The original is unchanged.',
             )
           : tr(
-              '已錄得獨立補錄路段及兩端定位證據。確認後另存副本；仍需在重行時重新核對各路段。',
-              'An independent bridge and both endpoint checks were recorded. Save a separate copy after review; replay still rechecks each section.',
+              widget.sourceSnapshot != null
+                  ? '已錄得獨立補錄路段及兩端定位證據。確認後保存新版本；原版本保留。'
+                  : '已錄得獨立補錄路段及兩端定位證據。確認後另存副本；仍需在重行時重新核對各路段。',
+              widget.sourceSnapshot != null
+                  ? 'Recorded an independent bridge and endpoint checks. Save a new version; the original remains.'
+                  : 'An independent bridge and both endpoint checks were recorded. Save a separate copy after review; replay still rechecks each section.',
             ),
     OutdoorGapRepairPhase.failed => tr(
       '未能取得連續實錄或足夠兩端定位證據。今次唔會接合或覆寫原路線；可以重新嘗試。',
@@ -88,7 +99,10 @@ class _OutdoorGapRepairPageState
     if (_active ||
         _saving ||
         !foreground ||
-        !OutdoorGapRepairSession.canRepair(widget.original, widget.leftSegment)) {
+        !OutdoorGapRepairSession.canRepair(
+          widget.original,
+          widget.leftSegment,
+        )) {
       return;
     }
     setState(() {
@@ -178,7 +192,10 @@ class _OutdoorGapRepairPageState
     });
     try {
       final store = await (widget.openStore ?? OutdoorRouteStore.open)();
-      final snapshot = await store.save(_id, name, repaired);
+      final entry = widget.sourceEntry, source = widget.sourceSnapshot;
+      final snapshot = entry != null && source != null
+          ? await store.saveRevision(entry, source, repaired, name: name)
+          : await store.save(_id, name, repaired);
       if (!mounted) return;
       Navigator.pop(context, snapshot.document.id);
     } catch (_) {
@@ -186,7 +203,7 @@ class _OutdoorGapRepairPageState
         setState(() {
           _saving = false;
           _error = tr(
-            '未能另存副本，補錄暫留供重試。原路線未改。',
+            '未能保存，補錄暫留供重試。原路線未改。',
             'Could not save the copy. Evidence is retained for retry; original unchanged.',
           );
         });
@@ -296,16 +313,22 @@ class _OutdoorGapRepairPageState
                 TextField(
                   controller: _name,
                   maxLength: 120,
-                  enabled: !_saving,
+                  enabled: !_saving && widget.sourceSnapshot == null,
                   decoration: InputDecoration(
-                    labelText: tr('另存路線副本名稱', 'Route copy name'),
+                    labelText: widget.sourceSnapshot != null
+                        ? tr('原路線名稱', 'Original route name')
+                        : tr('另存路線副本名稱', 'Route copy name'),
                   ),
                 ),
                 if (_error != null)
                   Semantics(liveRegion: true, child: Text(_error!)),
                 FilledButton(
                   onPressed: _saving ? null : _save,
-                  child: Text(tr('確認並另存副本', 'Confirm and save a copy')),
+                  child: Text(
+                    widget.sourceSnapshot != null
+                        ? tr('確認並保存新版本', 'Confirm and save new version')
+                        : tr('確認並另存副本', 'Confirm and save a copy'),
+                  ),
                 ),
               ],
             ],

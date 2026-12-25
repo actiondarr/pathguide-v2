@@ -410,6 +410,7 @@ class _MallReturnPageState extends State<MallReturnPage> {
                         OutdoorReplayPage(
                           settings: widget.settings,
                           snapshot: snapshot,
+                          coveredStore: _outdoor,
                           direction: OutdoorReplayDirection.reverse,
                           startImmediately: true,
                           refreshReverseApproval: refresh,

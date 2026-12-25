@@ -22,6 +22,8 @@ import 'package:pathguide/vision/pilot_frame_capabilities.dart';
 import 'package:pathguide/vision/platform_vision.dart'
     show dualModelTrialEnabled;
 
+import 'support/h5_runtime_controls.dart';
+
 void main() {
   late Directory models;
   final modelFixtureAssets = <String, ByteData>{};
@@ -327,17 +329,20 @@ void main() {
   }
 
   Future<void> openControls(WidgetTester tester) async {
+    if (find.byTooltip('辨識設定').evaluate().isNotEmpty) {
+      await h5OpenAndClose(tester);
+    }
     await tester.tap(find.byKey(const ValueKey('vision-settings-button')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('重播目前結果'), findsOneWidget);
+    expect(find.text('重聽目前辨識結果'), findsOneWidget);
   }
 
   Future<void> closeControls(WidgetTester tester) async {
     await tester.tap(find.byTooltip('關閉更多操作'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('重播目前結果'), findsNothing);
+    expect(find.text('重聽目前辨識結果'), findsNothing);
   }
 
   DetectionBoxPainter painter(WidgetTester tester) => tester
@@ -1748,7 +1753,7 @@ void main() {
       Future<void> replay(String expected) async {
         await openControls(tester);
         speechCalls.clear();
-        await tester.tap(find.text('重播目前結果'));
+        await tester.tap(find.text('重聽目前辨識結果'));
         await flushAsync(tester);
         expect(
           speechCalls.lastWhere((c) => c.method == 'speak').arguments,
@@ -1866,7 +1871,7 @@ void main() {
       );
       speechCalls.clear();
       await openControls(tester);
-      await tester.tap(find.text('重播目前結果'));
+      await tester.tap(find.text('重聽目前辨識結果'));
       await flushAsync(tester);
       expect(
         speechCalls.where(
@@ -1919,14 +1924,14 @@ void main() {
     await openControls(tester);
     await capture(tester, 'recognition-more');
     speechCalls.clear();
-    await tester.tap(find.text('重播目前結果'));
+    await tester.tap(find.text('重聽目前辨識結果'));
     await flushAsync(tester);
     expect(
       speechCalls.lastWhere((c) => c.method == 'speak').arguments,
       startsWith('模擬結果：辨識到：'),
     );
     await tester.pumpAndSettle();
-    expect(find.text('重播目前結果'), findsNothing);
+    expect(find.text('重聽目前辨識結果'), findsNothing);
     await tester.tap(find.text('暫停辨識'));
     await flushAsync(tester);
     expect(painter(tester).mapped, isEmpty);
@@ -1974,7 +1979,7 @@ void main() {
     expect(speechCalls.where((c) => c.method == 'speak'), isEmpty);
     messages.clear();
     await openControls(tester);
-    await tester.tap(find.text('重播目前結果'));
+    await tester.tap(find.text('重聽目前辨識結果'));
     await flushAsync(tester);
     final announcements = messages.whereType<Map>().where(
       (m) => m['type'] == 'announce',
@@ -2415,4 +2420,51 @@ void main() {
       await close(tester);
     },
   );
+  for (final compact in [false, true]) {
+    testWidgets(
+      'H5 actual primary recognition settings accessible ($compact)',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = compact
+            ? const Size(320, 568)
+            : const Size(430, 932);
+        tester.platformDispatcher.textScaleFactorTestValue = compact ? 2 : 1;
+        addTearDown(() {
+          tester.view.reset();
+          tester.platformDispatcher.clearTextScaleFactorTestValue();
+        });
+        await start(tester, initialSection: AppSection.explore);
+        questionFrame(.25);
+        await flushAsync(tester);
+        final action = find.byTooltip('辨識設定');
+        expect(action.hitTestable(), findsOneWidget);
+        await capture(
+          tester,
+          'h5-standalone-${compact ? 'compact' : 'normal'}',
+        );
+        final before = List<String>.of(visionCalls);
+        await tester.tap(action);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('runtime-object-speech')),
+          findsOneWidget,
+        );
+        expect(find.text('本次自動播報'), findsOneWidget);
+        expect(find.text('顯示物件標籤'), findsOneWidget);
+        final done = find.byKey(const ValueKey('runtime-recognition-done'));
+        expect(done.hitTestable(), findsOneWidget);
+        await capture(
+          tester,
+          'h5-standalone-modal-${compact ? 'compact' : 'normal'}',
+        );
+        await tester.tap(done);
+        await tester.pumpAndSettle();
+        expect(visionCalls.take(before.length), orderedEquals(before));
+        expect(visionCalls.skip(before.length), everyElement('status'));
+        expect(action.hitTestable(), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await close(tester);
+      },
+    );
+  }
 }

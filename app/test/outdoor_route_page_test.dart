@@ -20,6 +20,8 @@ import 'package:pathguide/ui/app_shell.dart';
 import 'package:pathguide/vision/detection.dart';
 import 'package:pathguide/vision/vision_source.dart';
 
+import 'support/h5_runtime_controls.dart';
+
 import 'recognition_session_test.dart' as camera_fixture;
 
 import 'outdoor_route_fixtures.dart';
@@ -71,7 +73,15 @@ class TestStore implements OutdoorRouteStore {
   RouteSnapshot? snapshot;
 
   @override
-  Future<RouteSnapshot> save(String id, String name, OutdoorTrack track) async {
+  Future<RouteSnapshot> save(
+    String id,
+    String name,
+    OutdoorTrack track, {
+    List<CapturedRouteView> views = const [],
+    Map<String, List<int>> media = const {},
+  }) async {
+    expect(views, isEmpty);
+    expect(media, isEmpty);
     if (++writes == 1) throw const RouteStoreFailure(RouteProblem.io);
     return snapshot = RouteSnapshot(
       RouteDocument(
@@ -270,10 +280,7 @@ void main() {
       await t.pump(const Duration(milliseconds: 400));
       expect(find.byType(MallPage), findsOneWidget);
       expect(
-        find.descendant(
-          of: find.byType(MallPage),
-          matching: find.text('商場導航'),
-        ),
+        find.descendant(of: find.byType(MallPage), matching: find.text('商場導航')),
         findsOneWidget,
       );
       expect(find.text('錄製新路線'), findsNothing);
@@ -416,6 +423,7 @@ void main() {
       seconds = 10;
       await t.pump(const Duration(seconds: 10));
       expect(announcements.length, afterOpen);
+      await tap('其他路標');
       await tap('左前方');
       seconds = 15;
       await t.pump(const Duration(seconds: 5));
@@ -427,7 +435,10 @@ void main() {
       expect(find.bySemanticsLabel(RegExp('路標 2')), findsOneWidget);
       expect(find.bySemanticsLabel(RegExp('速度暫未能確定')), findsOneWidget);
       expect(find.text('加路標'), findsNothing);
-      expect(find.text('左前方').hitTestable(), findsOneWidget);
+      await tap('其他路標');
+      expect(find.text('左前方'), findsOneWidget);
+      await tap('取消');
+      expect(find.text('其他路標').hitTestable(), findsOneWidget);
       expect(find.bySemanticsLabel('撤銷上個路標'), findsOneWidget);
       await tap('撤銷');
       expect(announcements.last, '已撤銷上個路標，台階。');
@@ -492,7 +503,18 @@ void main() {
       t.takeAnnouncements();
       await tap('暫停');
       expect(t.takeAnnouncements().single.message, contains('原地繼續'));
-      expect(find.text('台階'), findsNothing);
+      expect(find.text('台階').hitTestable(), findsOneWidget);
+      expect(
+        t
+            .widget<FilledButton>(
+              find.ancestor(
+                of: find.text('台階'),
+                matching: find.byType(FilledButton),
+              ),
+            )
+            .onPressed,
+        isNull,
+      );
       seconds = 30;
       await tap('原地繼續');
       expect(t.takeAnnouncements().single.message, contains('未恢復錄製'));
@@ -565,17 +587,17 @@ void main() {
       await t.pump();
       await captureG15(t, 'g111-u5-outdoor-compact-en');
       await tap('Pause');
-      await tap('Resume in place');
+      await tap('Resume here');
       await tap('Cancel check');
       expect(location.stops, 2);
-      await tap('Resume in place');
+      await tap('Resume here');
       seconds += 15;
       await t.pump(const Duration(seconds: 15));
       await t.pumpAndSettle();
       expect(speech.spoken.last, contains('Still paused'));
       expect(location.stops, 3);
       expect(location.awake.last, isFalse);
-      await tap('Finish and review recording');
+      await tap('Finish');
       expect(speech.spoken.last, contains('Ready to trial'));
       expect(find.text('Save route').hitTestable(), findsOneWidget);
       await captureG15(t, 'g111-u5-outdoor-review-en');
@@ -678,6 +700,8 @@ void main() {
       await t.pump();
       final mapBounds = t.getRect(find.byType(OutdoorRecordingMap));
       expect(mapBounds.height, greaterThan(150));
+      await t.tap(find.text('其他路標'));
+      await t.pumpAndSettle();
       final mark = find.text('向右繞過');
       await t.ensureVisible(mark);
       await t.pumpAndSettle();
@@ -685,9 +709,9 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('已加路標，向右繞過。'), findsOneWidget);
       expect(find.text('暫停').hitTestable(), findsOneWidget);
-      expect(find.text('結束錄製並覆核').hitTestable(), findsOneWidget);
+      expect(find.text('完成').hitTestable(), findsOneWidget);
       await captureG15(t, 'g111-u5-outdoor-compact-zh');
-      await t.tap(find.text('結束錄製並覆核'));
+      await t.tap(find.text('完成'));
       await t.pumpAndSettle();
       expect(find.text('保存路線').hitTestable(), findsOneWidget);
       await captureG15(t, 'g111-u5-outdoor-review-zh');
@@ -861,12 +885,13 @@ void main() {
         await go(1, 0, 0, 90);
         await go(5, 8, 0, 90);
         await go(11, 22, 0, 90);
-        final repeat = find.text('重聽下一步');
-        await t.tap(repeat);
+        await h5OpenAndClose(t);
+        Future<void> repeat() => h5Repeat(t, '重聽下一步');
+        await repeat();
         await t.pumpAndSettle();
         expect(speech.spoken.last, contains('米後左轉'));
         await go(17, 30, 5, 0);
-        await t.tap(repeat);
+        await repeat();
         await t.pumpAndSettle();
         expect(speech.spoken.last, isNot(contains('左轉')));
         expect(speech.spoken.last, contains('已錄路線剩餘約'));
@@ -880,13 +905,13 @@ void main() {
         await t.ensureVisible(close);
         await t.tap(close);
         await t.pumpAndSettle();
-        await t.tap(repeat);
+        await repeat();
         await t.pumpAndSettle();
         expect(speech.spoken.last, isNot(contains('已錄路線剩餘約')));
         expect(settings.navigationDetail, NavigationDetail.concise);
         expect(starts, 1);
         time = 27;
-        await t.tap(repeat);
+        await repeat();
         await t.pumpAndSettle();
         expect(speech.spoken.last, contains('定位暫時不足'));
         if (authorized) {
@@ -1247,9 +1272,11 @@ void main() {
       await tap('Open recorder');
       location.events.add(fix(0, 0, 0, speed: null));
       await t.pump();
+      await tap('其他路標');
       await tap('文字');
       await t.enterText(find.byType(TextField), '台階旁有欄杆');
       await tap('加文字路標');
+      await tap('其他路標');
       await tap('錄音');
       expect(methods, isEmpty);
       await tap('開始錄音');

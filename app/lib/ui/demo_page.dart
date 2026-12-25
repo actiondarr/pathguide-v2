@@ -42,6 +42,7 @@ import '../vision/vision_source.dart';
 import '../vision/result_summary.dart';
 import 'app_theme.dart';
 import 'guide_design.dart';
+import 'guide_recognition_settings.dart';
 import 'guide_recognition_status.dart';
 import '../account/account_ui.dart';
 import '../photos/photo_ui.dart';
@@ -1567,10 +1568,42 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
                 }
               : null,
         ),
-        repeat: GuideRoundAction(
-          icon: Icons.volume_up,
-          label: english ? 'Repeat' : '重聽',
-          onPressed: _sourceReady ? _readCurrentResult : null,
+        repeat: GuideRecognitionSettingsAction(
+          settings: widget.settings,
+          sceneConfigured: _sceneFeature,
+          onOpen: () {
+            _controlsOpen = true;
+            _stopSpeech();
+          },
+          onClose: () {
+            _controlsOpen = false;
+            _announcer.reset();
+          },
+          sessionControls: (_) => StatefulBuilder(
+            builder: (_, refresh) => Column(
+              children: [
+                SwitchListTile(
+                  title: Text(
+                    english ? 'Automatic speech for this session' : '本次自動播報',
+                  ),
+                  value: _speakEnabled,
+                  onChanged: (value) {
+                    setState(() => _speakEnabled = value);
+                    if (!value) _stopSpeech();
+                    refresh(() {});
+                  },
+                ),
+                SwitchListTile(
+                  title: Text(english ? 'Show object labels' : '顯示物件標籤'),
+                  value: _showLabels,
+                  onChanged: (value) {
+                    setState(() => _showLabels = value);
+                    refresh(() {});
+                  },
+                ),
+              ],
+            ),
+          ),
         ),
         pause: GuideRoundAction(
           key: const ValueKey('recognition-start-pause'),
@@ -1886,7 +1919,11 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
                               ? () => Navigator.of(sheetContext).pop(true)
                               : null,
                           icon: const Icon(Icons.replay_rounded),
-                          label: const AppText('重播目前結果'),
+                          label: Text(
+                            widget.settings.language == AppLanguage.english
+                                ? 'Repeat current recognition result'
+                                : '重聽目前辨識結果',
+                          ),
                         ),
                         if (_photos != null) ...[
                           const SizedBox(height: 12),

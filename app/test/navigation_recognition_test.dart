@@ -6,6 +6,8 @@ import 'package:pathguide/settings/app_settings.dart';
 import 'package:pathguide/vision/detection.dart';
 import 'package:pathguide/vision/vision_source.dart';
 
+import 'support/h5_runtime_controls.dart';
+
 import 'navigation_test.dart' as fixture;
 import 'recognition_session_test.dart' as vision;
 import 'support/g15_capture.dart';
@@ -87,8 +89,7 @@ void main() {
       findsOneWidget,
     );
     await captureG15(tester, 'u2-outdoor-expired');
-    await tester.tap(find.text('重播下一步'));
-    await tester.pumpAndSettle();
+    await h5Repeat(tester, '重播下一步');
     expect(speaker.words.last, contains('距離下一步'));
     await tester.runAsync(() async {
       await nav.pause();

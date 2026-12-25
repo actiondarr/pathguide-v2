@@ -10,6 +10,8 @@ import 'package:pathguide/navigation/navigation_page.dart';
 import 'package:pathguide/settings/app_settings.dart';
 import 'package:pathguide/vision/vision_source.dart';
 
+import 'support/h5_runtime_controls.dart';
+
 import 'captured_route_store_test.dart' show TestVault;
 import 'mall_page_test.dart' show tapLabel, waitFor, openPositionMenu;
 import 'navigation_phase_b_test.dart' show controller;
@@ -231,7 +233,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(transfers, isEmpty);
         expect(speaker.words.last, contains(plan.summary));
-        await tapLabel(tester, '重播到達提示');
+        await h5Repeat(tester, '重播到達提示');
         expect(speaker.words.last, contains('接續室內導航'));
         expect(camera.events.hasListener, isTrue);
         expect(camera.disposed, 0);

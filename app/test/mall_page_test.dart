@@ -18,6 +18,8 @@ import 'package:pathguide/vision/camera_health.dart';
 import 'package:pathguide/vision/detection.dart';
 import 'package:pathguide/vision/vision_source.dart';
 
+import 'support/h5_runtime_controls.dart';
+
 import 'captured_route_store_test.dart' show TestVault;
 import 'recognition_session_test.dart' as vision;
 import 'route_camera_fixture.dart';
@@ -1058,9 +1060,10 @@ void main() {
       await tester.pump(const Duration(seconds: 4));
       expect(askEnabled(), isFalse);
       final semantics = tester.ensureSemantics();
-      for (final label in ['重聽下一步', '暫停室內導航']) {
+      for (final label in ['辨識設定', '暫停室內導航']) {
         expect(find.bySemanticsLabel(label), findsOneWidget);
       }
+      await h5OpenAndClose(tester);
       final original = native.current;
       for (var i = 0; i < 10; i++) {
         final old = detectors.last;
@@ -1100,8 +1103,8 @@ void main() {
       detectors.last.events.add(bin);
       await tester.pumpAndSettle();
       expect(find.textContaining('垃圾桶'), findsOneWidget);
-      // The repeat control now remains visible in the shared camera footer.
-      expect(find.text('重聽下一步').hitTestable(), findsOneWidget);
+      // Recognition settings remain fixed in the shared camera footer.
+      expect(find.byTooltip('辨識設定').hitTestable(), findsOneWidget);
 
       Future<void> frame(int reference, int steps) async {
         final expected = compared + 1;
@@ -1146,7 +1149,7 @@ void main() {
       expect(preferences.objectSpeech, isFalse);
       expect(detectors.last.disposed, 0);
       await tapLabel(tester, '關閉');
-      await tapLabel(tester, '重聽下一步');
+      await h5Repeat(tester, '重聽下一步');
       expect(announcements.last, contains('沿已錄通道直行'));
       expect(announcements.last, isNot(contains('開始去')));
       expect(native.current, same(original));
@@ -1169,15 +1172,15 @@ void main() {
       expect(detectors.last.disposed, 0);
       expect(native.current, same(original));
       expect(native.calls.where((m) => m == 'start'), hasLength(1));
-      expect(find.text('重聽下一步').hitTestable(), findsOneWidget);
+      expect(find.byTooltip('辨識設定').hitTestable(), findsOneWidget);
       final beforeRepeat = announcements.length;
-      await tapLabel(tester, '重聽下一步');
+      await h5Repeat(tester, '重聽下一步');
       expect(announcements.length, beforeRepeat + 1);
       expect(announcements.last, '到 KFC 分叉，喺呢度右轉。');
       await frame(99, 9); // A fresh image that matches none of the saved poses.
       expect(announcements.last, contains('方向提示已暫停'));
       final beforeLostRepeat = announcements.length;
-      await tapLabel(tester, '重聽下一步');
+      await h5Repeat(tester, '重聽下一步');
       expect(announcements.length, beforeLostRepeat + 1);
       expect(announcements.last, contains('等候重新辨認'));
       expect(announcements.last, contains('重新辨認位置'));
@@ -1227,7 +1230,7 @@ void main() {
       native.sendEvent('paused');
       await waitFor(tester, find.text('重新定位並繼續'));
       expect(announcements.last, contains('方向提示已暫停'));
-      await tapLabel(tester, '重聽下一步');
+      await h5Repeat(tester, '重聽下一步');
       expect(detectors.last.disposed, 1);
       expect(find.bySemanticsLabel('重新定位並繼續'), findsOneWidget);
       expect(find.bySemanticsLabel('結束導航'), findsOneWidget);
@@ -1272,7 +1275,7 @@ void main() {
       final resume = announcements.last;
       expect(resume, contains('按「重新定位並繼續」'));
       expect(resume, isNot(contains('右轉')));
-      await tapLabel(tester, '重聽下一步');
+      await h5Repeat(tester, '重聽下一步');
       await tester.pumpAndSettle();
       expect(announcements.length, beforeClosingHelp + 2);
       expect(announcements.last, resume);

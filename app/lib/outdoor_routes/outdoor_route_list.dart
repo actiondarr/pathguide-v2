@@ -453,12 +453,12 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
                 }
                 prefix += character;
               }
-              final copy = await _store!.save(
-                manualCopyId!,
-                prefix + suffix,
-                edited,
-              );
-              if (copy.document.id != manualCopyId ||
+              final hybrid = original.coveredPassages.isNotEmpty;
+              final copy = hybrid
+                  ? await _store!.saveRevision(latest, actual, edited)
+                  : await _store!.save(manualCopyId!, prefix + suffix, edited);
+              if (copy.document.id !=
+                      (hybrid ? actual.document.id : manualCopyId) ||
                   copy.reverseApproval != null ||
                   jsonEncode(copy.document.outdoor?.toMap()) !=
                       jsonEncode(edited.toMap())) {
@@ -468,10 +468,15 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
                     content: Text(
-                      tr(
-                        '已另存接駁註記副本，原路線不變。返回列表可查看。',
-                        'Continuity note copy saved; the original is unchanged. Return to the list to view it.',
-                      ),
+                      hybrid
+                          ? tr(
+                              '已保存接駁註記新版本，原實錄版本仍保留。',
+                              'Continuity note version saved; original recording version retained.',
+                            )
+                          : tr(
+                              '已另存接駁註記副本，原路線不變。返回列表可查看。',
+                              'Continuity note copy saved; the original is unchanged. Return to the list to view it.',
+                            ),
                     ),
                   ),
                 );
@@ -492,6 +497,12 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
                       original: track,
                       leftSegment: left,
                       sourceName: snapshot.displayName,
+                      sourceEntry: track.coveredPassages.isEmpty
+                          ? null
+                          : approvalEntry,
+                      sourceSnapshot: track.coveredPassages.isEmpty
+                          ? null
+                          : snapshot,
                       openStore: () async => _store!,
                     ),
                   ),
@@ -501,10 +512,15 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       content: Text(
-                        tr(
-                          '已另存補錄副本，原路線不變。返回列表可查看。',
-                          'Repair copy saved; the original is unchanged. Return to the list to view it.',
-                        ),
+                        track.coveredPassages.isNotEmpty
+                            ? tr(
+                                '已保存補錄新版本，原實錄版本仍保留。',
+                                'Repair version saved; original recording version retained.',
+                              )
+                            : tr(
+                                '已另存補錄副本，原路線不變。返回列表可查看。',
+                                'Repair copy saved; the original is unchanged. Return to the list to view it.',
+                              ),
                       ),
                     ),
                   );
@@ -584,6 +600,10 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
                 openStore: () async => _store!,
                 resumeDraft: outdoor,
                 resumeName: snapshot.displayName,
+                resumeEntry: outdoor.coveredPassages.isEmpty ? null : entry,
+                resumeSnapshot: outdoor.coveredPassages.isEmpty
+                    ? null
+                    : snapshot,
               ),
             ),
           );
@@ -660,6 +680,7 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
               OutdoorReplayPage(
                 settings: widget.settings,
                 snapshot: snapshot,
+                coveredStore: _store,
                 direction: direction,
                 refreshReverseApproval:
                     direction == OutdoorReplayDirection.reverse

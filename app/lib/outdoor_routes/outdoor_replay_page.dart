@@ -3,6 +3,7 @@ import 'dart:async';
 import '../ui/guide_live_question.dart';
 import '../ui/app_theme.dart';
 import '../ui/guide_design.dart';
+import '../ui/guide_recognition_settings.dart';
 import '../ui/guide_start_action.dart';
 import '../ui/guide_recognition_status.dart';
 import '../ui/guide_reading.dart';
@@ -37,6 +38,22 @@ import 'outdoor_replay.dart';
 import '../ui/screen_reader.dart';
 import 'outdoor_route_page_state.dart';
 import 'outdoor_track.dart';
+import 'outdoor_covered_passage.dart';
+import 'outdoor_covered_localizer.dart';
+import 'outdoor_route_store.dart';
+import '../mall/mall_camera.dart';
+import '../mall/mall_navigation.dart';
+import '../route_memory/route_observation_source.dart';
+import '../route_memory/encrypted_route_store.dart';
+
+enum _CoveredNotice {
+  verifyEntry,
+  unverified,
+  cameraInterrupted,
+  unavailable,
+  exitWaiting,
+  direction,
+}
 
 class OutdoorReplayPage extends OutdoorRoutePage {
   const OutdoorReplayPage({
@@ -53,6 +70,8 @@ class OutdoorReplayPage extends OutdoorRoutePage {
     this.startImmediately = false,
     this.direction = OutdoorReplayDirection.forward,
     this.refreshReverseApproval,
+    this.coveredStore,
+    this.coveredVisionFactory,
   });
 
   final RouteSnapshot snapshot;
@@ -62,6 +81,8 @@ class OutdoorReplayPage extends OutdoorRoutePage {
   final bool startImmediately;
   final OutdoorReplayDirection direction;
   final Future<RouteSnapshot?> Function()? refreshReverseApproval;
+  final OutdoorRouteStore? coveredStore;
+  final VisionSource Function(RouteObjectFeed)? coveredVisionFactory;
 
   @override
   State<OutdoorReplayPage> createState() => _OutdoorReplayPageState();
@@ -237,7 +258,15 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     detail: () => settings.sceneDetail,
   )..addListener(_refresh);
   late final _vision = RecognitionSession(
-    createSource: widget.visionFactory ?? PlatformVision.new,
+    createSource: () {
+      final camera = _coveredCamera;
+      if (camera != null) {
+        final feed = camera.objectFeed();
+        return widget.coveredVisionFactory?.call(feed) ??
+            PlatformVision(routeFeed: feed);
+      }
+      return (widget.visionFactory ?? PlatformVision.new)();
+    },
     announcer: Announcer(
       speaker: _voice.channel(SpeechChannel.environment),
       minSpeakScore: settings.speakThreshold,
@@ -257,6 +286,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       !_confirmingExit &&
       _replay != null &&
       _replay!.state != OutdoorReplayState.paused &&
+      !(_coveredActive && _replay!.state == OutdoorReplayState.permission) &&
       _replay!.state != OutdoorReplayState.arrived;
 
   @override
@@ -367,7 +397,437 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     }
   }
 
+  MallCamera? _coveredCamera;
+  OutdoorCoveredLocalizer? _coveredLocalizer;
+  OutdoorCoveredPassage? _coveredPassage;
+  Map<String, Uint8List> _coveredReferences = {}, _coveredImages = {};
+  bool _coveredPolling = false, _coveredTransition = false;
+  int _coveredEpoch = 0;
+  String? _coveredStatus;
+  _CoveredNotice? _coveredNotice;
+  int _coveredNoticeEpoch = 0;
+  bool _coveredVersionInvalid = false;
+  Future<void>? _coveredStopping;
+  RouteSceneFeed? _coveredSceneFeed;
+  RouteKeyframe? _coveredExitFrame;
+  Duration? _coveredExitAt;
+  OutdoorRouteStore? _coveredStore;
+  BoundOutdoorMedia? _coveredBinding;
+  Future<bool> _coveredRevisionCurrent(OutdoorRouteStore store) async {
+    final binding = _coveredBinding;
+    return binding != null && await store.store.isBoundOutdoorCurrent(binding);
+  }
+
+  bool get _coveredActive => _replay?.coveredInProgress == true;
+
+  Future<void> _endCovered() {
+    final pending = _coveredStopping;
+    if (pending != null) return pending;
+    final camera = _coveredCamera;
+    ++_coveredEpoch;
+    _coveredLocalizer = null;
+    _coveredPassage = null;
+    _coveredReferences = {};
+    _coveredImages = {};
+    _clearCoveredNotice();
+    _coveredBinding = null;
+    _coveredStore = null;
+    _coveredExitFrame = null;
+    _coveredExitAt = null;
+    // Feed/model initialization is optional and never owns the route camera.
+    // Invalidate it synchronously. RecognitionSession serializes any later
+    // direct-camera acquisition behind the canceled generation; the exact
+    // route owner is released independently, even if an old loader is pending.
+    unawaited(_stopScene().catchError((Object _) {}));
+    unawaited(_vision.setRunning(false).catchError((Object _) {}));
+    if (_coveredPolling) {
+      unawaited(
+        _navigation
+            .invokeMethod<void>('cancelStartHeading')
+            .catchError((Object _) {}),
+      );
+    }
+    final task = () async {
+      if (camera != null) {
+        final stopped = await camera.stop();
+        // Never attempt another lease if native release is unconfirmed.
+        if (!stopped) return;
+        camera.dispose();
+        if (identical(_coveredCamera, camera)) _coveredCamera = null;
+      }
+    }();
+    _coveredStopping = task;
+    return task.whenComplete(() => _coveredStopping = null);
+  }
+
+  Future<void> _startCovered() async {
+    if (_coveredTransition ||
+        _coveredStopping != null ||
+        !_active ||
+        !_coveredActive) {
+      return;
+    }
+    final passage = _replay?.coveredPassage;
+    if (passage == null) return;
+    _coveredTransition = true;
+    final epoch = ++_coveredEpoch;
+    bool current() =>
+        mounted &&
+        _active &&
+        _coveredActive &&
+        _coveredEpoch == epoch &&
+        identical(_replay?.coveredPassage, passage);
+    try {
+      await _stopScene();
+      await _vision.setRunning(false);
+      if (!current()) return;
+      final document = widget.snapshot.document;
+      final all = <String, Uint8List>{}, images = <String, Uint8List>{};
+      final store = widget.coveredStore ?? await OutdoorRouteStore.open();
+      final binding = await store.store.readBoundOutdoorMedia(
+        widget.snapshot,
+        requireReverse: _return,
+      );
+      if (!current()) return;
+      _coveredStore = store;
+      _coveredBinding = binding;
+      final media = binding.media;
+      for (final view in document.views) {
+        final feature = media[view.featureSha], image = media[view.imageSha];
+        if (feature == null || image == null) {
+          throw StateError('Missing evidence');
+        }
+        all[view.viewId] = feature;
+        images[view.viewId] = image;
+      }
+      if (!current()) return;
+      final localizer = OutdoorCoveredLocalizer(
+        ordered: passage.anchors.map((a) => a.viewId),
+        references: all.keys,
+        headings: {
+          for (final a in passage.anchors) a.viewId: a.headingDegrees!,
+        },
+      );
+      final camera = _coveredCamera ??= MallCamera();
+      await camera.start(document.id, widget.snapshot.version, walking: true);
+      if (!current()) return;
+      if (!camera.running) throw StateError('Camera unavailable');
+      _coveredLocalizer = localizer;
+      _coveredPassage = passage;
+      _coveredReferences = all;
+      _coveredImages = images;
+      _setCoveredNotice(
+        _CoveredNotice.verifyEntry,
+        tr('請企定核對已錄地標。', 'Stand still and verify the recorded landmark.'),
+      );
+      // The visual route is ready. Optional recognition may still prepare
+      // its own model; it must not block route state or owner release.
+      unawaited(_vision.setRunning(_recognize).catchError((Object _) {}));
+    } catch (_) {
+      if (current()) {
+        _setCoveredNotice(
+          _CoveredNotice.unavailable,
+          tr(
+            '未能確認有蓋路段，請停低搵同行者協助。',
+            'Covered passage could not be verified. Stop and ask a companion.',
+          ),
+        );
+      }
+    } finally {
+      _coveredTransition = false;
+      if (!current() && _coveredCamera != null) await _endCovered();
+      _refresh();
+    }
+  }
+
+  void _clearCoveredNotice() {
+    ++_coveredNoticeEpoch;
+    if (_fallbackAnnouncement == _coveredStatus) _fallbackAnnouncement = null;
+    _coveredNotice = null;
+    _coveredStatus = null;
+  }
+
+  /// Current covered-route guidance uses the existing priority navigation
+  /// speech and screen-reader output. Repeated bad frames do not cancel or
+  /// repeatedly submit the same safety warning.
+  void _setCoveredNotice(
+    _CoveredNotice kind,
+    String message, {
+    bool force = false,
+    bool Function()? evidenceCurrent,
+  }) {
+    if (!mounted || !_active || !_coveredActive) return;
+    if (!force && _coveredNotice == kind && _coveredStatus == message) return;
+    if (_fallbackAnnouncement == _coveredStatus) _fallbackAnnouncement = null;
+    _coveredNotice = kind;
+    _coveredStatus = message;
+    final ticket = ++_coveredNoticeEpoch;
+    final epoch = _coveredEpoch;
+    final replay = _replay;
+    ++_guideCueEpoch;
+    bool current() =>
+        mounted &&
+        _active &&
+        _coveredActive &&
+        identical(replay, _replay) &&
+        epoch == _coveredEpoch &&
+        ticket == _coveredNoticeEpoch &&
+        _coveredStatus == message &&
+        (evidenceCurrent?.call() ?? true);
+    // Synchronously revoke an older navigation generation before submitting
+    // this notice. An environment or scene cue cannot outrank navigation.
+    final withdrawn = _voice.stopOwned(SpeechChannel.navigation);
+    unawaited(() async {
+      try {
+        await withdrawn;
+      } catch (_) {}
+      if (current()) await say(message, isCurrent: current);
+    }());
+    _refresh();
+  }
+
+  void _revokeCoveredEvidence(OutdoorCoveredLocalizer localizer) {
+    localizer.revokeVote();
+    _replay?.revokeCoveredExit();
+    _coveredExitFrame = null;
+    _coveredExitAt = null;
+  }
+
+  void _rejectCoveredObservation(OutdoorCoveredLocalizer localizer) {
+    _revokeCoveredEvidence(localizer);
+    _setCoveredNotice(
+      _CoveredNotice.unverified,
+      tr(
+        '位置或朝向未能核對，請停低，重新核對地標。',
+        'Position or direction unverified. Stop and check the recorded landmark.',
+      ),
+    );
+  }
+
+  void _coveredCameraInterrupted(OutdoorCoveredLocalizer? localizer) {
+    localizer?.reset();
+    _replay?.revokeCoveredExit();
+    _coveredExitFrame = null;
+    _coveredExitAt = null;
+    _setCoveredNotice(
+      _CoveredNotice.cameraInterrupted,
+      tr(
+        '相機中斷，請停低，重新核對入口。',
+        'Camera interrupted. Stop and verify the entry again.',
+      ),
+    );
+  }
+
+  void _invalidateCoveredRoute(OutdoorCoveredLocalizer localizer) {
+    localizer.reset();
+    _revokeCoveredEvidence(localizer);
+    _clearCoveredNotice();
+    ++_guideCueEpoch;
+    unawaited(_voice.stopOwned(SpeechChannel.navigation));
+    _change(() {
+      _coveredVersionInvalid = true;
+      _replay!.suspend(OutdoorReplayState.paused);
+    });
+    _syncTracking(false);
+  }
+
+  Future<void> _pollCovered() async {
+    final camera = _coveredCamera, localizer = _coveredLocalizer;
+    final passage = _coveredPassage;
+    if (_coveredPolling ||
+        !_active ||
+        !_coveredActive ||
+        _replay?.coveredSeamVerified == true ||
+        camera == null ||
+        localizer == null ||
+        passage == null) {
+      return;
+    }
+    if (!camera.running) {
+      _coveredCameraInterrupted(localizer);
+      return;
+    }
+    _coveredPolling = true;
+    final epoch = _coveredEpoch;
+    bool current() =>
+        mounted &&
+        _active &&
+        _coveredActive &&
+        epoch == _coveredEpoch &&
+        identical(_coveredCamera, camera) &&
+        identical(_coveredLocalizer, localizer) &&
+        camera.running;
+    try {
+      if (_replay?.coveredExitCurrent(now) == true) {
+        final frame = _coveredExitFrame, capturedAt = _coveredExitAt;
+        if (frame == null ||
+            capturedAt == null ||
+            !await camera.observationStillCurrent(frame, capturedAt) ||
+            !current()) {
+          if (current()) _rejectCoveredObservation(localizer);
+        }
+        // Keep one exact pair window. Refreshing on every pulse would
+        // continually invalidate the already collected first GPS witness.
+        return;
+      }
+      // Calibrated true north from the existing native one-shot, then obtain
+      // a fresh stationary visual observation. No synthetic heading.
+      final requested = wallTime;
+      final heading = await _navigation
+          .invokeMapMethod<String, dynamic>('checkStartHeading')
+          .timeout(const Duration(seconds: 7));
+      if (!current()) return;
+      final stamp = heading?['sampledAtMillis'], degrees = heading?['degrees'];
+      if (stamp is! int || degrees is! num) {
+        _rejectCoveredObservation(localizer);
+        return;
+      }
+      final sampled = DateTime.fromMillisecondsSinceEpoch(stamp, isUtc: true);
+      if (sampled.isBefore(requested) ||
+          wallTime.difference(sampled).isNegative ||
+          wallTime.difference(sampled) > const Duration(seconds: 1)) {
+        _rejectCoveredObservation(localizer);
+        return;
+      }
+      final result = await camera.observe(
+        _coveredReferences,
+        entranceImages: _coveredImages,
+        hasSigns: false,
+      );
+      if (!current() ||
+          result == null ||
+          wallTime.difference(sampled) > const Duration(seconds: 2) ||
+          !await camera.observationStillCurrent(
+            result.frame,
+            result.observation.capturedAt,
+          ) ||
+          !current()) {
+        _rejectCoveredObservation(localizer);
+        return;
+      }
+      final proof = localizer.observe(
+        result.observation,
+        now: camera.now,
+        liveHeading: degrees.toDouble(),
+      );
+      if (proof == null) {
+        if (localizer.confirmed == null && !localizer.hasPendingVote) {
+          _rejectCoveredObservation(localizer);
+        }
+        return;
+      }
+      // Every confirmed pose can authorize a recorded direction, not just
+      // exits. Revalidate the exact authenticated selected version before
+      // any cue; never silently rebind this active journey to a changed map.
+      final store = _coveredStore;
+      final boundCurrent =
+          store != null && await _coveredRevisionCurrent(store);
+      if (!current()) return;
+      if (!boundCurrent) {
+        _invalidateCoveredRoute(localizer);
+        return;
+      }
+      if (!localizer.isFresh(proof, camera.now) ||
+          !await camera.observationStillCurrent(
+            result.frame,
+            result.observation.capturedAt,
+          ) ||
+          !current() ||
+          !localizer.isFresh(proof, camera.now)) {
+        if (current()) {
+          // The ordered vote already advanced internally. Don't silently
+          // skip an anchor whose cue was never authorized.
+          localizer.reset();
+          _rejectCoveredObservation(localizer);
+        }
+        return;
+      }
+      final anchor = passage.anchors.singleWhere(
+        (a) => a.viewId == proof.viewId,
+      );
+      if (anchor.action == OutdoorCoveredAction.exit) {
+        final firstAge = camera.now - proof.first.capturedAt;
+        final secondAge = camera.now - proof.second.capturedAt;
+        final accepted = _replay?.authorizeCoveredExit(
+          now,
+          now - firstAge,
+          now - secondAge,
+          secondCapturedAtUtc: wallTime.subtract(secondAge),
+        );
+        if (accepted != true) return;
+        _coveredExitFrame = result.frame;
+        _coveredExitAt = result.observation.capturedAt;
+        _setCoveredNotice(
+          _CoveredNotice.exitWaiting,
+          tr(
+            '已核對出口地標，請企定等候精確 GPS 及下一段起步方向。',
+            'Exit landmark checked. Stand still and wait for precise GPS and next section direction.',
+          ),
+          evidenceCurrent: () =>
+              current() &&
+              _replay?.coveredExitCurrent(now) == true &&
+              camera.now - proof.second.capturedAt <=
+                  MallNavigation.maximumFrameAge,
+        );
+      } else {
+        // This is a recorded landmark cue, not a safe passage assertion.
+        final direction = switch (anchor.action) {
+          OutdoorCoveredAction.left => tr(
+            '錄路方向：左轉。',
+            'Recorded direction: left.',
+          ),
+          OutdoorCoveredAction.right => tr(
+            '錄路方向：右轉。',
+            'Recorded direction: right.',
+          ),
+          _ => tr('錄路方向：向前。', 'Recorded direction: ahead.'),
+        };
+        _setCoveredNotice(
+          _CoveredNotice.direction,
+          '${anchor.name} · ${anchor.level}。$direction',
+          force: true,
+          evidenceCurrent: () =>
+              current() && localizer.isFresh(proof, camera.now),
+        );
+      }
+    } catch (_) {
+      if (current()) _rejectCoveredObservation(localizer);
+    } finally {
+      _coveredPolling = false;
+      _refresh();
+    }
+  }
+
   Future<void> _syncVision() async {
+    if (_coveredTransition) {
+      if (!_active || !_coveredActive) ++_coveredEpoch;
+      return;
+    }
+    if (_active && _coveredActive) {
+      if (_coveredLocalizer == null || _coveredCamera?.running != true) {
+        if (_coveredCamera != null) {
+          await _endCovered();
+          if (_coveredCamera != null || !_active || !_coveredActive) return;
+        }
+        await _startCovered();
+      } else {
+        await _vision.setRunning(_recognize && _coveredCamera!.running);
+      }
+      return;
+    }
+    if (_coveredCamera != null ||
+        _coveredLocalizer != null ||
+        _coveredStopping != null) {
+      await _endCovered();
+      if (_coveredCamera != null || !mounted || _leaving) return;
+      // Native route owner is now confirmed stopped. A pending recognition
+      // transition is only a canceled borrowed feed; queue direct acquisition
+      // after that old generation drains. Do not block navigation or reading
+      // on it, and do not acquire a camera when paused.
+      final run = _cameraSupported && _active && _recognize;
+      unawaited(_vision.setRunning(run).catchError((Object _) {}));
+      return;
+    }
     final run = _cameraSupported && _active && _recognize;
     if (!run && _sceneRequested) unawaited(_stopScene());
     await _vision.setRunning(run);
@@ -381,7 +841,9 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
         source is! PlatformVision) {
       return null;
     }
-    final bytes = await source.captureSceneFrame();
+    final feed = _coveredSceneFeed;
+    if (_coveredCamera != null && feed == null) return null;
+    final bytes = await (feed?.capture() ?? source.captureSceneFrame());
     return _active &&
             _sceneRequested &&
             epoch == _sceneEpoch &&
@@ -391,6 +853,8 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   }
 
   Future<void> _stopScene() {
+    final coveredFeed = _coveredSceneFeed;
+    _coveredSceneFeed = null;
     _sceneRequested = false;
     _sceneEpoch++;
     _scene.setAvailable(false);
@@ -401,6 +865,10 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     return _sceneWork = _sceneWork
         .then((_) async {
           await cancel;
+          if (coveredFeed != null) {
+            await coveredFeed.configure(false);
+            return;
+          }
           if (source is PlatformVision &&
               identical(source, _vision.source) &&
               _vision.ready) {
@@ -462,7 +930,12 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       await (_sceneWork = _sceneWork
           .then((_) async {
             if (!current()) return;
-            _sceneUpdates = source.sceneUpdates.listen(
+            final feed = _coveredCamera?.sceneFeed();
+            if (_coveredCamera != null && feed == null) {
+              throw StateError("Scene unavailable");
+            }
+            _coveredSceneFeed = feed;
+            _sceneUpdates = (feed?.updates ?? source.sceneUpdates).listen(
               (event) {
                 if (current() && _sceneRequested) {
                   _scene.observe(event.signal, sourceIssue: event.issue);
@@ -475,7 +948,13 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                 }
               },
             );
-            await source.setSceneObservation(true);
+            if (feed != null) {
+              if (!await feed.configure(true)) {
+                throw StateError("Scene unavailable");
+              }
+            } else {
+              await source.setSceneObservation(true);
+            }
             if (!current()) return;
             _scene.setAvailable(true);
             _scene.setAutomatic(true);
@@ -576,8 +1055,8 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
               ? _turnText(turn)
               : next != null
               ? tr(
-                  '下一個已錄路標係${_markName(next)}。',
-                  'Next recorded landmark is ${_markName(next)}.',
+                  '下一個已錄路標係${_markName(next)}。${_crossingAdvisory([next])}',
+                  'Next recorded landmark is ${_markName(next)}. ${_crossingAdvisory([next])}',
                 )
               : _status(state),
         ),
@@ -606,7 +1085,13 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
           height: 235,
           child: NavigationCameraPreview(
             session: _vision,
-            preview: widget.preview,
+            preview:
+                widget.preview ??
+                (_coveredCamera != null
+                    ? const UiKitView(
+                        viewType: "hk.pathguide/route_camera/preview",
+                      )
+                    : null),
           ),
         ),
         Text(
@@ -680,10 +1165,16 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       '請喺系統設定開啟使用 App 期間嘅精確定位，再試定位。',
       'Allow Precise Location while using the app in Settings, then retry.',
     ),
-    OutdoorReplayState.paused => tr(
-      '重行已暫停。按繼續重新核對位置。',
-      'Replay paused. Resume to check your position again.',
-    ),
+    OutdoorReplayState.paused =>
+      _coveredVersionInvalid
+          ? tr(
+              '路線已改變或未能驗證，請結束重行並返回路線列表重新選擇。',
+              'Route changed or could not be verified. End replay and select it again from the route list.',
+            )
+          : tr(
+              '重行已暫停。按繼續重新核對位置。',
+              'Replay paused. Resume to check your position again.',
+            ),
     OutdoorReplayState.nearEnd =>
       !_replay!.lastRecordedSection
           ? _replay!.nextVerifiedRepairJoin
@@ -710,7 +1201,13 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
               'Near the recorded endpoint. GPS cannot identify the entrance. Check where the recording ended.',
             ),
     OutdoorReplayState.gap =>
-      _replay!.atVerifiedRepairJoin
+      _coveredActive
+          ? (_coveredStatus ??
+                tr(
+                  "有蓋路段，正在核對視覺地標。",
+                  "Covered passage: checking recorded visual landmarks.",
+                ))
+          : _replay!.atVerifiedRepairJoin
           ? tr(
               '已到補錄接駁位，實錄指引暫停，核對下一個實錄路段後恢復。',
               'At the reviewed repair join. Recorded directions are paused until the next recorded section is independently verified.',
@@ -739,6 +1236,21 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   };
 
   String _markName(OutdoorMark mark) => tr(mark.kind.zh, mark.kind.en);
+
+  String _crossingAdvisory(Iterable<OutdoorMark> marks) =>
+      marks.any(
+        (mark) => const {
+          OutdoorMarkKind.pedestrianSignal,
+          OutdoorMarkKind.zebraCrossing,
+          OutdoorMarkKind.audibleCrossing,
+          OutdoorMarkKind.crossingRefuge,
+        }.contains(mark.kind),
+      )
+      ? tr(
+          '只係已錄過路設施，唔代表而家可以過馬路。過路前停低，自行核對交通情況。',
+          'Recorded crossing facility only, not permission to cross. Stop before crossing and check traffic independently.',
+        )
+      : '';
   String _turnText(({int metres, bool left}) turn) {
     final direction = turn.left
         ? tr('左轉', 'turn left')
@@ -804,8 +1316,8 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
         _turnText(turn),
       if (newMarks.isNotEmpty)
         tr(
-          '附近路標，${newMarks.map(_markName).join('、')}。',
-          'Nearby landmarks, ${newMarks.map(_markName).join(', ')}.',
+          '附近路標，${newMarks.map(_markName).join('、')}。${_crossingAdvisory(newMarks)}',
+          'Nearby landmarks, ${newMarks.map(_markName).join(', ')}. ${_crossingAdvisory(newMarks)}',
         ),
     ].join(' ');
     if (message.isNotEmpty && _playing == null) {
@@ -829,6 +1341,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     final replay = _replay;
     final coordinate = replay?.nextRecordedStart;
     if (_planningGap ||
+        _coveredActive ||
         _leaving ||
         coordinate == null ||
         replay!.state != OutdoorReplayState.gap) {
@@ -907,7 +1420,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   );
 
   Future<void> _begin() async {
-    if (!_published || _validatingReturn) return;
+    if (!_published || _validatingReturn || _coveredVersionInvalid) return;
     var snapshot = widget.snapshot;
     if (_return && widget.refreshReverseApproval != null) {
       final epoch = ++_returnEpoch;
@@ -950,6 +1463,10 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     if (!mounted || _leaving || !foreground) return;
     if (_replay == null) _selectionAnnouncementPending = true;
     _replay ??= OutdoorReplay.forDirection(snapshot, widget.direction);
+    if (_coveredActive) {
+      _coveredLocalizer?.reset();
+      _clearCoveredNotice();
+    }
     _change(() => _replay!.suspend(OutdoorReplayState.waiting), announce: true);
     _syncTracking(true);
   }
@@ -960,8 +1477,55 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   }
 
   @override
-  void onFix(LocationFix fix) => _change(() {
+  void onFix(LocationFix fix) {
+    if (_replay?.coveredExitCurrent(now) == true) {
+      unawaited(_checkCoveredGpsFix(fix));
+      return;
+    }
+    _applyFix(fix);
+  }
+
+  Future<void> _checkCoveredGpsFix(LocationFix fix) async {
+    final camera = _coveredCamera, frame = _coveredExitFrame;
+    final capturedAt = _coveredExitAt, epoch = _coveredEpoch;
+    final localizer = _coveredLocalizer;
+    bool current() =>
+        mounted &&
+        _active &&
+        epoch == _coveredEpoch &&
+        identical(_coveredExitFrame, frame) &&
+        _replay?.coveredExitCurrent(now) == true;
+    if (camera == null ||
+        frame == null ||
+        capturedAt == null ||
+        localizer == null) {
+      return;
+    }
+    final store = _coveredStore;
+    final boundCurrent = store != null && await _coveredRevisionCurrent(store);
+    if (!current()) return;
+    if (!boundCurrent) {
+      _invalidateCoveredRoute(localizer);
+      return;
+    }
+    if (!await camera.observationStillCurrent(frame, capturedAt) ||
+        !current()) {
+      if (current()) _rejectCoveredObservation(localizer);
+      return;
+    }
+    _applyFix(fix);
+  }
+
+  void _applyFix(LocationFix fix) => _change(() {
+    final covered = _coveredActive;
+    if (covered &&
+        _replay!.coveredSeamVerified &&
+        _coveredCamera?.running != true) {
+      _replay!.suspend(OutdoorReplayState.gap);
+      _coveredCameraInterrupted(_coveredLocalizer);
+    }
     _replay!.fix(fix, now, wallTime);
+    if (covered != _coveredActive) unawaited(_syncVision());
     if (settings.feedbackEnabled) {
       _feedback.context = {
         if (usableOutdoorFix(fix, now, wallTime)) ...{'accuracy': fix.accuracy},
@@ -973,15 +1537,51 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     }
   });
   @override
-  void onLocationError(bool permission) => _change(
-    () => _replay!.suspend(
-      permission ? OutdoorReplayState.permission : OutdoorReplayState.weak,
-    ),
-  );
+  void onLocationError(bool permission) {
+    if (_coveredActive && !permission) {
+      // GPS uncertainty is expected inside a covered passage; it does not
+      // synthesize a location or invalidate otherwise fresh visual evidence.
+      final localizer = _coveredLocalizer;
+      if (_coveredNotice == _CoveredNotice.exitWaiting && localizer != null) {
+        _rejectCoveredObservation(localizer);
+      } else {
+        _replay?.revokeCoveredExit();
+      }
+      return;
+    }
+    _change(
+      () => _replay!.suspend(
+        permission ? OutdoorReplayState.permission : OutdoorReplayState.weak,
+      ),
+    );
+    if (_coveredActive && permission) unawaited(_syncVision());
+  }
+
   @override
   void onPulse() {
     if (_replay != null) _change(() => _replay!.tick(now));
     _announceCameraNotice();
+    if (_coveredActive && _active) {
+      if (_replay?.coveredSeamVerified == true) {
+        if (_coveredCamera?.running != true) {
+          _replay?.suspend(OutdoorReplayState.gap);
+          _coveredCameraInterrupted(_coveredLocalizer);
+        }
+        return;
+      }
+      final localizer = _coveredLocalizer, camera = _coveredCamera;
+      final proof = localizer?.confirmed;
+      if (localizer != null &&
+          ((_coveredNotice == _CoveredNotice.exitWaiting &&
+                  _replay?.coveredExitCurrent(now) != true) ||
+              (proof != null &&
+                  camera != null &&
+                  _replay?.coveredExitCurrent(now) != true &&
+                  !localizer.isFresh(proof, camera.now)))) {
+        _rejectCoveredObservation(localizer);
+      }
+      unawaited(_pollCovered());
+    }
   }
 
   @override
@@ -1068,6 +1668,8 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       if (!start && mark.audio == null) {
         return [
           Text(tr('路標，${_markName(mark)}', 'Landmark, ${_markName(mark)}')),
+          if (_crossingAdvisory([mark]).isNotEmpty)
+            Text(_crossingAdvisory([mark])),
         ];
       }
       if (RouteNoteAudio.supported) return [_audioButton(mark, start: start)];
@@ -1205,7 +1807,9 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
         prepare: () async {
           _pause();
           await Future.wait([setLocating(false), _voice.stop(), _syncVision()]);
-          return true;
+          return _coveredCamera == null &&
+              !_coveredTransition &&
+              _coveredStopping == null;
         },
         onReturn: () => focusGuidanceRecovery(_recoveryFocus),
       );
@@ -1226,6 +1830,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     _vision.removeListener(_visionChanged);
     _scene.removeListener(_refresh);
     if (_sceneRequested) unawaited(_stopScene());
+    if (_coveredCamera != null || _coveredTransition) unawaited(_endCovered());
     _scene.dispose();
     _vision.dispose();
     unawaited(_voice.stop());
@@ -1246,17 +1851,37 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       OutdoorReplayState.permission,
       OutdoorReplayState.gap,
     }.contains(state);
+    final statusText =
+        _headingMessage ?? (turn != null ? _turnText(turn) : _status(state));
+    final fallback = _fallbackAnnouncement;
+    final liveStatus =
+        context.needsLiveRegion &&
+        fallback != null &&
+        (fallback == statusText || fallback.startsWith('$statusText '));
+    final card = GuideStatus(
+      message: statusText,
+      icon: Icons.directions_walk,
+      announce: false,
+    );
     return GuideCameraStage(
       feedback: settings.feedbackEnabled
           ? CaptureFeedbackButton(trace: _feedback)
           : null,
-      preview: _vision.ready && _vision.source != null
+      preview:
+          ((_vision.ready && _vision.source != null) ||
+              _coveredCamera?.running == true)
           ? ExcludeSemantics(
               child: ListenableBuilder(
                 listenable: _vision,
                 builder: (_, _) => NavigationCameraPreview(
                   session: _vision,
-                  preview: widget.preview,
+                  preview:
+                      widget.preview ??
+                      (_coveredCamera != null
+                          ? const UiKitView(
+                              viewType: "hk.pathguide/route_camera/preview",
+                            )
+                          : null),
                 ),
               ),
             )
@@ -1278,21 +1903,33 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                 'Partial return only. Full-trip arrival is not verified.',
               ),
             ),
-          GuideStatus(
-            message:
-                _headingMessage ??
-                (turn != null ? _turnText(turn) : _status(state)),
-            icon: Icons.directions_walk,
-            announce: false,
-          ),
+          if (liveStatus)
+            Semantics(
+              container: true,
+              liveRegion: true,
+              label: fallback,
+              excludeSemantics: true,
+              child: card,
+            )
+          else
+            card,
+          if (_coveredActive && _coveredCamera?.running == true && !_recognize)
+            Text(
+              tr(
+                '相機用於核對地標，即時物件辨識已關閉。',
+                'Camera verifies landmarks; live object recognition is off.',
+              ),
+            ),
           if (state == OutdoorReplayState.checkingDirection &&
-              replay.hasDepartureBearing)
+              replay.hasDepartureBearing &&
+              (!replay.coveredInProgress || replay.coveredSeamVerified))
             FilledButton(
               onPressed: _checkingHeading ? null : _checkHeading,
               child: Text(tr('核對起步方向', 'Check start direction')),
             ),
           if (state == OutdoorReplayState.gap &&
-              replay.nextRecordedStart != null)
+              replay.nextRecordedStart != null &&
+              !_coveredActive)
             _gapPlanningButton(),
           if (replay.canConfirmEnd)
             FilledButton(
@@ -1398,10 +2035,11 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
             ? () => _setScene(!_sceneRequested)
             : null,
       ),
-      repeat: GuideRoundAction(
-        icon: Icons.volume_up,
-        label: tr('重聽下一步', 'Repeat next step'),
-        onPressed: _repeat,
+      repeat: GuideRecognitionSettingsAction(
+        settings: settings,
+        sceneConfigured: _sceneSupported,
+        tripRecognition: _cameraSupported ? () => _recognize : null,
+        onTripRecognitionChanged: () => unawaited(_syncVision()),
       ),
       pause: GuideRoundAction(
         focusNode: _recoveryFocus,
@@ -1428,6 +2066,13 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
         shrinkWrap: true,
         padding: const EdgeInsets.all(16),
         children: [
+          OutlinedButton(
+            onPressed: () {
+              Navigator.pop(sheetContext);
+              if (mounted && _active && _replay != null) _repeat();
+            },
+            child: Text(tr('重聽下一步', 'Repeat next step')),
+          ),
           if (_cameraSupported)
             ListenableBuilder(
               listenable: settings,
@@ -1568,7 +2213,10 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                 if (state == OutdoorReplayState.paused)
                   FilledButton(
                     focusNode: _recoveryFocus,
-                    onPressed: _validatingReturn || _returnUnavailable
+                    onPressed:
+                        _validatingReturn ||
+                            _returnUnavailable ||
+                            _coveredVersionInvalid
                         ? null
                         : _begin,
                     child: Text(tr('繼續重行', 'Resume replay')),
@@ -1642,8 +2290,8 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                 if (replay.nextLandmark case final next?)
                   Text(
                     tr(
-                      '下一個已錄路標：${_markName(next)}',
-                      'Next recorded landmark: ${_markName(next)}',
+                      '下一個已錄路標：${_markName(next)}${_crossingAdvisory([next]).isEmpty ? '' : '\n${_crossingAdvisory([next])}'}',
+                      'Next recorded landmark: ${_markName(next)}${_crossingAdvisory([next]).isEmpty ? '' : '\n${_crossingAdvisory([next])}'}',
                     ),
                   ),
                 if (replay.nextTurn case final turn?) Text(_turnText(turn)),
@@ -1686,7 +2334,10 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                   OutdoorReplayState.gap,
                 }.contains(state))
                   FilledButton(
-                    onPressed: _validatingReturn || _returnUnavailable
+                    onPressed:
+                        _validatingReturn ||
+                            _returnUnavailable ||
+                            _coveredVersionInvalid
                         ? null
                         : _begin,
                     child: Text(tr('再試定位', 'Retry location')),

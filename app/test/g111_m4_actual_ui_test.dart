@@ -16,6 +16,8 @@ import 'package:pathguide/navigation/navigation_models.dart';
 import 'package:pathguide/settings/app_settings.dart';
 import 'package:pathguide/ui/guide_design.dart';
 
+import 'support/h5_runtime_controls.dart';
+
 import 'captured_route_store_test.dart' show TestVault;
 import 'mall_lift_test.dart' show recordLift;
 import 'mall_page_test.dart' show analyzeReply, photoReply, waitFor;
@@ -510,7 +512,7 @@ void main() {
         expect(h.directional, isFalse);
         expect(find.text('Known start').hitTestable(), findsOneWidget);
         expect(
-          find.byTooltip('Repeat next instruction').hitTestable(),
+          find.byTooltip('Recognition settings').hitTestable(),
           findsOneWidget,
         );
         expect(
@@ -518,6 +520,7 @@ void main() {
           findsOneWidget,
         );
         expect(find.byTooltip('More actions').hitTestable(), findsOneWidget);
+        await h5OpenAndClose(t, english: true);
         await h.captureGuide('g111-m4-auto-timeout-en-compact');
         await h.tapRound('Choose a recorded starting point');
         await waitFor(t, find.text('Choose a recorded starting point'));

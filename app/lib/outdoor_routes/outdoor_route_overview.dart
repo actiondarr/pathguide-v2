@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import '../navigation/navigation_models.dart';
 import '../ui/app_theme.dart';
+import 'outdoor_covered_passage.dart';
 import 'outdoor_gap_repair.dart';
 import 'outdoor_recording_map.dart';
 import 'outdoor_route_page_state.dart';
@@ -123,6 +124,11 @@ class OutdoorRouteOverview extends StatelessWidget {
                     '存在未核對缺口；現有記錄不足以確定缺口位置。只顯示已錄軌跡。',
                     'A gap is recorded, but its position is not known. Only recorded points are shown.',
                   )
+                : annotated > 0 && track.coveredPassages.isNotEmpty
+                ? tr(
+                    '$gaps 個原有 GPS 斷段，$annotated 個有實地連通註記，$repaired 個已獨立補錄；註記不會產生 GPS 線段或指引。有蓋相機地標記錄另列。',
+                    '$gaps original GPS breaks, $annotated continuity notes, $repaired separately recorded. Notes do not create GPS paths or directions. Covered camera landmarks are listed separately.',
+                  )
                 : annotated > 0
                 ? tr(
                     '$gaps 個原有斷段，$annotated 個有實地連通註記，$repaired 個已獨立補錄。紫色只表示同行者確認，缺口仍無錄路方向；唔會用直線補接。',
@@ -139,6 +145,21 @@ class OutdoorRouteOverview extends StatelessWidget {
                   ),
             style: const TextStyle(color: AppColors.warning),
           ),
+        ],
+        if (track.coveredPassages.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Semantics(
+            header: true,
+            child: Text(tr('已錄有蓋路段', 'Recorded covered passages')),
+          ),
+          Text(
+            tr(
+              '以下係相機地標紀錄，與實錄 GPS 軌跡分開。唔推算樓層、距離或缺口直線；導航須另行核對實際位置及方向。',
+              'These camera landmarks are separate from recorded GPS tracks. No level, distance or straight gap line is inferred; navigation must independently verify position and direction.',
+            ),
+          ),
+          for (final passage in track.coveredPassages)
+            _coveredRow(context, passage),
         ],
         if (onManualConnectionChanged != null &&
             Iterable<int>.generate(gaps).any(track.canAnnotateGap)) ...[
@@ -205,6 +226,69 @@ class OutdoorRouteOverview extends StatelessWidget {
       ],
     );
   }
+
+  Widget _coveredRow(BuildContext context, OutdoorCoveredPassage passage) {
+    final complete = passage.usableFor(track);
+    final direction = passage.reverse
+        ? tr('獨立實錄回程', 'Separately recorded return')
+        : tr('原錄方向', 'Original recorded direction');
+    final boundary = passage.leftSegment < 0
+        ? tr('未連結 GPS 段', 'Not linked to a GPS section')
+        : tr('缺口 ${passage.leftSegment + 1}', 'Gap ${passage.leftSegment + 1}');
+    return Card(
+      margin: const EdgeInsets.only(top: 8),
+      child: ExpansionTile(
+        key: ValueKey('outdoor-covered-preview-${passage.id}'),
+        title: Text('$boundary · $direction'),
+        subtitle: Text(
+          complete
+              ? tr(
+                  '已備入口及出口證據 · 重行須獨立核對',
+                  'Entry and exit evidence recorded · independently verify during replay',
+                )
+              : tr(
+                  '證據未齊，只保留相機地標，未可接續',
+                  'Incomplete evidence · landmarks retained, not available for continuation',
+                ),
+        ),
+        children: [
+          for (final (index, anchor) in passage.anchors.indexed)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(tr('地標 ${index + 1}', 'Landmark ${index + 1}')),
+                  Text(
+                    anchor.name,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  Text(
+                    tr(
+                      '實錄層級：${anchor.level} · 面向：${anchor.facing}',
+                      'Recorded level: ${anchor.level} · facing: ${anchor.facing}',
+                    ),
+                  ),
+                  Text(
+                    tr(
+                      '錄路動作：${_coveredAction(anchor.action)}',
+                      'Recorded action: ${_coveredAction(anchor.action)}',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  String _coveredAction(OutdoorCoveredAction action) => switch (action) {
+    OutdoorCoveredAction.straight => tr('向前', 'forward'),
+    OutdoorCoveredAction.left => tr('左轉', 'left turn'),
+    OutdoorCoveredAction.right => tr('右轉', 'right turn'),
+    OutdoorCoveredAction.exit => tr('出口', 'exit'),
+  };
 
   Widget _manualGapRow(BuildContext context, int left) {
     final noted = track.manualGapConnections.containsKey(left);
@@ -352,6 +436,7 @@ class _OutdoorRoutePreviewPageState extends State<OutdoorRoutePreviewPage> {
   String get name => widget.name;
   bool get english => widget.english;
   bool _savingManual = false, _manualAttempted = false;
+  bool get _hybrid => track.coveredPassages.isNotEmpty;
   String? _manualError;
   bool get _manualDirty =>
       !mapEquals(track.manualGapConnections, widget.track.manualGapConnections);
@@ -375,10 +460,15 @@ class _OutdoorRoutePreviewPageState extends State<OutdoorRoutePreviewPage> {
       if (mounted) {
         setState(() {
           _savingManual = false;
-          _manualError = tr(
-            '未能確認副本儲存結果，原路線不變。可重試保存同一份副本，或返回列表核對。',
-            'Could not confirm the copy. The original is unchanged. Retry the same copy or return to the list to check.',
-          );
+          _manualError = _hybrid
+              ? tr(
+                  '未能確認新版本儲存結果；原版本保留。可重試同一版本，或返回列表核對。',
+                  'Could not confirm the new version; the prior version is retained. Retry the same version or return to the list to check.',
+                )
+              : tr(
+                  '未能確認副本儲存結果，原路線不變。可重試保存同一份副本，或返回列表核對。',
+                  'Could not confirm the copy. The original is unchanged. Retry the same copy or return to the list to check.',
+                );
         });
       }
     }
@@ -403,8 +493,18 @@ class _OutdoorRoutePreviewPageState extends State<OutdoorRoutePreviewPage> {
                       onPressed: _savingManual ? null : _saveManual,
                       child: Text(
                         _savingManual
-                            ? tr('另存中', 'Saving copy')
-                            : tr('另存接駁註記副本', 'Save continuity note copy'),
+                            ? (_hybrid
+                                  ? tr('保存新版本中', 'Saving version')
+                                  : tr('另存中', 'Saving copy'))
+                            : (_hybrid
+                                  ? tr(
+                                      '保存接駁註記新版本',
+                                      'Save continuity note version',
+                                    )
+                                  : tr(
+                                      '另存接駁註記副本',
+                                      'Save continuity note copy',
+                                    )),
                       ),
                     ),
                   ],
@@ -423,10 +523,15 @@ class _OutdoorRoutePreviewPageState extends State<OutdoorRoutePreviewPage> {
               Semantics(liveRegion: true, child: Text(_manualError!)),
             if (_manualDirty)
               Text(
-                tr(
-                  '未保存接駁註記。另存副本，原路線及回程核對不變；新副本須重新核對回程。',
-                  'Continuity notes not saved. Save a copy; the original route and its return approval are unchanged. The new copy needs separate return verification.',
-                ),
+                _hybrid
+                    ? tr(
+                        '未保存接駁註記。將保存新版本，保留舊版本、原實錄相機地標及 GPS 軌跡。',
+                        'Continuity notes not saved. Save a new version, retaining the prior version, recorded camera landmarks and GPS track.',
+                      )
+                    : tr(
+                        '未保存接駁註記。另存副本，原路線及回程核對不變；新副本須重新核對回程。',
+                        'Continuity notes not saved. Save a copy; the original route and its return approval are unchanged. The new copy needs separate return verification.',
+                      ),
               ),
             OutdoorRouteOverview(
               track: track,
@@ -438,6 +543,15 @@ class _OutdoorRoutePreviewPageState extends State<OutdoorRoutePreviewPage> {
                   ? null
                   : (updated) => setState(() => track = updated),
             ),
+            if (track.coveredPassages.isNotEmpty &&
+                widget.onVerifyReverse != null &&
+                track.replayable)
+              Text(
+                tr(
+                  '回程有蓋段須獨立錄製。唔會倒轉原相機地標；未有已錄相反方向時，缺口內唔會提供相機方向。',
+                  'Covered return sections need a separately recorded direction. Original camera landmarks are not reversed; without recorded opposite-direction evidence, no camera guidance is provided through the gap.',
+                ),
+              ),
             if (widget.onVerifyReverse != null &&
                 track.replayable &&
                 !_savingManual)
@@ -451,8 +565,12 @@ class _OutdoorRoutePreviewPageState extends State<OutdoorRoutePreviewPage> {
               const SizedBox(height: 12),
               Text(
                 english
-                    ? 'Repair is optional. Only verified segments provide recorded directions.'
-                    : '補錄缺段屬自選；只有已核對路段會提供錄路方向。',
+                    ? (track.coveredPassages.isNotEmpty
+                          ? 'Repair is optional. GPS gaps remain; covered camera cues require live independent verification.'
+                          : 'Repair is optional. Only verified segments provide recorded directions.')
+                    : (track.coveredPassages.isNotEmpty
+                          ? '補錄屬自選。GPS 缺口仍在；有蓋相機指引須即時獨立核對。'
+                          : '補錄缺段屬自選；只有已核對路段會提供錄路方向。'),
               ),
             ],
             if (widget.onRepairGap != null &&
@@ -481,9 +599,14 @@ class _OutdoorRoutePreviewPageState extends State<OutdoorRoutePreviewPage> {
                             ? null
                             : () => widget.onRepairGap!(left),
                         child: Text(
-                          english
-                              ? 'Repair gap ${left + 1} · save a copy'
-                              : '補錄缺口 ${left + 1}（另存副本）',
+                          _hybrid
+                              ? tr(
+                                  '補錄缺口 ${left + 1}（保存新版本）',
+                                  'Repair gap ${left + 1} · save new version',
+                                )
+                              : (english
+                                    ? 'Repair gap ${left + 1} · save a copy'
+                                    : '補錄缺口 ${left + 1}（另存副本）'),
                         ),
                       ),
                 ],

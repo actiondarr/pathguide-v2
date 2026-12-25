@@ -10,6 +10,8 @@ import 'package:pathguide/vision/detection.dart';
 import 'package:pathguide/vision/camera_health.dart';
 import 'package:pathguide/vision/vision_source.dart';
 
+import 'support/h5_runtime_controls.dart';
+
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'navigation_test.dart' as fixture;
@@ -188,8 +190,7 @@ void main() {
       await tapText('精簡導航');
       expect(settings.navigationDetail, NavigationDetail.concise);
       await tapText('關閉');
-      await tester.tap(find.byTooltip('重播下一步'));
-      await tester.pumpAndSettle();
+      await h5Repeat(tester, '重播下一步');
       expect(speaker.words.last, contains('距離下一步'));
       expect(speaker.words.last, isNot(contains('路線剩餘約')));
       expect(nav.hasDirection, isTrue);
@@ -197,8 +198,7 @@ void main() {
       await tester.pumpAndSettle();
       await tapText('詳細導航');
       await tapText('關閉');
-      await tester.tap(find.byTooltip('重播下一步'));
-      await tester.pumpAndSettle();
+      await h5Repeat(tester, '重播下一步');
       expect(speaker.words.last, contains('路線剩餘約'));
       expect(cameras.length, starts);
       await tester.tap(find.byTooltip('更多操作'));

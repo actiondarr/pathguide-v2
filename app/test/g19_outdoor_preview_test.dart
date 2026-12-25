@@ -408,7 +408,9 @@ void main() {
           findsOneWidget,
         );
         final finish = find.text(
-          label('結束錄製並覆核', 'Finish and review recording'),
+          compact
+              ? label('完成', 'Finish')
+              : label('結束錄製並覆核', 'Finish and review recording'),
         );
         expect(finish.hitTestable(), findsOneWidget);
         await t.tap(finish);
