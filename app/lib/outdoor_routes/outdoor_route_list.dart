@@ -25,6 +25,7 @@ class OutdoorRouteList extends StatefulWidget {
     this.directionalReplayBuilder,
     this.startFavoritesImmediately = false,
     this.favoriteShortcutLimit,
+    this.recentShortcutLimit = 0,
     this.onFinished,
     this.mode = OutdoorRouteListMode.all,
   });
@@ -41,9 +42,10 @@ class OutdoorRouteList extends StatefulWidget {
   directionalReplayBuilder;
   final bool startFavoritesImmediately;
 
-  /// Optional bounded, favourite-only view embedded directly in the hub.
+  /// Optional bounded, favourite/recent view embedded directly in the hub.
   /// Reuses the ordinary route row, preview, management and direction chooser.
   final int? favoriteShortcutLimit;
+  final int recentShortcutLimit;
   final Future<OutdoorRouteStore> Function()? openStore;
 
   @override
@@ -84,7 +86,10 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
   }
 
   Future<void> _load() async {
-    if (_shortcuts && widget.settings.outdoorRouteFavorites.isEmpty) {
+    if (_shortcuts &&
+        widget.settings.outdoorRouteFavorites.isEmpty &&
+        (widget.recentShortcutLimit == 0 ||
+            widget.settings.outdoorRouteRecent.isEmpty)) {
       if (mounted) {
         setState(() {
           _entries = const [];
@@ -110,27 +115,41 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
         final byId = {for (final entry in listing.routes) entry.id: entry};
         final available = <RouteLibraryEntry>[];
         final reverse = <String>{};
-        for (final id in widget.settings.outdoorRouteFavorites.toSet()) {
-          if (available.length >= widget.favoriteShortcutLimit!) break;
-          final entry = byId[id];
-          if (entry == null || entry.problem != null) continue;
-          try {
-            final snapshot = await _readVisible(entry);
-            final track = snapshot.document.outdoor;
-            if (track == null ||
-                !((snapshot.published && track.draftReason == null) ||
-                    track.partiallyReplayable)) {
-              continue;
+        Future<void> readGroup(Iterable<String> ids, int limit) async {
+          final initialCount = available.length;
+          for (final id in ids.toSet()) {
+            if (!mounted || available.length - initialCount >= limit) break;
+            final entry = byId[id];
+            if (entry == null || entry.problem != null) continue;
+            try {
+              final snapshot = await _readVisible(entry);
+              final track = snapshot.document.outdoor;
+              if (track == null ||
+                  !((snapshot.published && track.draftReason == null) ||
+                      track.partiallyReplayable)) {
+                continue;
+              }
+              available.add(entry);
+              if (snapshot.canReplayReverse) reverse.add(entry.id);
+              if (track.partiallyReplayable) partial.add(entry.id);
+            } catch (_) {
+              // An unreadable individual route remains in the full library for
+              // recovery; it must not look eligible for a quick start.
             }
-            available.add(entry);
-            if (snapshot.canReplayReverse) reverse.add(entry.id);
-            if (track.partiallyReplayable) partial.add(entry.id);
-          } catch (_) {
-            // An unreadable individual route remains in the full library for
-            // recovery; it must not look eligible for a quick start.
+            if (!mounted) return;
           }
-          if (!mounted) return;
         }
+
+        final favourites = widget.settings.outdoorRouteFavorites.toSet();
+        await readGroup(favourites, widget.favoriteShortcutLimit!);
+        // Favourites keep their original places. Completed recent route IDs
+        // have a separate small allowance and never duplicate a favourite.
+        await readGroup(
+          widget.settings.outdoorRouteRecent.where(
+            (id) => !favourites.contains(id),
+          ),
+          widget.recentShortcutLimit,
+        );
         if (!mounted) return;
         await widget.settings.retainOutdoorRouteMetadata(byId.keys.toSet());
         if (!mounted) return;
@@ -212,20 +231,21 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
 
   Future<RouteSnapshot> _freshShortcut(RouteLibraryEntry entry) async {
     final latest = await _freshEntry(entry.id);
-    if (!_favorite(latest) ||
+    if (!(_favorite(latest) ||
+            (widget.recentShortcutLimit > 0 && _recent(latest))) ||
         latest.problem != null ||
         latest.revision != entry.revision ||
         latest.name != entry.name ||
         latest.activeVersion != entry.activeVersion ||
         latest.draftVersion != entry.draftVersion) {
-      throw StateError('Favourite route changed');
+      throw StateError('Saved route changed');
     }
     final snapshot = await _readVisible(latest);
     final track = snapshot.document.outdoor;
     if (track == null ||
         !((snapshot.published && track.draftReason == null) ||
             track.partiallyReplayable)) {
-      throw StateError('Favourite route no longer replayable');
+      throw StateError('Saved route no longer replayable');
     }
     return snapshot;
   }
@@ -276,7 +296,7 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
       widget.startFavoritesImmediately &&
       widget.mode == OutdoorRouteListMode.ready &&
       _eligible(entry) &&
-      _favorite(entry);
+      (_favorite(entry) || (_shortcuts && _recent(entry)));
 
   bool _recent(RouteLibraryEntry entry) =>
       widget.settings.outdoorRouteRecent.contains(entry.id);
@@ -290,6 +310,7 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
           entry,
     ];
     final favorites = preferred(widget.settings.outdoorRouteFavorites);
+    final recent = preferred(widget.settings.outdoorRouteRecent);
     if (_shortcuts) {
       return [
         if (favorites.isNotEmpty)
@@ -297,9 +318,13 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
             label: tr('收藏熟路', 'Favourite recorded walks'),
             routes: favorites.take(widget.favoriteShortcutLimit!).toList(),
           ),
+        if (recent.isNotEmpty && widget.recentShortcutLimit > 0)
+          (
+            label: tr('最近完成重行', 'Recently completed walks'),
+            routes: recent.take(widget.recentShortcutLimit).toList(),
+          ),
       ];
     }
-    final recent = preferred(widget.settings.outdoorRouteRecent);
     final other = _entries.where((e) => !used.contains(e.id)).toList()
       ..sort((a, b) {
         final cmp = a.name.toLowerCase().compareTo(b.name.toLowerCase());
@@ -541,7 +566,7 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
         final latest = await _freshShortcut(entry);
         if (latest.version != snapshot.version ||
             latest.manifestSha != snapshot.manifestSha) {
-          throw StateError('Favourite route changed before opening');
+          throw StateError('Saved route changed before opening');
         }
         snapshot = latest;
       }

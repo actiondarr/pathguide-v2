@@ -488,12 +488,30 @@ void main() {
       await door('眼鏡舖', '左邊');
       await tapLabel(tester, '完成並儲存路網');
       await waitFor(tester, find.text('相機讀到 書局 OCR'));
+      expect(find.textContaining('尚有 1 個店招未覆核').hitTestable(), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('相機讀到 書局 OCR')).dy,
+        lessThan(tester.getTopLeft(find.text('已核對店名 書局')).dy),
+      );
       expect(
         tester
             .widget<FilledButton>(find.widgetWithText(FilledButton, '儲存路網'))
             .onPressed,
         isNull,
       );
+      tester.view.physicalSize = const Size(430, 932);
+      await tester.pumpAndSettle();
+      await captureG15(tester, 'g111-s6-indoor-review-regular-zh');
+      tester.view.physicalSize = const Size(320, 568);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      await tester.pumpAndSettle();
+      expect(find.textContaining('尚有 1 個店招未覆核').hitTestable(), findsOneWidget);
+      expect(find.text('儲存路網').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await captureG15(tester, 'g111-s6-indoor-review-compact-zh');
+      tester.view.physicalSize = const Size(450, 900);
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+      await tester.pumpAndSettle();
       await tapLabel(tester, '返回錄路');
       await tapLabel(tester, '開啟錄路相機');
       await more('加起點');
@@ -518,6 +536,7 @@ void main() {
       await tapLabel(tester, '覆核店名');
       await fill(tester, '店名', '書店');
       await tapLabel(tester, '採用店名');
+      expect(find.textContaining('個店招未覆核'), findsNothing);
       await tapLabel(tester, '儲存路網');
       await waitFor(tester, find.text('測試商場'));
 
@@ -532,6 +551,11 @@ void main() {
       await fill(tester, '搜尋店名、別名或舖號', '書局');
       await tester.pump();
       await tapLabel(tester, '書店 · 地下');
+      expect(find.text('去書店嘅路線已計好。'), findsNothing);
+      expect(find.text('開始導航'), findsNothing);
+      await openPositionMenu(tester);
+      await tapLabel(tester, '地下 · 萬寧 · 拍攝方向右邊');
+      await tester.pumpAndSettle();
       expect(find.text('去書店嘅路線已計好。'), findsOneWidget);
       expect(find.text('地下 · 萬寧 · 拍攝方向右邊'), findsOneWidget);
       expect(find.widgetWithText(FilledButton, '開始導航'), findsOneWidget);
@@ -811,6 +835,9 @@ void main() {
     expect(spoken, contains('可達起點'));
     await tapLabel(tester, '書店 · 一樓 · 舖 102');
     expect(find.text('一樓 · 電梯外 · 向走廊'), findsOneWidget);
+    expect(find.text('唯一已錄步行起點'), findsOneWidget);
+    expect(find.text('開始導航').hitTestable(), findsOneWidget);
+    await tapLabel(tester, '更改起點／已在店門');
     await openPositionMenu(tester);
     expect(find.textContaining('地下 · 萬寧'), findsNothing);
     expect(find.textContaining('地下 · KFC'), findsNothing);

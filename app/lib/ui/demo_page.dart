@@ -373,6 +373,49 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
   String _readback = '正在準備辨識…';
   bool _resumeAfterInterruption = false;
   bool _initializing = false;
+  bool _settingsRecoveryPending = false;
+  bool _settingsWasInactive = false;
+
+  Future<void> _openCameraSettings() async {
+    if (!_isIOS ||
+        !_active ||
+        _requestedRunning ||
+        _recognitionPhase != GuideRecognitionPhase.permission ||
+        _settingsRecoveryPending) {
+      return;
+    }
+    final generation = _sourceGeneration;
+    _settingsRecoveryPending = true;
+    _settingsWasInactive = false;
+    final opened = await PlatformVision.openCameraSettings();
+    if (!mounted || generation != _sourceGeneration) return;
+    if (!opened) {
+      _settingsRecoveryPending = false;
+      _settingsWasInactive = false;
+      _notifyFailure('未能開始辨識，請檢查相機權限後重試。');
+    }
+  }
+
+  Future<void> _resumeFromCameraSettings() async {
+    if (!_settingsRecoveryPending || !_settingsWasInactive) return;
+    _settingsRecoveryPending = false;
+    _settingsWasInactive = false;
+    final generation = _sourceGeneration;
+    final authorization = await PlatformVision.cameraAuthorizationStatus();
+    if (!mounted ||
+        !_active ||
+        generation != _sourceGeneration ||
+        _requestedRunning ||
+        _recognitionPhase != GuideRecognitionPhase.permission) {
+      return;
+    }
+    if (authorization == 'authorized') {
+      await _startRecognition(resuming: true);
+    } else {
+      _notifyFailure('未能開始辨識，請檢查相機權限後重試。');
+    }
+  }
+
   Completer<void>? _foreground;
   String? _pendingStatusAnnouncement;
   final FocusNode _settingsFocus = FocusNode();
@@ -504,6 +547,8 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     if (!_active || _requestedRunning) return;
     setState(() {
       _requestedRunning = true;
+      _settingsRecoveryPending = false;
+      _settingsWasInactive = false;
       _statusError = null;
       _hasStarted = true;
       _resumeAfterInterruption = false;
@@ -889,18 +934,14 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
           _status = '辨識資料流暫時不可用';
           _statusError = '$error';
         });
-        _notifyFailure('辨識已中斷，請按「重新嘗試」。');
+        unawaited(_notifyStreamFailure(_sourceGeneration));
       }
 
-      _sub = source.frames.listen(
-        (frame) {
-          if (_isCurrent(generation)) _onFrame(frame);
-        },
-        onError: streamFailed,
-        onDone: () => streamFailed('stream_closed'),
-      );
+      // Permission and model startup must settle independently of the event
+      // channel. A transient early stream error may otherwise cancel the
+      // outstanding native permission reply before the user responds.
       _initializing = true;
-      final status = await source.initialize();
+      var status = await source.initialize();
       // Permission dialogs briefly make iOS inactive. Finish this same startup
       // when foreground returns instead of requesting a second camera session.
       if (!_active && _isRequested(generation)) {
@@ -911,6 +952,19 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
       if (!_isCurrent(generation)) {
         await _stopVision();
         return;
+      }
+      // The OS dialog may resolve after the first native cancellation result.
+      // Recheck permission in the foreground, not the error's wording.
+      if (!status.ok && _isIOS && mode == SourceMode.camera) {
+        final authorization = await PlatformVision.cameraAuthorizationStatus();
+        if (!_isCurrent(generation)) return;
+        if (PlatformVision.permissionDenied(authorization)) {
+          status = const VisionSourceStatus(
+            ok: false,
+            message: '未獲相機權限，請到設定允許後重試。',
+            error: 'camera_denied',
+          );
+        }
       }
       // 原生相機啟動後才推送閾值；模擬來源同樣由來源負責過濾。
       source.threshold = _threshold;
@@ -924,13 +978,20 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
         _stopSpeech();
         final error = status.error ?? '';
         _notifyFailure(
-          error.startsWith('camera_denied:') || error.contains('相機權限已被拒絕')
+          error.startsWith('camera_denied') || error.contains('相機權限已被拒絕')
               ? '未能開始辨識，請檢查相機權限後重試。'
               : '未能開始辨識，請按「重新嘗試」。',
         );
         await _stopVision();
         return;
       }
+      _sub = source.frames.listen(
+        (frame) {
+          if (_isCurrent(generation)) _onFrame(frame);
+        },
+        onError: streamFailed,
+        onDone: () => streamFailed('stream_closed'),
+      );
       if (_sceneFeature &&
           mode == SourceMode.camera &&
           source is PlatformVision) {
@@ -995,6 +1056,57 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     final waiting = _foreground;
     _foreground = null;
     if (waiting != null && !waiting.isCompleted) waiting.complete();
+  }
+
+  // A foreground callback can arrive after a native stream/lease failure
+  // already ended startup while the permission sheet was still visible.
+  // Only correct the displayed failure; never start a new camera here.
+  Future<void> _recheckFailedCameraPermission() async {
+    if (!_isIOS ||
+        _mode != SourceMode.camera ||
+        !_hasStarted ||
+        _requestedRunning ||
+        _statusError == null ||
+        _recognitionPhase == GuideRecognitionPhase.permission) {
+      return;
+    }
+    final generation = _sourceGeneration;
+    final authorization = await PlatformVision.cameraAuthorizationStatus();
+    if (!mounted ||
+        !_active ||
+        _requestedRunning ||
+        generation != _sourceGeneration ||
+        _statusError == null ||
+        _recognitionPhase == GuideRecognitionPhase.permission ||
+        !PlatformVision.permissionDenied(authorization)) {
+      return;
+    }
+    setState(() {
+      _status = '未獲相機權限，請到設定允許後重試。';
+      _statusError = 'camera_denied';
+    });
+    _notifyFailure('未能開始辨識，請檢查相機權限後重試。');
+  }
+
+  Future<void> _notifyStreamFailure(int generation) async {
+    final authorization = _isIOS && _mode == SourceMode.camera
+        ? await PlatformVision.cameraAuthorizationStatus()
+        : null;
+    if (!mounted ||
+        !_active ||
+        _requestedRunning ||
+        generation != _sourceGeneration) {
+      return;
+    }
+    if (PlatformVision.permissionDenied(authorization)) {
+      setState(() {
+        _status = '未獲相機權限，請到設定允許後重試。';
+        _statusError = 'camera_denied';
+      });
+      _notifyFailure('未能開始辨識，請檢查相機權限後重試。');
+    } else {
+      _notifyFailure('辨識已中斷，請按「重新嘗試」。');
+    }
   }
 
   void _notifyFailure(String message) {
@@ -1065,6 +1177,11 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       _active = true;
       _releaseForegroundWait();
+      if (_settingsRecoveryPending && _settingsWasInactive) {
+        unawaited(_resumeFromCameraSettings());
+      } else {
+        unawaited(_recheckFailedCameraPermission());
+      }
       if (_resumeAfterInterruption) {
         _resumeAfterInterruption = false;
         unawaited(_startRecognition(resuming: true));
@@ -1072,6 +1189,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
       return;
     }
     _active = false;
+    if (_settingsRecoveryPending) _settingsWasInactive = true;
     if (!_requestedRunning && _statusError != null) {
       _pendingStatusAnnouncement = null;
       _stopSpeech();
@@ -1283,7 +1401,13 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
 
   GuideRecognitionPhase get _recognitionPhase {
     if (_statusError != null) {
-      return guidePermissionFailure(_statusError!)
+      final error = _statusError!;
+      final permission = _isIOS
+          ? error.startsWith('camera_denied') ||
+                error.contains('相機權限已被拒絕') ||
+                error.startsWith('permission_denied')
+          : guidePermissionFailure(error);
+      return permission
           ? GuideRecognitionPhase.permission
           : GuideRecognitionPhase.unavailable;
     }
@@ -1319,8 +1443,17 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
         ),
         title: const AppText('即時物件辨識'),
         cameraStatusAction:
-            _recognitionPhase == GuideRecognitionPhase.expired &&
-                _requestedRunning
+            _isIOS && _recognitionPhase == GuideRecognitionPhase.permission
+            ? OutlinedButton(
+                key: const ValueKey('recognition-camera-settings'),
+                onPressed: _openCameraSettings,
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(44, 44),
+                ),
+                child: Text(english ? 'Open Settings' : '開啟設定'),
+              )
+            : _recognitionPhase == GuideRecognitionPhase.expired &&
+                  _requestedRunning
             ? guideCameraRetryButton(
                 language: widget.settings.language,
                 onPressed: () {

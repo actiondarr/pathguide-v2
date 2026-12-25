@@ -11,7 +11,7 @@ import 'package:pathguide/settings/app_settings.dart';
 import 'package:pathguide/vision/vision_source.dart';
 
 import 'captured_route_store_test.dart' show TestVault;
-import 'mall_page_test.dart' show tapLabel, waitFor;
+import 'mall_page_test.dart' show tapLabel, waitFor, openPositionMenu;
 import 'navigation_phase_b_test.dart' show controller;
 import 'navigation_test.dart' as fixture;
 import 'recognition_session_test.dart' show Camera;
@@ -123,6 +123,11 @@ void main() {
       await waitFor(tester, find.text('書店 · 地下'));
       await tapLabel(tester, '書店 · 地下');
       expect(find.text('開始導航'), findsNothing);
+      // Both the original start and the verified approach at the fork lead
+      // to this shop. Planning must not guess which one will be used.
+      expect(find.text('選用這段室內路線'), findsNothing);
+      await openPositionMenu(tester);
+      await tapLabel(tester, '地下 · 萬寧 · 向 KFC');
       await tapLabel(tester, '選用這段室內路線');
       await tester.pumpAndSettle();
       expect(plan?.summary, contains('地下 · 萬寧 · 向 KFC'));

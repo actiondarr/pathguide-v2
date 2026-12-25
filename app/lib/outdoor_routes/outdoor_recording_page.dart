@@ -42,6 +42,9 @@ class _OutdoorRecordingPageState
       : OutdoorRecorder.fromDraft(widget.resumeDraft!);
   final _id = OutdoorRouteStore.newId();
   final _name = TextEditingController();
+  final _nameFieldKey = GlobalKey();
+  final _nameFocus = FocusNode();
+  String? _nameError;
   String? _markMessage;
   OutdoorTrack? _track;
   String? _saveError;
@@ -333,14 +336,25 @@ class _OutdoorRecordingPageState
         '請輸入最多 120 字嘅路線名稱。',
         'Enter a route name of up to 120 characters.',
       );
-      setState(() => _saveError = message);
+      setState(() => _nameError = message);
+      // The label and field remain mounted even if the companion has
+      // scrolled the route overview. Return directly to the required input.
+      _nameFocus.requestFocus();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final field = _nameFieldKey.currentContext;
+        if (mounted && field != null) {
+          unawaited(Scrollable.ensureVisible(field, alignment: 0));
+        }
+      });
       unawaited(say(message));
       return;
     }
     setState(() {
       _saving = true;
       _saveError = null;
+      _nameError = null;
     });
+    _nameFocus.unfocus();
     try {
       final store = await (widget.openStore ?? OutdoorRouteStore.open)();
       final saved = await store.save(_id, name, _track!);
@@ -799,47 +813,74 @@ class _OutdoorRecordingPageState
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Expanded(
-                    child: ListView(
+                    child: SingleChildScrollView(
                       padding: const EdgeInsets.all(20),
-                      children: [
-                        Semantics(
-                          header: true,
-                          child: Text(
-                            tr('覆核戶外錄路', 'Review outdoor recording'),
-                            style: Theme.of(context).textTheme.titleLarge,
-                          ),
-                        ),
-                        Text(outdoorTrackLabel(_track!, english)),
-                        const SizedBox(height: 12),
-                        if (_track!.partiallyReplayable)
-                          Text(
-                            tr(
-                              '可先保存同使用已錄路段；補錄缺段屬自選，未核對缺口唔會提供錄路方向。',
-                              'Save and use recorded segments now if desired. Repairing missing sections is optional; unverified gaps do not provide recorded directions.',
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Semantics(
+                            header: true,
+                            child: Text(
+                              MediaQuery.textScalerOf(context).scale(16) > 22
+                                  ? tr('覆核錄路', 'Review route')
+                                  : tr('覆核戶外錄路', 'Review outdoor recording'),
+                              semanticsLabel: tr(
+                                '覆核戶外錄路',
+                                'Review outdoor recording',
+                              ),
+                              style: Theme.of(context).textTheme.titleMedium,
                             ),
                           ),
-                        const SizedBox(height: 12),
-                        OutdoorRouteOverview(track: _track!, english: english),
-                        const SizedBox(height: 12),
-                        if (widget.resumeDraft != null)
-                          Text(
-                            tr(
-                              '另存續錄副本，原草稿不變。',
-                              'Saves a continued copy; the original draft stays unchanged.',
+                          const SizedBox(height: 12),
+                          TextField(
+                            key: _nameFieldKey,
+                            controller: _name,
+                            focusNode: _nameFocus,
+                            enabled: !_saving,
+                            maxLength: 120,
+                            textInputAction: TextInputAction.done,
+                            onChanged: (value) {
+                              if (_nameError != null &&
+                                  value.trim().isNotEmpty &&
+                                  value.trim().length <= 120) {
+                                setState(() => _nameError = null);
+                              }
+                            },
+                            decoration: InputDecoration(
+                              labelText: tr('路線名稱', 'Route name'),
+                              errorText: _nameError,
+                              errorMaxLines: 4,
                             ),
                           ),
-                        TextField(
-                          controller: _name,
-                          enabled: !_saving,
-                          maxLength: 120,
-                          decoration: InputDecoration(
-                            labelText: tr('路線名稱', 'Route name'),
+                          Text(
+                            tr(
+                              '輸入名稱，核對下方路線，再保存。',
+                              'Enter a name and review the route below before saving.',
+                            ),
                           ),
-                        ),
-                        if (_saveError != null)
-                          Text(_saveError!)
-                              .withLiveStatus(context.needsLiveRegion),
-                      ],
+                          if (widget.resumeDraft != null)
+                            Text(
+                              tr(
+                                '另存續錄副本，原草稿不變。',
+                                'Saves a continued copy; the original draft stays unchanged.',
+                              ),
+                            ),
+                          const SizedBox(height: 12),
+                          Text(outdoorTrackLabel(_track!, english)),
+                          if (_track!.partiallyReplayable)
+                            Text(
+                              tr(
+                                '可先保存同使用已錄路段；補錄缺段屬自選，未核對缺口唔會提供錄路方向。',
+                                'Save and use recorded segments now if desired. Repairing missing sections is optional; unverified gaps do not provide recorded directions.',
+                              ),
+                            ),
+                          const SizedBox(height: 12),
+                          OutdoorRouteOverview(
+                            track: _track!,
+                            english: english,
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                   Padding(
@@ -851,11 +892,20 @@ class _OutdoorRecordingPageState
                       children: [
                         if (_track!.partiallyReplayable)
                           Text(
-                            tr(
+                            MediaQuery.textScalerOf(context).scale(16) > 22
+                                ? tr('缺口內沒有錄路方向。', 'No recorded cues in gaps.')
+                                : tr(
+                                    '部分路線有缺口，缺口內沒有錄路方向。',
+                                    'Partial route: no recorded guidance in gaps.',
+                                  ),
+                            semanticsLabel: tr(
                               '部分路線有缺口，缺口內沒有錄路方向。',
                               'Partial route: no recorded guidance in gaps.',
                             ),
                           ),
+                        if (_saveError != null)
+                          Text(_saveError!)
+                              .withLiveStatus(context.needsLiveRegion),
                         FilledButton(
                           onPressed: _saving ? null : _save,
                           child: Text(
@@ -877,6 +927,7 @@ class _OutdoorRecordingPageState
 
   @override
   void dispose() {
+    _nameFocus.dispose();
     _name.dispose();
     super.dispose();
   }

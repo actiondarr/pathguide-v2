@@ -71,6 +71,8 @@ void main() {
   final speechCalls = <MethodCall>[];
   var failSpeechSetup = false;
   var denyCamera = false;
+  var cameraAuthorization = 'authorized';
+  var settingsOpened = true;
   final diagnostics = <String, Object>{};
   var scenePreparationFailures = 0;
   var sceneObservationEnabled = false;
@@ -88,6 +90,8 @@ void main() {
     speechCalls.clear();
     failSpeechSetup = false;
     denyCamera = false;
+    cameraAuthorization = 'authorized';
+    settingsOpened = true;
     scenePreparationFailures = 0;
     sceneObservationEnabled = false;
     pendingCamera = null;
@@ -167,6 +171,8 @@ void main() {
         }
         return switch (call.method) {
           'startPreview' => <String, Object>{'started': true},
+          'cameraAuthorizationStatus' => cameraAuthorization,
+          'openCameraSettings' => settingsOpened,
           'modelDir' => models.path,
           'loadModel' => <String, Object>{
             ...fallbackMetadata(loaded: true),
@@ -2063,6 +2069,171 @@ void main() {
     expect(speechCalls.where((c) => c.method == 'speak'), isNotEmpty);
     await close(tester);
   });
+
+  testWidgets(
+    'S5 first permission cancellation resolves denied on foreground',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(430, 932);
+      addTearDown(tester.view.reset);
+      pendingCamera = Completer<Object?>();
+      cameraAuthorization = 'notDetermined';
+      await start(tester, initialSection: AppSection.explore);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      pendingCamera!.complete(<String, Object>{
+        'started': false,
+        'error': '辨識已取消，請重新開始',
+      });
+      await flushAsync(tester);
+      cameraAuthorization = 'denied';
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await flushAsync(tester);
+      expect(find.text('未有相機權限，請檢查設定'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('recognition-camera-settings')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(visionCalls.where((c) => c == 'startPreview'), hasLength(1));
+      expect(visionCalls.where((c) => c == 'loadModel'), isEmpty);
+      expect(find.byType(VisionPreview), findsNothing);
+      await capture(tester, 's5-first-denial');
+      await close(tester);
+    },
+  );
+
+  testWidgets(
+    'S5 settings return rechecks denied then resumes only authorized',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 568);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      addTearDown(tester.view.reset);
+      denyCamera = true;
+      cameraAuthorization = 'denied';
+      await start(tester, initialSection: AppSection.explore);
+      final settings = find.byKey(
+        const ValueKey('recognition-camera-settings'),
+      );
+      expect(settings.hitTestable(), findsOneWidget);
+      await tester.tap(settings);
+      await flushAsync(tester);
+      expect(visionCalls.where((c) => c == 'openCameraSettings'), hasLength(1));
+      expect(visionCalls.where((c) => c == 'startPreview'), hasLength(1));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await flushAsync(tester);
+      expect(visionCalls.where((c) => c == 'startPreview'), hasLength(1));
+      expect(find.text('未有相機權限，請檢查設定'), findsOneWidget);
+      await capture(tester, 's5-compact-still-denied');
+      await tester.tap(settings);
+      await flushAsync(tester);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      denyCamera = false;
+      cameraAuthorization = 'authorized';
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await flushAsync(tester);
+      expect(visionCalls.where((c) => c == 'startPreview'), hasLength(2));
+      expect(find.text('等候最新辨識畫面'), findsOneWidget);
+      expect(settings, findsNothing);
+      expect(tester.takeException(), isNull);
+      await close(tester);
+    },
+  );
+
+  testWidgets('S5 camera startup failure without OS denial remains generic', (
+    tester,
+  ) async {
+    pendingCamera = Completer<Object?>();
+    await start(tester, initialSection: AppSection.explore);
+    pendingCamera!.complete(<String, Object>{
+      'started': false,
+      'error': '等待相機權限或啟動逾時',
+    });
+    await flushAsync(tester);
+    expect(find.text('物件辨識暫時不可用'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('recognition-camera-settings')),
+      findsNothing,
+    );
+    expect(visionCalls.where((c) => c == 'startPreview'), hasLength(1));
+    await close(tester);
+  });
+
+  testWidgets(
+    'S5 startup waits for permission even if frame stream fails first',
+    (tester) async {
+      pendingCamera = Completer<Object?>();
+      cameraAuthorization = 'notDetermined';
+      await start(tester, initialSection: AppSection.explore);
+      expect(visionCalls.where((c) => c == 'startPreview'), hasLength(1));
+      final releaseBefore = visionCalls.where((c) => c == 'release').length;
+      ServicesBinding.instance.channelBuffers.push(
+        'hk.pathguide/vision/frame',
+        const StandardMethodCodec().encodeErrorEnvelope(
+          code: 'camera_interrupted',
+        ),
+        (_) {},
+      );
+      await flushAsync(tester);
+      expect(find.text('物件辨識暫時不可用'), findsNothing);
+      expect(visionCalls.where((c) => c == 'release').length, releaseBefore);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      cameraAuthorization = 'denied';
+      pendingCamera!.complete(<String, Object>{
+        'started': false,
+        'errorCode': 'camera_denied',
+      });
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await flushAsync(tester);
+      expect(find.text('未有相機權限，請檢查設定'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('recognition-camera-settings')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(visionCalls.where((c) => c == 'startPreview'), hasLength(1));
+      expect(find.byType(VisionPreview), findsNothing);
+      // Drain the deliberately injected pre-subscription test buffer.
+      final buffers = ServicesBinding.instance.channelBuffers;
+      final drained = Completer<void>();
+      buffers.setListener('hk.pathguide/vision/frame', (_, callback) {
+        callback(null);
+        if (!drained.isCompleted) drained.complete();
+      });
+      await drained.future;
+      buffers.clearListener('hk.pathguide/vision/frame');
+      await close(tester);
+    },
+  );
+
+  testWidgets(
+    'S5 generic failure before system response corrects on foreground denial',
+    (tester) async {
+      pendingCamera = Completer<Object?>();
+      cameraAuthorization = 'notDetermined';
+      await start(tester, initialSection: AppSection.explore);
+      pendingCamera!.complete(<String, Object>{
+        'started': false,
+        'error': '辨識已取消，請重新開始',
+      });
+      await flushAsync(tester);
+      expect(find.text('物件辨識暫時不可用'), findsOneWidget);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      cameraAuthorization = 'denied';
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await flushAsync(tester);
+      expect(find.text('未有相機權限，請檢查設定'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('recognition-camera-settings')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(visionCalls.where((c) => c == 'startPreview'), hasLength(1));
+      expect(find.byType(VisionPreview), findsNothing);
+      await close(tester);
+    },
+  );
 
   testWidgets('camera permission failure exposes explicit retry', (
     tester,

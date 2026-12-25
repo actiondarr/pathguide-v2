@@ -65,6 +65,11 @@ abstract final class VisionMethods {
   /// 相机永不启动——表现为一片黑，且没有任何报错。
   static const String startPreview = 'startPreview';
 
+  // iOS only; read permission without requesting it or acquiring a lease.
+  static const String cameraAuthorizationStatus = 'cameraAuthorizationStatus';
+  // Open the app's system settings; never changes permission itself.
+  static const String openCameraSettings = 'openCameraSettings';
+
   /// 返回一个**可写**的目录（应用私有），用于把模型落盘。回包是路径字符串。
   ///
   /// 存在的原因：实测某些 ROM 上原生 `AssetManager.open()` 读不到

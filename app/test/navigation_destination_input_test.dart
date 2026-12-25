@@ -420,6 +420,21 @@ void main() {
       expect(nav.destination!.name, contains('未核實'));
       expect(services.queries, isEmpty);
       expect(services.starts, 0);
+      // Selected previews focus on route confirmation; explicitly return to
+      // destination search before attempting a different map link.
+      expect(find.byType(TextField), findsNothing);
+      final modify = find.text('修改目的地');
+      if (modify.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(
+          modify,
+          120,
+          scrollable: find.byType(Scrollable).first,
+        );
+      }
+      await tester.ensureVisible(modify);
+      await tester.tap(modify);
+      await tester.pumpAndSettle();
+      expect(nav.destination, isNull);
       await search('https://maps.app.goo.gl/opaque');
       expect(nav.destination, isNull);
       expect(nav.route, isNull);

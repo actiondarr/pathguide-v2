@@ -320,6 +320,7 @@ class _AppShellState extends State<AppShell> {
               showHeading: false,
               mode: OutdoorRouteListMode.ready,
               favoriteShortcutLimit: 3,
+              recentShortcutLimit: 2,
               startFavoritesImmediately: true,
               onFinished: _finishAndGoHome,
               openStore: widget.openOutdoorStore,

@@ -642,13 +642,6 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
                             Wrap(
                               spacing: 8,
                               children: [
-                                TextButton.icon(
-                                  onPressed: _available && _reader.supported
-                                      ? () => _capture(MenuImageSource.camera)
-                                      : null,
-                                  icon: const Icon(Icons.refresh),
-                                  label: Text(t('重拍相片', 'Retake')),
-                                ),
                                 Semantics(
                                   hint: consent,
                                   child: TextButton.icon(
@@ -762,7 +755,9 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
                       children: [
                         if (!compactKeyboard)
                           _action(
-                            t('拍攝相片', 'Take photo'),
+                            _chat.hasImage
+                                ? t('重拍相片', 'Retake photo')
+                                : t('拍攝相片', 'Take photo'),
                             Icons.camera_alt_outlined,
                             _available && _reader.supported
                                 ? () => _capture(MenuImageSource.camera)

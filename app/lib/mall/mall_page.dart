@@ -1054,11 +1054,7 @@ class _MallSearchPageState extends State<_MallSearchPage> {
       return plan.startId;
     }
     final shop = _map.shops[_shop];
-    if (widget.familiar) {
-      return shop == null ? null : _chooseFamiliarStart(shop, _startsFor(shop));
-    }
-    return (shop == null ? null : _startsFor(shop).firstOrNull) ??
-        _map.starts.keys.firstOrNull;
+    return shop == null ? null : _chooseFamiliarStart(shop, _startsFor(shop));
   }
 
   // A unique recorded approach needs no second choice, but it is not proof
@@ -1086,24 +1082,12 @@ class _MallSearchPageState extends State<_MallSearchPage> {
     setState(() {
       _saved = saved;
       final shop = _map.shops[_shop];
-      if (widget.familiar) {
-        if (!_map.startingApproaches.contains(_deliberateStart)) {
-          _deliberateStart = null;
-        }
-        _start = shop == null
-            ? null
-            : _chooseFamiliarStart(shop, _startsFor(shop));
-      } else {
-        if (!_map.startingApproaches.contains(_start)) {
-          _start = _map.starts.keys.firstOrNull;
-        }
-        if (shop != null) {
-          final starts = _startsFor(shop);
-          if (starts.isNotEmpty && !starts.contains(_start)) {
-            _start = starts.first;
-          }
-        }
+      if (!_map.startingApproaches.contains(_deliberateStart)) {
+        _deliberateStart = null;
       }
+      _start = shop == null
+          ? null
+          : _chooseFamiliarStart(shop, _startsFor(shop));
     });
   }
 
@@ -1127,12 +1111,8 @@ class _MallSearchPageState extends State<_MallSearchPage> {
     if (available.isEmpty) return;
     setState(() {
       _shop = shop.id;
-      if (widget.familiar) {
-        _changingStart = false;
-        _start = _chooseFamiliarStart(shop, available);
-      } else if (!available.contains(_start)) {
-        _start = available.first;
-      }
+      _changingStart = false;
+      _start = _chooseFamiliarStart(shop, available);
     });
   }
 
@@ -1393,12 +1373,8 @@ class _MallSearchPageState extends State<_MallSearchPage> {
     final starts = shop == null ? <String>[] : _startsFor(shop);
     final walking = shop == null ? <String>[] : _walkingStarts(shop, starts);
     final uniqueWalking =
-        widget.familiar &&
-        !_changingStart &&
-        walking.length == 1 &&
-        start == walking.single;
+        !_changingStart && walking.length == 1 && start == walking.single;
     final doorCheck =
-        widget.familiar &&
         start != null &&
         shop != null &&
         _map.route(start, shop.id)?.isEmpty == true;
@@ -1536,8 +1512,7 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                     DropdownMenuItem(
                       value: start,
                       child: Text(
-                        widget.familiar &&
-                                _map.route(start, shop.id)?.isEmpty == true
+                        _map.route(start, shop.id)?.isEmpty == true
                             ? t(
                                 '${_startLabel(start)}（已在店門，只核對位置）',
                                 '${_startLabel(start)} (already at entrance, verify location only)',
@@ -1553,10 +1528,7 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                         _deliberateStart = value;
                       }),
               ),
-            if (widget.familiar &&
-                shop != null &&
-                starts.isNotEmpty &&
-                start == null)
+            if (shop != null && starts.isNotEmpty && start == null)
               Text(
                 t(
                   walking.isEmpty

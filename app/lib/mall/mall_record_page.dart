@@ -1109,7 +1109,12 @@ class _MallRecordPageState extends State<MallRecordPage> {
 
   ({List<Widget> details, List<Widget> actions}) _review() {
     final signs = draft.pendingSigns;
-    final readyToSave = signs.every((sign) => sign.confirmedName != null);
+    final remaining = signs.where((sign) => sign.confirmedName == null).length;
+    final readyToSave = remaining == 0;
+    final reviewOrder = [
+      ...signs.where((sign) => sign.confirmedName == null),
+      ...signs.where((sign) => sign.confirmedName != null),
+    ];
     return (
       details: [
         Text(
@@ -1118,33 +1123,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
             '${draft.segmentCount} verified passages, ${draft.shopCount} destinations. Room for ${draft.remainingViews} more views.',
           ),
         ),
-        for (final lift in draft.lifts)
-          Text(
-            lift.exitId == null
-                ? t(
-                    '${lift.group} 未配對，只存草稿。',
-                    '${lift.group} unpaired. Draft only.',
-                  )
-                : t(
-                    '${lift.group} 由 ${draft.floorLabel(lift.waitId)} 到 ${draft.floorLabel(lift.exitId!)}',
-                    '${lift.group} from ${draft.floorLabel(lift.waitId)} to ${draft.floorLabel(lift.exitId!)}',
-                  ),
-          ),
-        for (final exit in draft.exits)
-          if (draft.node(exit.gateStartId) case final gate?)
-            Text(
-              t('已核實戶外出口：${gate.name}', 'Verified outdoor exit: ${gate.name}'),
-            ),
-        for (final key in draft.unfinished.keys)
-          Text(
-            t(
-              '${draft.node(key)!.name} 有未完成草稿，唔會用嚟帶路。',
-              'Unfinished passage at ${draft.node(key)!.name}. Excluded from guidance.',
-            ),
-          ),
-        if (readyToSave)
-          Text(t('店招已覆核，可以儲存路網。', 'Signs are ready. You can save the map.')),
-        for (final sign in signs)
+        for (final sign in reviewOrder)
           Card(
             child: Padding(
               padding: const EdgeInsets.all(12),
@@ -1183,8 +1162,44 @@ class _MallRecordPageState extends State<MallRecordPage> {
               ),
             ),
           ),
+        for (final lift in draft.lifts)
+          Text(
+            lift.exitId == null
+                ? t(
+                    '${lift.group} 未配對，只存草稿。',
+                    '${lift.group} unpaired. Draft only.',
+                  )
+                : t(
+                    '${lift.group} 由 ${draft.floorLabel(lift.waitId)} 到 ${draft.floorLabel(lift.exitId!)}',
+                    '${lift.group} from ${draft.floorLabel(lift.waitId)} to ${draft.floorLabel(lift.exitId!)}',
+                  ),
+          ),
+        for (final exit in draft.exits)
+          if (draft.node(exit.gateStartId) case final gate?)
+            Text(
+              t('已核實戶外出口：${gate.name}', 'Verified outdoor exit: ${gate.name}'),
+            ),
+        for (final key in draft.unfinished.keys)
+          Text(
+            t(
+              '${draft.node(key)!.name} 有未完成草稿，唔會用嚟帶路。',
+              'Unfinished passage at ${draft.node(key)!.name}. Excluded from guidance.',
+            ),
+          ),
+        if (readyToSave)
+          Text(t('店招已覆核，可以儲存路網。', 'Signs are ready. You can save the map.')),
       ],
       actions: [
+        if (remaining > 0)
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              t(
+                '尚有 $remaining 個店招未覆核；覆核或略過後先可以儲存。',
+                '$remaining sign(s) still need review. Review or skip before saving.',
+              ),
+            ),
+          ),
         _button(
           '儲存路網',
           'Save map',

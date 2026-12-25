@@ -342,86 +342,147 @@ void main() {
     variant: TargetPlatformVariant({TargetPlatform.iOS}),
   );
 
-  testWidgets(
-    'actual recorder review shows split geometry and allows save without repairing',
-    (t) async {
-      final location = TestLocation(), store = TestStore()..writes = 1;
-      addTearDown(location.events.close);
-      var time = 0;
-      final settings = AppSettings.memory();
-      await t.pumpWidget(
-        MaterialApp(
-          theme: await g15CaptureTheme(t),
-          debugShowCheckedModeBanner: g15CaptureFolder.isEmpty,
-          home: Builder(
-            builder: (context) => Scaffold(
-              body: TextButton(
-                onPressed: () => Navigator.of(context).push<String>(
-                  MaterialPageRoute(
-                    builder: (_) => OutdoorRecordingPage(
-                      settings: settings,
-                      location: location,
-                      speaker: NullSpeaker(),
-                      clock: () => elapsed(time),
-                      wallClock: () => at(time),
-                      openStore: () async => store,
+  for (final (english, compact) in [
+    (false, false),
+    (false, true),
+    (true, true),
+  ]) {
+    testWidgets(
+      'actual recorder review name first, split geometry and save without repairing (English: $english; compact: $compact)',
+      (t) async {
+        final location = TestLocation(), store = TestStore()..writes = 1;
+        addTearDown(location.events.close);
+        var time = 0;
+        final settings = AppSettings.memory(
+          language: english ? AppLanguage.english : AppLanguage.chinese,
+        );
+        String label(String zh, String en) => english ? en : zh;
+        final theme = await g15CaptureTheme(t);
+        t.view.devicePixelRatio = 1;
+        t.view.physicalSize = compact
+            ? const Size(320, 568)
+            : const Size(430, 932);
+        if (compact) t.platformDispatcher.textScaleFactorTestValue = 2;
+        addTearDown(t.view.reset);
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        await t.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            debugShowCheckedModeBanner: g15CaptureFolder.isEmpty,
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: TextButton(
+                  onPressed: () => Navigator.of(context).push<String>(
+                    MaterialPageRoute(
+                      builder: (_) => OutdoorRecordingPage(
+                        settings: settings,
+                        location: location,
+                        speaker: NullSpeaker(),
+                        clock: () => elapsed(time),
+                        wallClock: () => at(time),
+                        openStore: () async => store,
+                      ),
                     ),
                   ),
+                  child: const Text('Record'),
                 ),
-                child: const Text('Record'),
               ),
             ),
           ),
-        ),
-      );
-      await t.tap(find.text('Record'));
-      await t.pumpAndSettle();
-      for (time = 0; time <= 15; time++) {
-        location.events.add(fix(time, time * 2, 0));
-      }
-      time = 16;
-      location.events.add(fix(time, 32, 0, accuracy: 35));
-      time = 17;
-      location.events.add(fix(time, 80, 15));
-      for (time = 18; time <= 32; time++) {
-        location.events.add(fix(time, 80, 15 + (time - 17) * 2));
-      }
-      await t.pumpAndSettle();
-      expect(find.textContaining('軌跡有缺口'), findsOneWidget);
-      final finish = find.text('結束錄製並覆核');
-      await t.ensureVisible(finish);
-      await t.tap(finish);
-      await t.pumpAndSettle();
-      expect(location.stops, 1);
-      expect(find.byType(OutdoorRouteOverview), findsOneWidget);
-      final overview = t.widget<OutdoorRouteOverview>(
-        find.byType(OutdoorRouteOverview),
-      );
-      expect(overview.track.partiallyReplayable, isTrue);
-      expect(overview.track.segments, hasLength(2));
-      expect(find.textContaining('補錄缺段屬自選'), findsOneWidget);
-      await captureG15(t, 'g19-recording-review-fixture');
-      final name = find.byType(TextField);
-      expect(find.text('保存路線').hitTestable(), findsOneWidget);
-      expect(find.text('部分路線有缺口，缺口內沒有錄路方向。').hitTestable(), findsOneWidget);
-      if (name.evaluate().isEmpty) {
-        await t.scrollUntilVisible(
-          name,
-          120,
-          scrollable: find.byType(Scrollable).first,
         );
-      }
-      await t.ensureVisible(name);
-      await t.enterText(name, '可用部分路段');
-      final save = find.text('保存路線');
-      expect(save.hitTestable(), findsOneWidget);
-      await t.tap(save);
-      await t.pumpAndSettle();
-      expect(store.snapshot!.document.outdoor!.toMap(), overview.track.toMap());
-      expect(store.snapshot!.published, isFalse);
-      expect(t.takeException(), isNull);
-    },
-  );
+        await t.tap(find.text('Record'));
+        await t.pumpAndSettle();
+        for (time = 0; time <= 15; time++) {
+          location.events.add(fix(time, time * 2, 0));
+        }
+        time = 16;
+        location.events.add(fix(time, 32, 0, accuracy: 35));
+        time = 17;
+        location.events.add(fix(time, 80, 15));
+        for (time = 18; time <= 32; time++) {
+          location.events.add(fix(time, 80, 15 + (time - 17) * 2));
+        }
+        await t.pumpAndSettle();
+        expect(
+          find.textContaining(label('軌跡有缺口', 'The track has a gap.')),
+          findsOneWidget,
+        );
+        final finish = find.text(
+          label('結束錄製並覆核', 'Finish and review recording'),
+        );
+        expect(finish.hitTestable(), findsOneWidget);
+        await t.tap(finish);
+        await t.pumpAndSettle();
+        expect(location.stops, 1);
+        expect(find.byType(OutdoorRouteOverview), findsOneWidget);
+        final overview = t.widget<OutdoorRouteOverview>(
+          find.byType(OutdoorRouteOverview),
+        );
+        expect(overview.track.partiallyReplayable, isTrue);
+        expect(overview.track.segments, hasLength(2));
+        expect(
+          find.textContaining(
+            label('補錄缺段屬自選', 'Repairing missing sections is optional'),
+          ),
+          findsOneWidget,
+        );
+        final name = find.byType(TextField);
+        final save = find.text(label('保存路線', 'Save route'));
+        expect(name.hitTestable(), findsOneWidget);
+        expect(t.widget<TextField>(name).controller!.text, isEmpty);
+        expect(save.hitTestable(), findsOneWidget);
+        expect(
+          find
+              .text(
+                compact
+                    ? label('缺口內沒有錄路方向。', 'No recorded cues in gaps.')
+                    : label(
+                        '部分路線有缺口，缺口內沒有錄路方向。',
+                        'Partial route: no recorded guidance in gaps.',
+                      ),
+              )
+              .hitTestable(),
+          findsOneWidget,
+        );
+        await captureG15(
+          t,
+          'g111-s6-outdoor-review-${compact ? 'compact' : 'regular'}-${english ? 'en' : 'zh'}',
+        );
+        // Reviewing geometry can scroll the required input out of sight.
+        // Invalid Save must not write anything and should return directly to it.
+        await t.ensureVisible(find.byType(OutdoorRouteOverview));
+        await t.pumpAndSettle();
+        expect(save.hitTestable(), findsOneWidget);
+        await t.tap(save);
+        await t.pumpAndSettle();
+        expect(store.writes, 1);
+        expect(store.snapshot, isNull);
+        expect(name.hitTestable(), findsOneWidget);
+        expect(t.widget<TextField>(name).focusNode!.hasFocus, isTrue);
+        expect(
+          find.text(
+            label(
+              '請輸入最多 120 字嘅路線名稱。',
+              'Enter a route name of up to 120 characters.',
+            ),
+          ),
+          findsOneWidget,
+        );
+        await t.enterText(name, '可用部分路段');
+        expect(store.writes, 1);
+        await t.pumpAndSettle();
+        expect(save.hitTestable(), findsOneWidget);
+        await t.tap(save);
+        await t.pumpAndSettle();
+        expect(
+          store.snapshot!.document.outdoor!.toMap(),
+          overview.track.toMap(),
+        );
+        expect(store.snapshot!.published, isFalse);
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
 
   testWidgets(
     'familiar walk review uses same map and returns partial result without automatic merge',

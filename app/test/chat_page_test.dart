@@ -223,6 +223,7 @@ void main() {
       );
       expect(reader.reads, 0);
       expect(received, isEmpty);
+      expect(find.byTooltip('拍攝相片'), findsOneWidget);
       await captureG15(t, 'g23-chat-idle-fixture');
       await t.enterText(find.byKey(const ValueKey('chat-input')), '你好');
       await tapKey(t, 'chat-send');
@@ -243,6 +244,17 @@ void main() {
       expect(reader.lastSource, MenuImageSource.camera);
       expect(find.byKey(const ValueKey('chat-photo-preview')), findsOneWidget);
       expect(received.length, 1, reason: 'taking a photo never submits AI');
+      expect(find.byTooltip('重拍相片'), findsOneWidget);
+      expect(find.byTooltip('拍攝相片'), findsNothing);
+      expect(
+        find.text('重拍相片'),
+        findsNothing,
+        reason: 'The fixed camera action is the sole retake control',
+      );
+      expect(
+        find.byKey(const ValueKey('chat-camera')).hitTestable(),
+        findsOneWidget,
+      );
       expect(find.text('較早對話（不是目前相片）'), findsWidgets);
       await captureG15(t, 'g23-chat-photo-fixture');
       await tapKey(t, 'chat-ai-read');
@@ -258,6 +270,13 @@ void main() {
       expect(images[2], same(images[1]));
       await captureG15(t, 'g23-chat-turn-fixture');
       reader.document = null;
+      final readsBeforeCancel = reader.reads;
+      await tapKey(t, 'chat-camera');
+      expect(reader.reads, readsBeforeCancel + 1);
+      expect(reader.lastSource, MenuImageSource.camera);
+      expect(received.length, 3);
+      expect(find.byKey(const ValueKey('chat-photo-preview')), findsOneWidget);
+      expect(find.byTooltip('重拍相片'), findsOneWidget);
       await tapKey(t, 'chat-library');
       expect(reader.lastSource, MenuImageSource.library);
       expect(find.byKey(const ValueKey('chat-photo-preview')), findsOneWidget);
@@ -287,6 +306,7 @@ void main() {
       await t.tap(find.text('開始新對話'));
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('chat-photo-preview')), findsNothing);
+      expect(find.byTooltip('拍攝相片'), findsOneWidget);
       expect(find.text('示範回答 3'), findsNothing);
       await t.pumpWidget(const SizedBox());
     },

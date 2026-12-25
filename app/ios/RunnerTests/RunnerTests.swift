@@ -1441,6 +1441,65 @@ class RunnerTests: XCTestCase {
     XCTAssertEqual(coordinator.currentStatus, .idle)
   }
 
+  func testVisionFirstCameraDenialReturnsCodeAndStatusDoesNotStartCapture() {
+    let coordinator = CameraCoordinator()
+    var authorization = AVAuthorizationStatus.notDetermined
+    var callback: ((Bool) -> Void)?
+    var prompts = 0, starts = 0
+    let plugin = VisionPlugin(messenger: NavigationTestMessenger(),
+      cameraAuthorizationStatus: { authorization },
+      requestCameraAccess: { prompts += 1; callback = $0 },
+      cameraCoordinator: coordinator,
+      captureStart: { starts += 1; return true }, captureStop: {})
+    func assertStatus(_ expected: String) {
+      plugin.handle(FlutterMethodCall(methodName: "cameraAuthorizationStatus", arguments: nil)) {
+        XCTAssertEqual($0 as? String, expected)
+      }
+    }
+    assertStatus("notDetermined")
+    XCTAssertEqual(prompts, 0)
+    let denied = expectation(description: "first system permission denial")
+    plugin.handle(FlutterMethodCall(methodName: "startPreview", arguments: nil)) {
+      let response = $0 as? [String: Any]
+      XCTAssertEqual(response?["started"] as? Bool, false)
+      XCTAssertEqual(response?["errorCode"] as? String, "camera_denied")
+      denied.fulfill()
+    }
+    XCTAssertEqual(prompts, 1)
+    // Reproduced simulator runtime error before system permission choice.
+    plugin.captureInterrupted()
+    let interruptedHandled = expectation(description: "pending permission survives pre-start runtime notification")
+    DispatchQueue.main.async {
+      XCTAssertEqual(starts, 0)
+      XCTAssertNotEqual(coordinator.currentStatus, .idle)
+      authorization = .denied
+      callback?(false)
+      interruptedHandled.fulfill()
+    }
+    wait(for: [interruptedHandled, denied], timeout: 5)
+    assertStatus("denied")
+    authorization = .restricted
+    assertStatus("restricted")
+    XCTAssertEqual(starts, 0)
+    let released = expectation(description: "denied owner releases")
+    plugin.release { _ in released.fulfill() }
+    wait(for: [released], timeout: 5)
+    authorization = .authorized
+    assertStatus("authorized")
+    XCTAssertEqual(starts, 0)
+    let started = expectation(description: "explicit retry")
+    plugin.handle(FlutterMethodCall(methodName: "startPreview", arguments: nil)) {
+      XCTAssertEqual(($0 as? [String: Any])?["started"] as? Bool, true)
+      started.fulfill()
+    }
+    wait(for: [started], timeout: 5)
+    XCTAssertEqual(starts, 1)
+    XCTAssertEqual(prompts, 1)
+    let stopped = expectation(description: "retry releases")
+    plugin.release { _ in stopped.fulfill() }
+    wait(for: [stopped], timeout: 5)
+  }
+
   func testVisionReleaseInvalidatesLateCameraPermission() {
     var permission: ((Bool) -> Void)?
     let plugin = VisionPlugin(messenger: NavigationTestMessenger(),

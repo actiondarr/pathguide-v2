@@ -170,6 +170,12 @@ class PlatformVision implements VisionSource {
     final started = routeFeed != null || await _startPreview();
     if (_disposed) return cancelled;
     if (!started) {
+      // A cancelled lease may be reported before the OS permission callback.
+      if (defaultTargetPlatform == TargetPlatform.iOS &&
+          permissionDenied(await cameraAuthorizationStatus())) {
+        _startError = 'camera_denied';
+      }
+      if (_disposed) return cancelled;
       return VisionSourceStatus(
         ok: false,
         message:
@@ -248,12 +254,38 @@ class PlatformVision implements VisionSource {
   ///
   /// 加超时的原因：权限对话框若因 Activity 重建等原因没有回调，
   /// Future 会永不完成。宁可超时给出明确提示，也不要卡在「正在初始化」。
+  static Future<String?> cameraAuthorizationStatus() async {
+    try {
+      return await const MethodChannel(kVisionChannel)
+          .invokeMethod<String>(VisionMethods.cameraAuthorizationStatus)
+          .timeout(const Duration(seconds: 2));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<bool> openCameraSettings() async {
+    try {
+      return await const MethodChannel(kVisionChannel)
+              .invokeMethod<bool>(VisionMethods.openCameraSettings) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static bool permissionDenied(String? authorization) =>
+      authorization == 'denied' || authorization == 'restricted';
+
   Future<bool> _startPreview() async {
     try {
       final reply = await _method
           .invokeMethod<Map<Object?, Object?>>(VisionMethods.startPreview)
           .timeout(const Duration(seconds: 60));
-      _startError = reply?['error'] as String?;
+      final code = reply?['errorCode'];
+      _startError = code == 'camera_denied'
+          ? 'camera_denied: ${reply?['error'] ?? ''}'
+          : reply?['error'] as String?;
       return reply?['started'] == true;
     } on TimeoutException {
       _startError = '等待相機權限或啟動逾時';

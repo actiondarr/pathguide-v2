@@ -277,8 +277,8 @@ class _NavigationPageState extends State<NavigationPage>
     final gates = target.map.gates.values;
     if (gates.isEmpty) {
       return _text(
-        '未有已錄入口，不能由戶外接續',
-        'No recorded entrance for outdoor transfer',
+        '未有已錄入口，不能由戶外接續；已在商場請用室內導航。',
+        'No recorded entrance for outdoor transfer. If already inside, use Indoor navigation.',
       );
     }
     if (!gates.any(target.reachable)) {
@@ -2209,7 +2209,7 @@ class _NavigationPageState extends State<NavigationPage>
                     () => nav.select(widget.initialDestination!),
                     primary: true,
                   ),
-                if (!hasTask && !widget.returnNavigation) ...[
+                if (place == null && !hasTask && !widget.returnNavigation) ...[
                   TextField(
                     controller: _query,
                     enabled: _canChooseDestination,
@@ -2244,11 +2244,30 @@ class _NavigationPageState extends State<NavigationPage>
                   ),
                   if (nav.searchService.provider == MapProvider.google)
                     const AppText('搜尋資料：Google Maps'),
+                  if (_shops.isNotEmpty)
+                    Semantics(
+                      header: true,
+                      child: Text(
+                        _text('已錄室內店舖', 'Recorded indoor shops'),
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                    ),
                   for (final target in _shops)
                     ListTile(
                       title: Text(target.label),
                       subtitle: Text(_shopCoverage(target)),
-                      onTap: _destinationTap(() => _chooseShop(target)),
+                      enabled: target.map.gates.isNotEmpty,
+                      onTap: target.map.gates.isEmpty
+                          ? null
+                          : _destinationTap(() => _chooseShop(target)),
+                    ),
+                  if (nav.results.isNotEmpty)
+                    Semantics(
+                      header: true,
+                      child: Text(
+                        _text('地圖地點 · 戶外步行', 'Map places · Outdoor walking'),
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
                     ),
                   for (final result in nav.results)
                     ListTile(
@@ -2271,6 +2290,11 @@ class _NavigationPageState extends State<NavigationPage>
                     ),
                   ),
                   Text(place.address),
+                  // Once selected, keep the review focused on this exact
+                  // destination. The existing modification action returns to
+                  // the search page; route cancellation remains available.
+                  if (nav.busy && !widget.returnNavigation)
+                    _button('取消查詢', () => nav.end()),
                   if (_target case final target?)
                     Semantics(
                       liveRegion: true,

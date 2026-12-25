@@ -50,6 +50,7 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
   private var sessionConfigured = false
   // Main-queue generation invalidates permission and handoff completions.
   private var cameraGeneration = 0
+  private var pendingPermissionGeneration: Int?
   private var cameraAccess: CameraLeaseClient?
   private let cameraCoordinator: CameraCoordinator
   private weak var previewView: VisionPreviewUIView?
@@ -136,9 +137,13 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
 
   deinit { sceneMotion.stopDeviceMotionUpdates(); NotificationCenter.default.removeObserver(self) }
 
-  @objc private func captureInterrupted() {
+  @objc func captureInterrupted() {
     DispatchQueue.main.async { [weak self] in
       guard let self, self.cameraAccess?.isCurrent == true else { return }
+      // AVFoundation can emit a runtime notification while the OS permission
+      // sheet is open, before we have started capture. Keep the pending
+      // permission reply authoritative; background/handoff still cancels it.
+      guard self.pendingPermissionGeneration != self.cameraGeneration else { return }
       self.eventSink?(FlutterError(code: "camera_interrupted", message: nil, details: nil))
       self.release { _ in }
     }
@@ -247,6 +252,17 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
         }
         DispatchQueue.main.async { result(nil) }
       }
+    case "cameraAuthorizationStatus":
+      switch cameraAuthorizationStatus() {
+      case .authorized: result("authorized")
+      case .denied: result("denied")
+      case .restricted: result("restricted")
+      case .notDetermined: result("notDetermined")
+      @unknown default: result("unknown")
+      }
+    case "openCameraSettings":
+      guard let url = URL(string: UIApplication.openSettingsURLString) else { result(false); return }
+      UIApplication.shared.open(url, options: [:]) { opened in result(opened) }
     case "startPreview":
       requestPermissionAndStart(result)
     case "loadModel":
@@ -317,6 +333,7 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
   private func requestPermissionAndStart(_ result: @escaping FlutterResult) {
     cameraAccess?.cancel()
     cameraGeneration += 1
+    pendingPermissionGeneration = nil
     let expected = cameraGeneration
     let reply = CameraOnceReply<Any?>(result)
     let access = CameraLeaseClient(owner: .vision, coordinator: cameraCoordinator) {
@@ -327,13 +344,14 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
       guard expected == self.cameraGeneration, access.isCurrent else {
         reply.finish(["started": false, "error": "辨識已取消，請重新開始"]); return
       }
+      self.pendingPermissionGeneration = nil
       if granted {
         self.startSession({ value in
           reply.finish(value)
           if (value as? [String: Any])?["started"] as? Bool != true { access.cancel() }
         }, expected: expected)
       } else {
-        reply.finish(["started": false, "error": "相機權限已被拒絕；可在設定的私隱與保安中重新允許"])
+        reply.finish(["started": false, "errorCode": "camera_denied", "error": "相機權限已被拒絕；可在設定的私隱與保安中重新允許"])
         access.cancel()
       }
     }
@@ -346,6 +364,7 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
       case .authorized:
         begin(true)
       case .notDetermined:
+        self.pendingPermissionGeneration = expected
         self.requestCameraAccess { [weak self] granted in
           guard self != nil else { return }
           DispatchQueue.main.async { begin(granted) }
@@ -431,6 +450,7 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
 
   func release(_ result: @escaping FlutterResult) {
     cameraGeneration += 1
+    pendingPermissionGeneration = nil
     if let access = cameraAccess {
       cameraAccess = nil
       access.cancel { confirmed in

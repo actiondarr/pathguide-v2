@@ -176,7 +176,7 @@ Build51 2840c15 已保全，用戶批准剩餘三項，依序1 導航hub直入�
 | M1 同行者智能候選 | 只沿用MallCamera、RouteObservationSource及原生最新影格mailbox；新增錄路可選camera health monitor，不強制額外motion permission，不新增相機。曝光/細節及低解析相似度只供選相，非定位信心；session/route/generation/clockEpoch/sequence/host time、最新clear health/view epoch及原始方向綁定，分析後重新檢查；單一sequential loop無堆積或重覆。每段最多6–8張transient，記錄次序，停止及覆核、選相及手動補拍，取消/離頁/背景/相機中斷/變向撤回過期候選，不自動提交資料或造分叉。人確認真正起點、終點、來向/去向、店門、候梯、樓層、逆行才建路網。 | 有界buffer、低質/空景/近重覆、跨session、stale/轉向/中斷/手動優先、單一鏡頭、候選取消不寫圖、實際companion UI中英/大字/VO、原手動/儲存/回程；選相工程不宣稱判址。 |
 | M2 有序參考及容量 | MallSegment optional ordered intermediate views，舊資料缺欄空list，原approach/end不變，每段最多兩張額外，實際方向先後、owner/media SHA/observations、fresh monotonic provenance與同capture session，錯段/錯序/重覆拒絕。正式endpoint才可觸發終點/分叉/店門；沿途中途候選不能作到達、轉向、跳段或新的站位；只能保守確認本段/進度，無效候選沿用原手動路段。商場專用總參考最多128、每層最多64、同批比較64、非商場cap64不變；既有加密索引、媒體擁有權、64MiB per route實體/歷史版本、256MiB library、舊格式、原圖原feature與資料保留。容量不足拒絕額外候選，不破壞原路段。較大路網同一live frame feature global batches<=64完整比較才判best/runner-up，不截首64、不刪負對照；任何batch錯誤/過期/health/lease/epoch變化停止方向。若安全容量擴展受阻，記錄具體原因而保留原門檻。 | 舊schema roundtrip；順序/唯一/owner/media/原始不改；候選撤回/取消；容量/單層/總量/舊格式/其他route store；batch complete/global ambiguity/其他樓層負對照、過期/中途error拒絕；加密重開；非終點不得觸發分叉/到達。 |
 | M3 完整有向路網引擎 | itinerary擴成typed ordered walk/lift legs（兼容現有single-lift consumers/API）；arrival-state graph只遍歷已核對turn+unblocked segment及明確配對lift wait→exit；finite/cycle safe、prefer fewer lifts/steps，保留單向/封閉/未配對/缺出口拒絕，不推定連接。同次可多程升降機，每程目標樓層非final floor，暫停步行方向，兩幅不同新鮮靜止且面向吻合畫面及實際目的層牌核對才續走；錯樓/反向/舊證據不放行，不越lift預告舊方向。普通室內可自動嘗試已覆蓋位置（只實際已錄stationary start或有向到達view，非中途/店招推定位置）；跨層完整負對照、兩幅新鮮靜止+layout一致、無樓層衝突、唯一候選才確認站位/來向；歧義/未覆蓋/無路保留任務、可選已知起點重試。途中改店/臨時封路先停舊提示及保留原目標，重新核對anchor+最新map revision+blocked overlay後規劃，無法核對不開始、可取消保留舊行程；乘梯期間未核實出𨋢不得改向。保留Build54戶外linked gate、回程及獨立出口證據，不以任意定位代替linked gate。 | 多程G→1→3、合法來向/loop/blocked/one-way/unpaired、exit/中間層語音/錯final floor停、無路/歧義、已錄點/錯面向/stale/停步、明確fallback、改目標/封路/取新map不重播舊cue、普通/熟路/戶外↔室內回程完整回歸。 |
-| M4 正式UI及整合 | 首頁仍三入口；直接室內選已錄店，先自動核對位置、失敗才提示已知起點，保留目的地、單一相機、語音優先及持久辨識偏好。同行者選方向、候選集中覆核、命名終點/分叉/店門/樓層/回程，未確認資料待覆核，保留手動及草稿恢復。途中改目的地安全暫停、核對anchor，更新VO語義/焦點、大字、恢復/結束及錯誤。 | 實際Flutter entry fixture，中英/VO/大字、正常/手動fallback/取消/歧義、全Flutter預設及dual+assistant-only Firebase=false、iOS native tests、必要backend offline、UI hotfix後下一未用版號（預計Build57）未簽署候選，保留55和原Profile/模型/AI，非強制只g1-dot及證據。 |
+| M4 正式UI及整合 | 首頁仍三入口；直接室內選已錄店，先自動核對位置、失敗才提示已知起點，保留目的地、單一相機、語音優先及持久辨識偏好。同行者選方向、候選集中覆核、命名終點/分叉/店門/樓層/回程，未確認資料待覆核，保留手動及草稿恢復。途中改目的地安全暫停、核對anchor，更新VO語義/焦點、大字、恢復/結束及錯誤。 | 實際Flutter entry fixture，中英/VO/大字、正常/手動fallback/取消/歧義、全Flutter預設及dual+assistant-only Firebase=false、iOS native tests、必要backend offline、UI及操作流程簡化後下一未用版號（預計Build58）未簽署候選，保留55和原Profile/模型/AI，非強制只g1-dot及證據。 |
 | G2 獨立真機 | 同行者陪同，實際FeaturePrint R4/O4（CPU/default、新舊參考打分、同異位置/光線/方向/相似走廊）、M1自動選相及多地標與人工對照、同層/跨多層/失位/反向/封路/改點/雙向行程、iPhone熱/耗電/時序/VoiceOver/人工介入。只有真實驗證通過才宣稱正式導航，現在不代發付費AI或額外裝機。 | 每次受控用例不得錯轉/錯層/假到達；另記漏報/恢復、P50/P95、掉幀、操作數；模擬器不當作真機性能或安全保證。 |
 
 ### G1.11 前置 UI hotfix（Build56）
@@ -194,6 +194,26 @@ Build51 2840c15 已保全，用戶批准剩餘三項，依序1 導航hub直入�
 | U7 | 靜態分析、focused tests、Flutter 預設及 dual+assistant-only Firebase=false 全回歸、iOS simulator、實際合成 Flutter 畫面、中英/正常/小屏/大字/長文/feedback/keyboard/相機恢復驗收，未簽署 Build56 保留原模型設定及比較證據；G2 真機及主控驗收待安排。 | 工程完成：全 analyzer0；最終預設及 dual+assistant-only Firebase=false 各1095通過／8預設跳過／0失敗，最終實渲137通過／8跳過／0失敗、70張合成 Flutter 畫面，iOS simulator90/90；Build56雙候選已驗證。 |
 
 **Build56 UI hotfix 最終驗收（2026-12-25）**：初回全套唯一失敗為新增英文語速測例未先掛載 lazy list 元件；只改測試以有界捲動載入，保留語義、選擇、關閉及持久化核對，最終專項8/8與兩套全套重跑均通過。iOS RunnerTests 90/90；FeaturePrint 同/異圖在 simulator 的原 R4 問題仍然重現，唔等於實地定位可靠。未簽署 Release 123,918,730 bytes（75.8秒）及原私人 Profile 134,035,586 bytes（57.9秒），各188檔，1.12.4(56)、原 hk.pathguide.pathguide、arm64/iOS15.0 target，Runner 未簽署及無 provisioning；四個 tflite 檔案各與 Build55 SHA-256 完全相同。Profile FIREBASE、APP_CHECK_DEBUG、DUAL、QUESTION、READING true；舊 MENU、MENU_QUESTION、SCENE、PHOTO_ONLY false，不含 DeepSeek client key，原私人配置留本機。未簽署／裝機／部署／代發付費 AI 請求／刪除資料。手機最後核實仍 Build55；Build55及更舊候選保留。G1.11 M1–M4 暫停，需獨立重新安排；G2 真機 VoiceOver、相機、實際導航及 AI 仍未驗收。測試畫面屬合成 fixture，黑色預覽及模擬鍵盤區域不代表實際真機結果。
+
+### G1.11 前置：日常操作流程簡化（Build57，2026-12-26）
+
+基準 `4c6f28d14737fabfa2ea606933247a5e5b50bdce`。Build56 已原地裝機並完成兩套離線連續流程；獨立 iPhone 15 Pro Max simulator 原生 App 已操作相機拒絕／重試、真本機 OCR、合成 GPS 走路錄製與有缺口保存、重行重定位與部分路段結束、設定持久化；Flutter 單一 App 連續 20 處 checkpoint 通過。證據不代表真實走路／相機辨識／跨樓層／VoiceOver／DeepSeek 驗收。M1–M4 繼續暫停；只做現有底層足夠的日常操作簡化，不增加首頁入口或重做已完成功能。
+
+| 次序 | 實作及驗收條件 | 狀態 |
+| --- | --- | --- |
+| S1 | 現有收藏／最近熟路優先放導航中心可達的快捷區；真正已錄、可用、明確選擇的行程才開啟核對；共享原有單向／回程／草稿／預覽／管理／重複點按保護，唔重建資料或入口。 | 專項完成：保留最多3收藏，加最多2最近完成、去重，普通單向由中心一按核對，雙向仍選方向。S1–S3 新實際入口6/6（430×932及320×568 2×），舊目的地8/8及商場7/7。 |
+| S2 | 核對已存在戶外文字／語音搜尋、收藏／最近地點、室內已錄店及 linked journey；減少重複選擇，不移除同名、入口、樓層、路網有效性及方向核對。不得虛構未錄路線或擅自開始。 | 專項完成：共用既有複合本機搜尋；已錄與地圖結果分組、無入口不開啟，已選預覽只留修改及開始，修改保留原查詢文字、需主動再搜尋，不保留過期結果或自動算路；focused 舊目的地8/8。 |
+| S3 | 現有室內起點只有一個合法可達者，可預選；仍須使用者開始及實際相機／樓層／面向核對，多起點不能自動猜。任意位置及多次跨層由 M1–M4 另做。 | 專項完成：修正非日常規劃入口曾猜第一個起點，所有入口共用唯一合法步行起點／明確多選，店門另核對；未改資料和定位判斷，商場7/7及既有接續回歸。 |
+| S4 | AI智能助手以現有文字／語音、可選相片、原本 AI-first、同圖多輪、朗讀與取消、本機 OCR 為本；核對是否有多餘操作，保持原有會話及 R5 證據，無自動付費請求。 | 專項完成：同一固定相機掣在有相時為重拍，移除相片卡重複重拍；AI-first、文字、語音、相簿、同相追問、離線OCR、取消舊相保留與讀出／停止全部保留。Chat/controller 18/18。 |
+| S5 | 即時辨識首次相機權限拒絕直接顯示準確原因及設定入口，返回後可安全復核權限與恢復原有任務；其他定位／失網／暫停恢復沿用原驗證。不可自動啟用未授權相機、過期影格或 AI。 | 專項完成：typed denied及前台唯讀授權查詢、直接開啟設定、已明確開始且返回已授權才恢復一次；未授權不重啟，其他錯誤不冒認權限，fresh frame及原導航復位保留。首版 Flutter7/7、原生3/3但實際 iPhone15PM simulator 首次拒絕仍重現泛錯：授權彈窗前 runtime interruption 提前取消 lease，隨後拒絕 callback 過期。修原生 pending permission generation 與 Dart 成功初始化才訂閱影格、前台唯讀復核；修後 Flutter9/9；實際重設隔離 iOS27 simulator 相機權限再由首頁操作並拒絕，彈窗期間保持準備中，首次拒絕立即明確顯示無權限及開啟設定／重試。按設定確實開啟 iOS 系統設定（模擬器落主頁，未驗真機相機子頁），未改授權直接返回保持同一權限狀態，不自啟、不開 Ask/Scene；實際截圖保存，真機相機與 VoiceOver 未驗。完整 native 隔離重跑91/91。 |
+| S6 | 同行者錄製維持集中開始→記錄→完成→覆核→保存；安全證據、合法分叉／跨層／缺口及方向保留，不開發半自動選相或智能錄路 M1–M4。 | 專項完成：戶外覆核必填名稱先顯示，空名Save回欄不寫盤；室內未覆核店招前置、剩餘數與保存固定，原證據及review不減。實際錄路/保存/重開/規劃截圖測試4/4、scoped analyzer0。 |
+| S7 | 設定語音、辨識及現有偏好持久化，不於新導航隨意重設。完整連續流程、430×932正常及320×568 2×字畫面、語義、Flutter雙套、native回歸、未簽署 Build57。 | 偏好專項8/8，實際切入口及重讀設定保留0.8x／兩辨識開關關閉，未改儲存格式；連續21 checkpoint 1 pass、0雲端調用。完整 analyzer0；最終 Flutter 預設及 dual+assistant-only Firebase=false 各1110通過、8個既有預設跳過、0失敗；連續21步在相機競態修復後再完整通過（0雲端調用）；iOS RunnerTests 91/91零失敗。兩個未簽署候選已建置核對。 |
+
+保留 Build56、現有資料及私人 AI 設定，不安裝、部署、付費 AI 或其他分支。
+
+**驗收過程保留**：首回全 Flutter 因已移除的舊預覽搜尋欄測例及新增 compact 語音捲動 fixture 異常未過，先以實際「修改目的地」入口保留舊安全斷言、再由真正 ListView 反向捲至按鈕可按，focused 兩遍6/6；未降低產品驗收。模擬器實際初次拒絕競態修復後重跑最終兩套1110/8/0，真實連續流程21處，沒有發出雲端 AI 請求。原生同時跑 Flutter 曾使舊雙模型共用feed等待10秒逾時（90/91）；停止其他測試後同源全套隔離91/91、該測例3.834秒，未放寬影格有效期或更改該測例。R4 FeaturePrint 模擬器同／異圖重疊問題仍保留；G2須真機校準。
+
+**Build57 最終候選（2026-12-26）**：1.12.4(57)、原 hk.pathguide.pathguide、arm64／最低 iOS15.0，未簽署 Release 123,944,748 bytes（96.3秒）及未簽署私人 Profile 134,061,768 bytes（81.9秒），各188規則檔，Runner未簽署且無 provisioning；4個 tflite 與各 Build56 SHA-256完全相同。Release dual true、Firebase及AI false；沿用原批准私人 Profile 的 Firebase、APP_CHECK_DEBUG、dual、QUESTION、READING true；MENU、MENU_QUESTION、SCENE、PHOTO_ONLY false，無 DeepSeek client key define。原3個本機私人設定與舊副本逐 byte 相同，不提交；Build56 原候選及實體手機1.12.4(56)保留。此輪未簽署／裝機／部署／代發AI請求／刪真實資料。G1.11 M1–4 暫停；真機實地導航、R4/O4、實際相機、VoiceOver及DeepSeek仍須獨立集中驗收。
 
 <a id="g18"></a>
 ## G1.8　主控驗收修正與效能改善
