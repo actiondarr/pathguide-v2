@@ -69,7 +69,7 @@ void main() {
       'yolo26n-coco.tflite',
     });
     expect(paths.values.every((v) => File(v as String).existsSync()), isTrue);
-    expect(source.classIds.length, 20);
+    expect(source.classIds.length, 98);
     Future<void> emit(
       String mode,
       Set<int> supported,
@@ -123,11 +123,11 @@ void main() {
     'supportedClassIds': supported,
     'observedClassIds': observed,
   };
-  test('dual capabilities accept only whole fresh groups and exact 20 class loading', () {
+  test('dual capabilities accept only whole fresh groups and exact 98 class loading', () {
     for (final seen in [
       <int>[],
       primary,
-      [6, 11],
+      PilotFrameCapabilities.auxiliary.toList(),
       both,
     ]) {
       final result = PilotFrameCapabilities.parse(
@@ -162,7 +162,7 @@ void main() {
     );
     expect(PilotFrameCapabilities.parse(wire('unknown', ids, ids)), isNull);
   });
-  test('all twenty local bilingual labels are accepted without cloud', () {
+  test('all 98 local bilingual labels are accepted without cloud', () {
     for (final id in PilotFrameCapabilities.both) {
       final label = labelOf(id)!;
       expect(RecognitionQuestion.parse(label.nameZh)?.label?.id, id);

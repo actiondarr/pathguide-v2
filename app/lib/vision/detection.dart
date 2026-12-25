@@ -20,6 +20,8 @@ class Detection {
     required this.cy,
     required this.w,
     required this.h,
+    this.conditionalSpeechConfirmed = false,
+    this.conditionalSpeechScore = 0,
   });
 
   /// 类别 id，对应 `labels.dart` 的 `kLabels` 下标。
@@ -29,6 +31,10 @@ class Detection {
   final double cy;
   final double w;
   final double h;
+  // Native auxiliary observations must confirm a conditional class on two
+  // distinct fresh captures in the same view; never infer distance.
+  final bool conditionalSpeechConfirmed;
+  final double conditionalSpeechScore;
 
   /// 由中心点 + 宽高还原成左上角 + 宽高的矩形。
   Rect get normalizedRect => Rect.fromLTWH(cx - w / 2, cy - h / 2, w, h);
@@ -45,12 +51,26 @@ class Detection {
     final cy = parseVisionDouble(raw['cy']);
     final w = parseVisionDouble(raw['w']);
     final h = parseVisionDouble(raw['h']);
-    if (id == null || score == null || cx == null || cy == null ||
-        w == null || h == null) {
+    if (id == null ||
+        score == null ||
+        cx == null ||
+        cy == null ||
+        w == null ||
+        h == null) {
       return null;
     }
     if (score.isNaN || cx.isNaN || cy.isNaN || w.isNaN || h.isNaN) return null;
-    return Detection(id: id, score: score, cx: cx, cy: cy, w: w, h: h);
+    return Detection(
+      id: id,
+      score: score,
+      cx: cx,
+      cy: cy,
+      w: w,
+      h: h,
+      conditionalSpeechConfirmed: raw['conditionalSpeechConfirmed'] == true,
+      conditionalSpeechScore:
+          parseVisionDouble(raw['conditionalSpeechScore']) ?? 0,
+    );
   }
 
   @override
@@ -115,15 +135,11 @@ class DisplayFit {
   }) {
     // 退化输入（帧尺寸为 0、控件尚未布局）不能让 NaN/inf 流进 CustomPainter，
     // 那会直接崩掉绘制。给一个恒等映射。
-    if (frame.width <= 0 || frame.height <= 0 ||
-        view.width <= 0 || view.height <= 0) {
-      return DisplayFit._(
-        frame: frame,
-        view: view,
-        scale: 1,
-        dx: 0,
-        dy: 0,
-      );
+    if (frame.width <= 0 ||
+        frame.height <= 0 ||
+        view.width <= 0 ||
+        view.height <= 0) {
+      return DisplayFit._(frame: frame, view: view, scale: 1, dx: 0, dy: 0);
     }
     final sx = view.width / frame.width;
     final sy = view.height / frame.height;
@@ -153,7 +169,8 @@ class DisplayFit {
   }
 
   @override
-  String toString() => 'DisplayFit(frame: $frame, view: $view, '
+  String toString() =>
+      'DisplayFit(frame: $frame, view: $view, '
       'scale: ${scale.toStringAsFixed(4)}, dx: ${dx.toStringAsFixed(1)}, '
       'dy: ${dy.toStringAsFixed(1)})';
 }

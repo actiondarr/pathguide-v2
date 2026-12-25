@@ -1635,7 +1635,7 @@ class RunnerTests: XCTestCase {
     }
   }
 
-  func testPilotRawDecoderMapped18AndCOCOArgmaxBeforeDisabledFilter() {
+  func testPilotRawDecoderMapped18AndCOCOFullArgmax() {
     let primary = IOSObjectModelContract.primary.ids
     let anchors = primary.count
     var raw = [Float32](repeating: 0, count: anchors * (primary.count + 4))
@@ -1669,21 +1669,61 @@ class RunnerTests: XCTestCase {
     coco[4 * a + 0] = 0.95         // person
     coco[5 * a + 1] = 0.90         // bicycle
     coco[4 * a + 2] = 0.85         // lower person score
-    coco[(4 + 2) * a + 2] = 0.99   // car wins, must be discarded
+    coco[(4 + 2) * a + 2] = 0.99   // car wins, not a lower-scoring person
     coco[4 * a + 3] = 0.85         // overlapping person
     coco[4 * a + 4] = 0.99
-    coco[(4 + 79) * a + 4] = .nan  // invalid disabled score, no false person
+    coco[(4 + 79) * a + 4] = .nan  // invalid raw score, no false person
     let decoded = IOSYoloDecoder.decode(values: coco, anchors: a, classes: 80,
       transposed: false, threshold: 0.3, inputSize: 640, sourceWidth: 640, sourceHeight: 640,
       scaledWidth: 640, scaledHeight: 640, padX: 0, padY: 0, classIds: auxiliary, validateRawScores: true)
-    XCTAssertEqual(decoded.detections.map(\.id), [6,11,6])
+    XCTAssertEqual(decoded.detections.map(\.id), [6,11,57,6])
     XCTAssertEqual(decoded.invalidByReason["score_out_of_range"], 1)
-    XCTAssertEqual(IOSYoloDecoder.nonMaximumSuppression(decoded.detections, iouThreshold: 0.45, maximum: 100).map(\.id), [6,11])
+    XCTAssertEqual(IOSYoloDecoder.nonMaximumSuppression(decoded.detections, iouThreshold: 0.45, maximum: 100).map(\.id), [57,6,11])
     let invalid = IOSYoloDecoder.decode(values: [0.5], anchors: a, classes: 80,
       transposed: false, threshold: 0.3, inputSize: 640, sourceWidth: 640, sourceHeight: 640,
       scaledWidth: 640, scaledHeight: 640, padX: 0, padY: 0, classIds: auxiliary, validateRawScores: true)
     XCTAssertTrue(invalid.detections.isEmpty)
     XCTAssertEqual(invalid.invalidByReason["invalid_tensor_size"], 1)
+  }
+
+  func testFullCocoSpeechConditionalPersistenceAndOverlap() {
+    XCTAssertEqual(IOSObjectModelContract.auxiliary.ids.count, 80)
+    XCTAssertEqual(Set(IOSObjectModelContract.auxiliary.ids).count, 80)
+    XCTAssertEqual(IOSCocoPolicy.automatic.count, 6)
+    XCTAssertEqual(IOSCocoPolicy.conditional.count, 23)
+    let chair = IOSDetection(id: 111, score: 0.90, cx: 0.50, cy: 0.50, width: 0.1, height: 0.15)
+    let left = IOSDetection(id: 111, score: 0.90, cx: 0.20, cy: 0.50, width: 0.1, height: 0.15)
+    let phone = IOSDetection(id: 122, score: 0.99, cx: 0.50, cy: 0.50, width: 0.1, height: 0.15)
+    var evidence = IOSConditionalSpeechEvidence()
+    XCTAssertFalse(evidence.observe([chair,phone], at: 1, view: 1)[0].conditionalSpeechConfirmed)
+    XCTAssertFalse(evidence.observe([chair,phone], at: 1, view: 1)[0].conditionalSpeechConfirmed)
+    let confirmed = evidence.observe([chair,phone], at: 1.4, view: 1)
+    XCTAssertTrue(confirmed[0].conditionalSpeechConfirmed)
+    XCTAssertEqual(confirmed[0].conditionalSpeechScore, 0.90, accuracy: 0.0001)
+    XCTAssertFalse(confirmed[1].conditionalSpeechConfirmed)
+    XCTAssertFalse(evidence.observe([chair], at: 1.5, view: 2)[0].conditionalSpeechConfirmed)
+    XCTAssertFalse(evidence.observe([left], at: 1.6, view: 2)[0].conditionalSpeechConfirmed)
+    XCTAssertFalse(evidence.observe([chair], at: 1.8, view: 2)[0].conditionalSpeechConfirmed)
+    XCTAssertFalse(evidence.observe([chair], at: 3, view: 2)[0].conditionalSpeechConfirmed)
+    var sign = IOSDetection(id: 66, score: 0.9, cx: 0.5, cy: 0.5, width: 0.1, height: 0.1)
+    sign.conditionalSpeechConfirmed = true
+    let pictogram = IOSDetection(id: 20, score: 0.9, cx: 0.5, cy: 0.5, width: 0.1, height: 0.1)
+    let merged = IOSCocoPolicy.suppressOverlappingConditionalSpeech([sign,pictogram])
+    XCTAssertEqual(merged.map(\.id), [66,20])
+    XCTAssertFalse(merged[0].conditionalSpeechConfirmed)
+  }
+
+  func testPilotRetentionCapPreservesCustomAndPriorityObjects() {
+    let lowPriority: [IOSDetection] = (0..<100).map { i in
+      IOSDetection(id: 122, score: 0.99, cx: Float32(i % 10) * 0.09 + 0.03,
+        cy: Float32(i / 10) * 0.09 + 0.03, width: 0.01, height: 0.01)
+    }
+    let car = IOSDetection(id: 57, score: 0.7, cx: 0.5, cy: 0.5, width: 0.1, height: 0.1)
+    let stairs = IOSDetection(id: 1, score: 0.4, cx: 0.5, cy: 0.5, width: 0.1, height: 0.1)
+    let result = IOSYoloDecoder.nonMaximumSuppression(lowPriority + [car,stairs], iouThreshold: 0.45, maximum: 100, prioritizePilot: true)
+    XCTAssertEqual(result.count, 100)
+    XCTAssertTrue(result.contains { $0.id == 57 })
+    XCTAssertTrue(result.contains { $0.id == 1 })
   }
 
   func testDualMergedSyntheticBicycleBarrierAndAdjacentPeopleRemainDistinct() {
@@ -1757,7 +1797,7 @@ class RunnerTests: XCTestCase {
       let reply = value as? [String: Any]
       XCTAssertEqual(reply?["loaded"] as? Bool, true)
       XCTAssertEqual(reply?["modelMode"] as? String, "dual_trial")
-      XCTAssertEqual((reply?["supportedClassIds"] as? [Int])?.count, 20)
+      XCTAssertEqual((reply?["supportedClassIds"] as? [Int])?.count, 98)
       loaded.fulfill()
     }
     wait(for: [loaded], timeout: 10)
@@ -1769,7 +1809,7 @@ class RunnerTests: XCTestCase {
             let observed = result["observedClassIds"] as? [Int], !observed.isEmpty else { return }
       // A slow simulator may safely degrade; never report stale/partial groups
       // as full dual coverage. Either result must belong to the one lease.
-      XCTAssertTrue(mode == "dual_trial" ? [2,18,20].contains(observed.count) : mode == "mixed10_fallback" && observed.count == 10)
+      XCTAssertTrue(mode == "dual_trial" ? [80,18,98].contains(observed.count) : mode == "mixed10_fallback" && observed.count == 10)
       XCTAssertNil(result["jpeg"])
       gotResult = true
       event.fulfill()
@@ -1847,7 +1887,7 @@ class RunnerTests: XCTestCase {
     })
     let detector = IOSDualDetector(fallback: base, ids: ids, pilotPaths: paths)
     XCTAssertEqual(detector.mode, "dual_trial")
-    XCTAssertEqual(detector.supportedIds.count, 20)
+    XCTAssertEqual(detector.supportedIds.count, 98)
     let pixels = try gradientBuffer(width: 8, height: 6, fullRange: true)
     let now = ProcessInfo.processInfo.systemUptime
     let a = try XCTUnwrap(detector.infer(pixels, rotation: 90, threshold: 0.3, at: now, view: 1, thermal: .nominal))

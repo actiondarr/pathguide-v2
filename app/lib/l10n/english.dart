@@ -334,6 +334,7 @@ const english = <String, String>{
   "跳過": "Skip",
   "關閉更多操作": "Close more actions",
   "暫未辨識到支援的物件": "No supported objects detected yet",
+  "暫未有自動提示嘅物件，可按問一下。": "No automatic object cues right now. You can use Ask.",
   "此裝置未提供粵語，正使用其他中文語音。":
       "Cantonese is unavailable. Another Chinese voice is in use.",
   "未能朗讀，可用讀屏或畫面查看指示。":

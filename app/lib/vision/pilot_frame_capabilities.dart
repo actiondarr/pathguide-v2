@@ -10,7 +10,7 @@ class PilotFrameCapabilities {
   final Set<int> supported, observed;
   static const mixed10 = <int>{6, 11, 7, 8, 9, 24, 1, 49, 26, 18};
   static final primary = PilotModelSpec.primary.classIds.toSet();
-  static const auxiliary = <int>{6, 11};
+  static final auxiliary = PilotModelSpec.auxiliary.classIds.toSet();
   static final both = {...primary, ...auxiliary};
 
   static PilotFrameCapabilities? parse(Map<Object?, Object?> raw) {

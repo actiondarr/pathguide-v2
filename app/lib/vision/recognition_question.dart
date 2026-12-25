@@ -49,12 +49,21 @@ class RecognitionQuestion {
           en == 'where is $englishName') {
         return RecognitionQuestion(label: label);
       }
-      final name = label.nameZh;
-      if (text == name ||
-          text == '有冇$name' ||
-          RegExp(
-            '^${RegExp.escape(name)}(?:喺|係|在)?(?:邊|邊度|邊邊|邊個位|哪裡|哪裏)(?:呀|啊)?\$',
-          ).hasMatch(text)) {
+      final localNames = <String>{
+        label.nameZh,
+        if (label.nameEn == 'cell_phone') '電話',
+        if (label.nameEn == 'bottle') '水樽',
+        if (label.nameEn == 'chair') '凳',
+      };
+      if (localNames.any(
+        (name) =>
+            text == name ||
+            text == '有冇$name' ||
+            text == '附近有冇$name' ||
+            RegExp(
+              '^(?:我部|我個|我支)?${RegExp.escape(name)}(?:喺|係|在)?(?:邊|邊度|邊邊|邊個位|哪裡|哪裏)(?:呀|啊)?\$',
+            ).hasMatch(text),
+      )) {
         return RecognitionQuestion(label: label);
       }
     }

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../vision/detection.dart';
+import '../vision/coco_policy.dart';
 import '../vision/labels.dart';
 import '../vision/frame_region.dart';
 import '../vision/result_summary.dart';
@@ -138,7 +139,11 @@ class Announcer {
     final now = _clock();
     final candidates =
         frameObjects(
-          detections,
+          detections
+              .where(
+                (d) => CocoPolicy.allowsAutomatic(d, minScore: minSpeakScore),
+              )
+              .toList(),
           minScore: minSpeakScore,
           onRejected: (label, score) => _record(
             label,

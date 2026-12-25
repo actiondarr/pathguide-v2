@@ -893,7 +893,7 @@ struct IOSObjectModelContract {
   static let auxiliary = IOSObjectModelContract(
     file: "yolo26n-coco.tflite", bytes: 9957943,
     sha256: "de28c62bcf07c70553e4252f236343d83ed8298bb63d5289e428247a6b74e7d1",
-    ids: [6, 11] + Array(repeating: -1, count: 78))
+    ids: [6, 11] + Array(57...134))
 
   var wire: [String: Any] {
     ["inputShape": inputShape, "inputLayout": "NCHW", "inputColor": "RGB",
@@ -1009,7 +1009,7 @@ final class IOSObjectModel {
     let candidates = IOSYoloDecoder.nonMaximumSuppression(
       decoded.detections,
       iouThreshold: 0.45,
-      maximum: 100
+      maximum: 100, prioritizePilot: pilotContract != nil
     )
 
     return (prepared, values, decoded, candidates, inferenceMs)
@@ -1025,6 +1025,7 @@ final class IOSDualDetector {
   private var pilots: [IOSObjectModel] = []
   private var next = 0
   private var snapshots: [Int: (at: Double, view: Int64, boxes: [IOSDetection])] = [:]
+  private var conditionalEvidence = IOSConditionalSpeechEvidence()
   private var lastFrame = -Double.infinity
   private var lastCompleted = -Double.infinity
   private var overload = 0
@@ -1032,11 +1033,11 @@ final class IOSDualDetector {
   private(set) var evidenceAgeMs = 0.0
   private var fallbackObserved = false
   var supportedIds: [Int] {
-    mode == "dual_trial" ? Array(Set(IOSObjectModelContract.primary.ids + [6, 11])).sorted() : fallbackIds
+    mode == "dual_trial" ? Array(Set(IOSObjectModelContract.primary.ids + IOSObjectModelContract.auxiliary.ids)).sorted() : fallbackIds
   }
   var metadata: [String: Any] {
     let observed = mode == "dual_trial" ? snapshots.keys.flatMap {
-      $0 == 0 ? IOSObjectModelContract.primary.ids : [6, 11]
+      $0 == 0 ? IOSObjectModelContract.primary.ids : IOSObjectModelContract.auxiliary.ids
     } : (fallbackObserved ? fallbackIds : [])
     return ["modelMode": mode, "supportedClassIds": supportedIds,
             "observedClassIds": Array(Set(observed)).sorted(), "modelEvidenceAgeMs": evidenceAgeMs]
@@ -1053,7 +1054,7 @@ final class IOSDualDetector {
       mode = "dual_trial"
     } catch { degrade() }
   }
-  func invalidate() { snapshots.removeAll(); fallbackObserved = false; evidenceAgeMs = 0 }
+  func invalidate() { snapshots.removeAll(); conditionalEvidence.reset(); fallbackObserved = false; evidenceAgeMs = 0 }
   private func degrade() {
     pilots.removeAll(); invalidate(); mode = "mixed10_fallback"; evidenceAgeMs = 0; fallbackObserved = false
   }
@@ -1107,14 +1108,78 @@ final class IOSDualDetector {
     }
     guard !expired else { invalidate(); return nil }
     // Missing motion evidence is represented by a distinct view on every frame.
-    snapshots[index] = (at, view, value.3)
+    // Only an actual new auxiliary inference can establish persistence. A reused
+    // merged snapshot is not another observation.
+    let observedBoxes = index == 1
+      ? conditionalEvidence.observe(value.3, at: at, view: view) : value.3
+    snapshots[index] = (at, view, observedBoxes)
     snapshots = snapshots.filter { $0.value.view == view && completed - $0.value.at <= 0.85 && completed >= $0.value.at }
     // Offset between the newest captured frame and oldest kept capture.
     // Flutter separately accounts for capture-to-delivery elapsed time, so
     // using completed here would count the current inference duration twice.
     evidenceAgeMs = max(0, at - (snapshots.values.map { $0.at }.min() ?? at)) * 1000
-    let boxes = IOSYoloDecoder.nonMaximumSuppression(snapshots.values.flatMap { $0.boxes }, iouThreshold: 0.45, maximum: 100)
-    return (value.0, value.1, value.2, boxes, value.4)
+    let boxes = IOSYoloDecoder.nonMaximumSuppression(snapshots.values.flatMap { $0.boxes }, iouThreshold: 0.45, maximum: 100, prioritizePilot: true)
+    return (value.0, value.1, value.2, IOSCocoPolicy.suppressOverlappingConditionalSpeech(boxes), value.4)
+  }
+}
+
+// COCO class IDs use the frozen registry; person/bicycle retain old IDs.
+// A and primary classes survive the 100-box cap ahead of B/C. Class-aware
+// NMS remains per exact label; even overlapping person/bicycle are distinct.
+enum IOSCocoPolicy {
+  static let automatic: Set<Int> = [6,11,57,58,60,62]
+  static let conditional: Set<Int> = [61,64,65,66,67,68,69,70,71,72,73,74,79,80,81,83,87,91,111,112,113,114,115]
+  static let primaryIds = Set(IOSObjectModelContract.primary.ids)
+  static func retentionRank(_ id: Int) -> Int {
+    if primaryIds.contains(id) || automatic.contains(id) { return 0 }
+    return conditional.contains(id) ? 1 : 2
+  }
+  static func center(_ box: IOSDetection) -> Bool {
+    box.cx - box.width / 2 >= 1.0 / 3.0 && box.cx + box.width / 2 <= 2.0 / 3.0
+  }
+
+  // A specific generic/part pair may refer to the same physical observation.
+  // Do not remove boxes or query evidence, infer identity, or suppress A/custom.
+  // For confirmed B speech only, prefer the existing custom cue if it covers
+  // the same region (same established IoU rule). Keep nonoverlapping boxes.
+  static func suppressOverlappingConditionalSpeech(_ boxes: [IOSDetection]) -> [IOSDetection] {
+    let possibleCustom: [Int: Set<Int>] = [
+      66: [20],        // stop sign / pictogram
+      65: [56], 67: [56], // hydrant or meter / fixed pole
+      79: [31], 81: [31], 83: [31], // bags/luggage / cargo
+    ]
+    return boxes.map { box in
+      guard box.conditionalSpeechConfirmed, let ids = possibleCustom[box.id],
+            boxes.contains(where: { ids.contains($0.id) && $0.score >= box.score && IOSYoloDecoder.intersectionOverUnion($0, box) > 0.45 })
+      else { return box }
+      var copy = box
+      copy.conditionalSpeechConfirmed = false
+      copy.conditionalSpeechScore = 0
+      return copy
+    }
+  }
+}
+
+/// Two consecutive actual auxiliary results in the same reliable view.
+/// Reuses the established 0.85s snapshot validity and NMS IoU, not a distance
+/// or hazard estimate. Missing or shifted observations reset eligibility.
+struct IOSConditionalSpeechEvidence {
+  private var previous: (at: Double, view: Int64, boxes: [IOSDetection])?
+  mutating func reset() { previous = nil }
+  mutating func observe(_ boxes: [IOSDetection], at: Double, view: Int64) -> [IOSDetection] {
+    let current = boxes.filter { IOSCocoPolicy.conditional.contains($0.id) &&
+      IOSCocoPolicy.center($0) }
+    let old = previous.flatMap { p in p.view == view && at > p.at && at - p.at <= 0.85 ? p.boxes : nil } ?? []
+    previous = (at, view, current)
+    return boxes.map { box in
+      var copy = box
+      let matched = old.filter { $0.id == box.id && IOSYoloDecoder.intersectionOverUnion($0, box) > 0.45 }.map(\.score).max()
+      copy.conditionalSpeechConfirmed = IOSCocoPolicy.conditional.contains(box.id) && IOSCocoPolicy.center(box) && matched != nil
+      // Pass the weaker score so the current user speech threshold applies
+      // to BOTH captures, even if the setting has changed.
+      copy.conditionalSpeechScore = copy.conditionalSpeechConfirmed ? min(box.score, matched ?? 0) : 0
+      return copy
+    }
   }
 }
 
@@ -1272,11 +1337,15 @@ struct IOSDetection {
   let cy: Float32
   let width: Float32
   let height: Float32
+  var conditionalSpeechConfirmed: Bool = false
+  var conditionalSpeechScore: Float32 = 0
 
   var dictionary: [String: Any] {
     [
       "id": id, "score": Double(score), "cx": Double(cx), "cy": Double(cy),
       "w": Double(width), "h": Double(height),
+      "conditionalSpeechConfirmed": conditionalSpeechConfirmed,
+      "conditionalSpeechScore": Double(conditionalSpeechScore),
     ]
   }
 }
@@ -1414,9 +1483,15 @@ enum IOSYoloDecoder {
   static func nonMaximumSuppression(
     _ input: [IOSDetection],
     iouThreshold: Float32,
-    maximum: Int
+    maximum: Int, prioritizePilot: Bool = false
   ) -> [IOSDetection] {
-    let sorted = input.sorted { $0.score > $1.score }
+    let sorted = input.sorted { a, b in
+      if prioritizePilot {
+        let ar = IOSCocoPolicy.retentionRank(a.id), br = IOSCocoPolicy.retentionRank(b.id)
+        if ar != br { return ar < br }
+      }
+      return a.score > b.score
+    }
     var kept: [IOSDetection] = []
     for candidate in sorted {
       if kept.count >= maximum { break }

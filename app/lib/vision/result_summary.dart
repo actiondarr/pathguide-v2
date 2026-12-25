@@ -1,4 +1,5 @@
 import 'detection.dart';
+import 'coco_policy.dart';
 import 'labels.dart';
 import 'frame_region.dart';
 
@@ -52,16 +53,29 @@ String resultSummary(
   bool simulated = false,
   String? modelMode,
 }) {
-  final sorted = frameObjects(detections, minScore: minScore)
-    ..sort((a, b) {
-      final priority = a.label.priority.compareTo(b.label.priority);
-      if (priority != 0) return priority;
-      final id = a.label.id.compareTo(b.label.id);
-      return id != 0 ? id : a.region.index.compareTo(b.region.index);
-    });
+  // The routine ribbon/readback follows COCO speech policy. Full evidence
+  // remains available to explicit object questions.
+  final sorted =
+      frameObjects(
+        detections
+            .where((d) => CocoPolicy.allowsAutomatic(d, minScore: minScore))
+            .toList(),
+        minScore: minScore,
+      )..sort((a, b) {
+        final priority = a.label.priority.compareTo(b.label.priority);
+        if (priority != 0) return priority;
+        final id = a.label.id.compareTo(b.label.id);
+        return id != 0 ? id : a.region.index.compareTo(b.region.index);
+      });
   final prefix = simulated ? '模擬結果：' : '';
   final summary = sorted.isEmpty
-      ? '$prefix暫未辨識到支援的物件'
+      ? detections.any(
+              (d) =>
+                  CocoPolicy.queryOnly.contains(d.id) ||
+                  CocoPolicy.conditional.contains(d.id),
+            )
+            ? '$prefix暫未有自動提示嘅物件，可按問一下。'
+            : '$prefix暫未辨識到支援的物件'
       : '$prefix辨識到：${sorted.map((entry) => entry.region.zh + entry.label.nameZh).join('、')}';
   return modelModeSummary(summary, modelMode);
 }

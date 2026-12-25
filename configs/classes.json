@@ -1,5 +1,5 @@
 {
-  "version": 7,
+  "version": 8,
   "note": "类别顺序即 YOLO 标签索引。**索引已冻结**：后续新增类别只能追加到末尾，不得重排——YOLO 标签按索引存储，重排会让已标注数据全部错位。",
   "history": [
     {
@@ -36,6 +36,11 @@
       "version": 7,
       "date": "2026-12-22",
       "change": "G1.7-F3 雙模型試驗：純追加 id 52–56；既有索引、英文名稱、類型和標註不變。三類引路磚保留獨立類別，語音可合稱。"
+    },
+    {
+      "version": 8,
+      "date": "2026-12-25",
+      "change": "COCO 80 輔助模型映射擴展；0–56 原索引不變、57–134 追加。行人／單車沿用 6／11，新增類別僅作 App 推理標籤，不改自訂訓練集順序。語音採用獨立 A/B/C 規則。"
     }
   ],
   "id_stability": {
@@ -544,6 +549,708 @@
       "group": "obstacle",
       "priority": "P1",
       "announced": true
+    },
+    {
+      "id": 57,
+      "name_en": "car",
+      "name_zh": "汽車",
+      "group": "coco_auxiliary",
+      "priority": "P0",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 58,
+      "name_en": "motorcycle",
+      "name_zh": "電單車",
+      "group": "coco_auxiliary",
+      "priority": "P0",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 59,
+      "name_en": "airplane",
+      "name_zh": "飛機",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 60,
+      "name_en": "bus",
+      "name_zh": "巴士",
+      "group": "coco_auxiliary",
+      "priority": "P0",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 61,
+      "name_en": "train",
+      "name_zh": "火車",
+      "group": "coco_auxiliary",
+      "priority": "P1",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 62,
+      "name_en": "truck",
+      "name_zh": "貨車",
+      "group": "coco_auxiliary",
+      "priority": "P0",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 63,
+      "name_en": "boat",
+      "name_zh": "船",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 64,
+      "name_en": "traffic_light",
+      "name_zh": "交通燈",
+      "group": "coco_auxiliary",
+      "priority": "P1",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 65,
+      "name_en": "fire_hydrant",
+      "name_zh": "消防栓",
+      "group": "coco_auxiliary",
+      "priority": "P1",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 66,
+      "name_en": "stop_sign",
+      "name_zh": "停車標誌",
+      "group": "coco_auxiliary",
+      "priority": "P1",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 67,
+      "name_en": "parking_meter",
+      "name_zh": "泊車收費錶",
+      "group": "coco_auxiliary",
+      "priority": "P1",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 68,
+      "name_en": "bench",
+      "name_zh": "長凳",
+      "group": "coco_auxiliary",
+      "priority": "P1",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 69,
+      "name_en": "bird",
+      "name_zh": "雀鳥",
+      "group": "coco_auxiliary",
+      "priority": "P1",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 70,
+      "name_en": "cat",
+      "name_zh": "貓",
+      "group": "coco_auxiliary",
+      "priority": "P1",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 71,
+      "name_en": "dog",
+      "name_zh": "狗",
+      "group": "coco_auxiliary",
+      "priority": "P1",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 72,
+      "name_en": "horse",
+      "name_zh": "馬",
+      "group": "coco_auxiliary",
+      "priority": "P1",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 73,
+      "name_en": "sheep",
+      "name_zh": "羊",
+      "group": "coco_auxiliary",
+      "priority": "P1",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 74,
+      "name_en": "cow",
+      "name_zh": "牛",
+      "group": "coco_auxiliary",
+      "priority": "P1",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 75,
+      "name_en": "elephant",
+      "name_zh": "大象",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 76,
+      "name_en": "bear",
+      "name_zh": "熊",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 77,
+      "name_en": "zebra",
+      "name_zh": "斑馬",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 78,
+      "name_en": "giraffe",
+      "name_zh": "長頸鹿",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 79,
+      "name_en": "backpack",
+      "name_zh": "背囊",
+      "group": "coco_auxiliary",
+      "priority": "P1",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 80,
+      "name_en": "umbrella",
+      "name_zh": "雨傘",
+      "group": "coco_auxiliary",
+      "priority": "P1",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 81,
+      "name_en": "handbag",
+      "name_zh": "手袋",
+      "group": "coco_auxiliary",
+      "priority": "P1",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 82,
+      "name_en": "tie",
+      "name_zh": "領呔",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 83,
+      "name_en": "suitcase",
+      "name_zh": "行李箱",
+      "group": "coco_auxiliary",
+      "priority": "P1",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 84,
+      "name_en": "frisbee",
+      "name_zh": "飛碟",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 85,
+      "name_en": "skis",
+      "name_zh": "滑雪板",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 86,
+      "name_en": "snowboard",
+      "name_zh": "單板滑雪板",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 87,
+      "name_en": "sports_ball",
+      "name_zh": "球",
+      "group": "coco_auxiliary",
+      "priority": "P1",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 88,
+      "name_en": "kite",
+      "name_zh": "風箏",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 89,
+      "name_en": "baseball_bat",
+      "name_zh": "棒球棍",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 90,
+      "name_en": "baseball_glove",
+      "name_zh": "棒球手套",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 91,
+      "name_en": "skateboard",
+      "name_zh": "滑板",
+      "group": "coco_auxiliary",
+      "priority": "P1",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 92,
+      "name_en": "surfboard",
+      "name_zh": "滑浪板",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 93,
+      "name_en": "tennis_racket",
+      "name_zh": "網球拍",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 94,
+      "name_en": "bottle",
+      "name_zh": "樽",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 95,
+      "name_en": "wine_glass",
+      "name_zh": "酒杯",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 96,
+      "name_en": "cup",
+      "name_zh": "杯",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 97,
+      "name_en": "fork",
+      "name_zh": "叉",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 98,
+      "name_en": "knife",
+      "name_zh": "刀",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 99,
+      "name_en": "spoon",
+      "name_zh": "匙羹",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 100,
+      "name_en": "bowl",
+      "name_zh": "碗",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 101,
+      "name_en": "banana",
+      "name_zh": "香蕉",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 102,
+      "name_en": "apple",
+      "name_zh": "蘋果",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 103,
+      "name_en": "sandwich",
+      "name_zh": "三文治",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 104,
+      "name_en": "orange",
+      "name_zh": "橙",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 105,
+      "name_en": "broccoli",
+      "name_zh": "西蘭花",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 106,
+      "name_en": "carrot",
+      "name_zh": "紅蘿蔔",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 107,
+      "name_en": "hot_dog",
+      "name_zh": "熱狗",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 108,
+      "name_en": "pizza",
+      "name_zh": "薄餅",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 109,
+      "name_en": "donut",
+      "name_zh": "冬甩",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 110,
+      "name_en": "cake",
+      "name_zh": "蛋糕",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 111,
+      "name_en": "chair",
+      "name_zh": "椅",
+      "group": "coco_auxiliary",
+      "priority": "P1",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 112,
+      "name_en": "couch",
+      "name_zh": "梳化",
+      "group": "coco_auxiliary",
+      "priority": "P1",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 113,
+      "name_en": "potted_plant",
+      "name_zh": "盆栽",
+      "group": "coco_auxiliary",
+      "priority": "P1",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 114,
+      "name_en": "bed",
+      "name_zh": "床",
+      "group": "coco_auxiliary",
+      "priority": "P1",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 115,
+      "name_en": "dining_table",
+      "name_zh": "餐枱",
+      "group": "coco_auxiliary",
+      "priority": "P1",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 116,
+      "name_en": "toilet",
+      "name_zh": "坐廁",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 117,
+      "name_en": "tv",
+      "name_zh": "電視",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 118,
+      "name_en": "laptop",
+      "name_zh": "手提電腦",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 119,
+      "name_en": "mouse",
+      "name_zh": "滑鼠",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 120,
+      "name_en": "remote",
+      "name_zh": "遙控器",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 121,
+      "name_en": "keyboard",
+      "name_zh": "鍵盤",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 122,
+      "name_en": "cell_phone",
+      "name_zh": "手機",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 123,
+      "name_en": "microwave",
+      "name_zh": "微波爐",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 124,
+      "name_en": "oven",
+      "name_zh": "焗爐",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 125,
+      "name_en": "toaster",
+      "name_zh": "多士爐",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 126,
+      "name_en": "sink",
+      "name_zh": "洗手盆",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 127,
+      "name_en": "refrigerator",
+      "name_zh": "雪櫃",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 128,
+      "name_en": "book",
+      "name_zh": "書",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 129,
+      "name_en": "clock",
+      "name_zh": "時鐘",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 130,
+      "name_en": "vase",
+      "name_zh": "花瓶",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 131,
+      "name_en": "scissors",
+      "name_zh": "剪刀",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 132,
+      "name_en": "teddy_bear",
+      "name_zh": "玩具熊",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 133,
+      "name_en": "hair_drier",
+      "name_zh": "風筒",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
+    },
+    {
+      "id": 134,
+      "name_en": "toothbrush",
+      "name_zh": "牙刷",
+      "group": "coco_auxiliary",
+      "priority": "P2",
+      "announced": true,
+      "note": "COCO inference/query only; automatic speech separately gated by coco_policy."
     }
   ],
   "crop_classifier": {

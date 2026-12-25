@@ -1998,6 +1998,10 @@ class _NavigationPageState extends State<NavigationPage>
                   AppText(nav.message),
                 if (_speechStatus != null) AppText(_speechStatus!),
                 if (nav.busy) const LinearProgressIndicator(),
+                // Prefer familiar destinations before asking the user to
+                // enter a new destination. Keep this in the ListView's
+                // natural visual and screen-reader traversal order.
+                if (place == null) _savedShortcuts(),
                 if (!hasTask) ...[
                   TextField(
                     controller: _query,
@@ -2229,7 +2233,6 @@ class _NavigationPageState extends State<NavigationPage>
                     ),
                   if (!hasTask) _button('修改目的地', () => nav.end()),
                 ],
-                if (place == null) _savedShortcuts(),
                 if (place == null && widget.onRecordedRoutes != null)
                   GuideManagementEntry(
                     title: context.tr('已錄戶外路線'),

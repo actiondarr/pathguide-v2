@@ -1,3 +1,5 @@
+import 'coco_policy.dart';
+
 /// The two *specific* F2 artifacts accepted by the experimental F3 loader.
 /// A new export, class order or tensor ABI needs a newly verified manifest;
 /// do not silently infer layouts, score encoding or NMS from dimensions.
@@ -70,21 +72,16 @@ class PilotModelSpec {
     ],
   );
 
-  // COCO's entire 80-channel argmax is required. The 78 other names are
-  // deliberately not offered as app categories (explicit null and -1).
-  static final auxiliary = PilotModelSpec(
+  // COCO's full 80-class scores are decoded; presentation is separately gated.
+  static const auxiliary = PilotModelSpec(
     file: auxiliaryFile,
-    version: '2026-12-22.g17-f3.auxiliary-fp32.1',
+    version: '2026-12-25.g20-coco80.1',
     bytes: 9957943,
     sha256: 'de28c62bcf07c70553e4252f236343d83ed8298bb63d5289e428247a6b74e7d1',
     sourceWeightSha256:
         '9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef',
-    localNames: List.unmodifiable([
-      'person',
-      'bicycle',
-      ...List<String?>.filled(78, null),
-    ]),
-    classIds: List.unmodifiable([6, 11, ...List<int>.filled(78, disabled)]),
+    localNames: CocoPolicy.names,
+    classIds: CocoPolicy.ids,
   );
 
   static PilotModelSpec? forFile(Object? name) => switch (name) {

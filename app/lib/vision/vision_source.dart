@@ -1,6 +1,7 @@
 import 'dart:ui' show Size;
 
 import 'detection.dart';
+import 'coco_policy.dart';
 import 'camera_health.dart';
 import '../scene/live_scene_signal.dart';
 
@@ -23,9 +24,12 @@ class VisionFrame {
 
   /// Ramp is queryable in the pilot, but automatic ramp announcements await
   /// domain validation (known false-positive concern). Legacy is unchanged.
-  List<Detection> get automaticDetections => modelMode == 'dual_trial'
-      ? detections.where((d) => d.id != 4).toList(growable: false)
-      : detections;
+  List<Detection> get automaticDetections => detections
+      .where((d) {
+        if (modelMode == 'dual_trial' && d.id == 4) return false;
+        return CocoPolicy.allowsAutomatic(d);
+      })
+      .toList(growable: false);
   final LiveSceneSignal? sceneSignal;
   final CameraViewIssue? cameraHealth;
   final String? modelMode;

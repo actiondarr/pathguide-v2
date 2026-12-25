@@ -66,7 +66,7 @@ void main() {
     expect(status.ok, isTrue, reason: status.error);
     expect(load!['classIds'], PilotModelSpec.auxiliary.classIds);
     expect(load!['tensorContract'], PilotModelSpec.auxiliary.tensorContract);
-    expect(source.classIds, [6, 11]);
+    expect(source.classIds, PilotModelSpec.auxiliary.classIds);
     expect(source.modelClassCount, 80);
     ServicesBinding.instance.channelBuffers.push(
       kFrameChannel,
@@ -176,32 +176,29 @@ void main() {
       '固定桿',
     ]);
     expect(mapping.appIdFor(18), isNull);
-    expect(kNumClasses, 57);
+    expect(kNumClasses, 135);
     expect(labels.map((l) => l.id).toSet().length, 18);
   });
 
-  test(
-    'COCO uses all 80 score channels; only person and bicycle map to app IDs',
-    () {
-      final parsed = parseModelManifest(
-        jsonEncode(PilotModelSpec.auxiliary.manifest),
-      ).manifest!;
-      final mapping = parsed.toMapping();
-      expect(parsed.modelClassCount, 80);
-      expect(mapping.appIdFor(0), 6);
-      expect(mapping.appIdFor(1), 11);
-      for (var i = 2; i < 80; i++) {
-        expect(mapping.appIdFor(i), isNull);
-      }
-      expect(mapping.appIdFor(-1), isNull);
-      expect(mapping.appIdFor(80), isNull);
-      expect(mapping.enabledIds, {6, 11});
-      expect(mapping.unsupportedClassCount, kNumClasses - 2);
-      expect([labelOf(6)!.nameZh, labelOf(11)!.nameZh], ['行人', '單車']);
-    },
-  );
+  test('COCO maps all 80 score channels to distinct stable app IDs', () {
+    final parsed = parseModelManifest(
+      jsonEncode(PilotModelSpec.auxiliary.manifest),
+    ).manifest!;
+    final mapping = parsed.toMapping();
+    expect(parsed.modelClassCount, 80);
+    expect(mapping.appIdFor(0), 6);
+    expect(mapping.appIdFor(1), 11);
+    for (var i = 2; i < 80; i++) {
+      expect(mapping.appIdFor(i), 55 + i);
+    }
+    expect(mapping.appIdFor(-1), isNull);
+    expect(mapping.appIdFor(80), isNull);
+    expect(mapping.enabledIds, PilotModelSpec.auxiliary.classIds.toSet());
+    expect(mapping.unsupportedClassCount, kNumClasses - 80);
+    expect([labelOf(6)!.nameZh, labelOf(11)!.nameZh], ['行人', '單車']);
+  });
 
-  test('strict v2 rejects wrong artifact, ordering, e2e, NMS, layout, precision and implicit disabled channels', () {
+  test('strict v2 rejects wrong artifact, ordering, e2e, NMS, layout, precision and incorrect class channels', () {
     final spec = PilotModelSpec.auxiliary;
     Map<String, dynamic> fresh() =>
         jsonDecode(jsonEncode(spec.manifest)) as Map<String, dynamic>;
