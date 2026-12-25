@@ -23,7 +23,10 @@ enum MenuState {
 }
 
 class MenuReadingController extends ChangeNotifier {
-  MenuReadingController(this.reader);
+  MenuReadingController(this.reader, {this.allowPhotoOnly = false});
+  final bool allowPhotoOnly;
+  bool retainedPrevious = false;
+  int documentRevision = 0;
   final MenuReader reader;
   MenuState state = MenuState.ready;
   MenuDocument? document;
@@ -252,29 +255,52 @@ class MenuReadingController extends ChangeNotifier {
   Future<void> read(MenuImageSource source) async {
     if (busy) return;
     final generation = ++_generation;
-    document = null;
-    _suggestions = null;
-    _previousQuote = null;
-    _previousPassages = null;
-    readingAnswer = null;
-    questionAnswer = null;
-    _showAi = false;
-    _setQuery('');
+    final previous = document;
+    retainedPrevious = previous != null;
     _clearSpeech();
     _report(
       MenuState.acquiring,
-      source == MenuImageSource.library ? '正在開啟照片選取。' : '正在開啟菜單拍攝。',
+      retainedPrevious
+          ? '正在取得新相片，以下仍係上次結果。'
+          : source == MenuImageSource.library
+          ? '正在開啟照片選取。'
+          : '正在開啟菜單拍攝。',
     );
     try {
       final d = await reader.read(
         source,
         onRecognizing: () {
           if (!_current(generation)) return;
-          _report(MenuState.recognizing, '正在手機上辨識菜單文字。');
+          _report(
+            MenuState.recognizing,
+            retainedPrevious ? '正在取得新相片，以下仍係上次結果。' : '正在手機上辨識菜單文字。',
+          );
         },
       );
       if (!_current(generation)) return;
+      final hasNewContent =
+          d != null &&
+          (d.entries.isNotEmpty ||
+              d.original.trim().isNotEmpty ||
+              d.readingLines.isNotEmpty ||
+              (allowPhotoOnly && d.readingPhoto != null));
+      if (!hasNewContent && previous != null) {
+        _report(
+          MenuState.result,
+          d == null ? '已取消新相片，保留上次結果及答案。' : '新相片未讀到可用文字，保留上次結果及答案。',
+        );
+        return;
+      }
       document = d;
+      ++documentRevision;
+      retainedPrevious = false;
+      _suggestions = null;
+      _previousQuote = null;
+      _previousPassages = null;
+      readingAnswer = null;
+      questionAnswer = null;
+      _showAi = false;
+      _setQuery('');
       var status = d == null
           ? '已取消，請重新拍攝或選取菜單。'
           : d.entries.isEmpty
@@ -285,7 +311,14 @@ class MenuReadingController extends ChangeNotifier {
       _report(d == null ? MenuState.ready : MenuState.result, status);
     } catch (e) {
       if (!_current(generation)) return;
-      _report(MenuState.failed, e is MenuFailure ? e.message : '未能讀取照片，請重試。');
+      _report(
+        previous == null ? MenuState.failed : MenuState.result,
+        previous != null
+            ? '未能讀取新相片，保留上次結果及答案。'
+            : e is MenuFailure
+            ? e.message
+            : '未能讀取照片，請重試。',
+      );
     }
   }
 
@@ -385,12 +418,17 @@ class MenuReadingController extends ChangeNotifier {
   }
 
   Future<void> cancel() async {
+    final cancelledCapture =
+        state == MenuState.acquiring || state == MenuState.recognizing;
     final generation = ++_generation;
     voiceReadout = null;
     partial = '';
     await reader.cancel();
     if (!_current(generation)) return;
-    _report(document == null ? MenuState.ready : MenuState.result, '已取消操作。');
+    _report(
+      document == null ? MenuState.ready : MenuState.result,
+      retainedPrevious && cancelledCapture ? '已取消新相片，保留上次結果及答案。' : '已取消操作。',
+    );
   }
 
   @override

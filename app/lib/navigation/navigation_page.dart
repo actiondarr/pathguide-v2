@@ -1167,6 +1167,7 @@ class _NavigationPageState extends State<NavigationPage>
         widget.onFinished?.call();
       }
     } else if (_nav.hasTask) {
+      focusGuidanceRecovery(_recoveryFocus);
       await _say(_repeatInstruction());
     }
   }
@@ -1605,8 +1606,13 @@ class _NavigationPageState extends State<NavigationPage>
 
   bool _guideQuestionOpen = false;
   GuideQuestionAnswer? _guideAnswer;
+  bool get _canAskGuide => guideQuestionReady(
+    _recognition,
+    taskCurrent:
+        mounted && _foreground && _nav.walkingTask && !_crossing && !_blocked,
+  );
   Future<void> _askGuide() async {
-    if (_guideQuestionOpen) return;
+    if (_guideQuestionOpen || !_canAskGuide) return;
     _guideQuestionOpen = true;
     final cueEpoch = _outputGeneration;
     try {
@@ -1728,8 +1734,8 @@ class _NavigationPageState extends State<NavigationPage>
               child: Text(
                 recorder.hasGap
                     ? _text(
-                        '熟路暫存中：有缺口，只可存草稿。',
-                        'Temporary walk: gap; draft only.',
+                        '熟路暫存中：有未核對缺口，完成後可覆核並保存可用路段。',
+                        'Temporary walk: unverified gap. Review and save usable sections when finished.',
                       )
                     : _text('熟路暫存中（未保存）', 'Temporary walk (not saved)'),
               ),
@@ -1765,10 +1771,7 @@ class _NavigationPageState extends State<NavigationPage>
         size: GuideActionSize.camera,
         labelPill: true,
         boldLabel: true,
-        onPressed:
-            _recognition.ready && _nav.walkingTask && !_crossing && !_blocked
-            ? _askGuide
-            : null,
+        onPressed: _canAskGuide ? _askGuide : null,
       ),
       scene: GuideSceneAction(
         onCameraStage: true,
@@ -1798,7 +1801,7 @@ class _NavigationPageState extends State<NavigationPage>
       ),
       pause: GuideRoundAction(
         boldLabel: true,
-        focusNode: recovery ? _recoveryFocus : null,
+        focusNode: _recoveryFocus,
         icon: recovery ? Icons.my_location : Icons.pause,
         label: context.tr(
           paused

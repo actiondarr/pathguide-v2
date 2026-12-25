@@ -695,6 +695,36 @@ void main() {
     },
   );
 
+  test(
+    'cancelled or failed retake retains answer bound to previous photo',
+    () async {
+      final reader = FakeMenuReader()..document = sample(limited: true);
+      final controller = MenuReadingController(reader);
+      addTearDown(controller.dispose);
+      await controller.read(MenuImageSource.library);
+      await controller.requestReadingQuestion(
+        '東翼幾時再開？',
+        (_, _, _, _) async => visible,
+      );
+      final answer = controller.readingAnswer;
+      final first = controller.document;
+      reader.document = null;
+      await controller.read(MenuImageSource.camera);
+      expect(controller.document, same(first));
+      expect(controller.readingAnswer, same(answer));
+      expect(controller.retainedPrevious, isTrue);
+      reader.readError = const MenuFailure('offline');
+      await controller.read(MenuImageSource.camera);
+      expect(controller.readingAnswer, same(answer));
+      expect(controller.canSearch, isTrue);
+      reader.readError = null;
+      reader.document = sample();
+      await controller.read(MenuImageSource.camera);
+      expect(controller.readingAnswer, isNull);
+      expect(controller.retainedPrevious, isFalse);
+    },
+  );
+
   test('follow-up uses checked passages only, cancel and retake discard late reply and context', () async {
     final reader = FakeMenuReader()..document = sample(limited: true);
     final controller = MenuReadingController(reader);

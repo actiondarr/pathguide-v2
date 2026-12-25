@@ -123,6 +123,19 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('cancelled retake shows previous OCR and keeps original action', (
+    tester,
+  ) async {
+    final reader = FakeMenuReader()..document = sampleMenu();
+    await open(tester, reader, MenuTestSpeaker());
+    await read(tester);
+    reader.document = null;
+    await read(tester);
+    expect(find.text('已取消新相片，保留上次結果及答案。'), findsOneWidget);
+    expect(find.textContaining('牛腩飯'), findsWidgets);
+    await capture(tester, 'r5-previous-ocr-retained');
+  });
+
   testWidgets('all and named categories keep the right selection and results', (
     tester,
   ) async {

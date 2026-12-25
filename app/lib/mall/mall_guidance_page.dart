@@ -97,12 +97,10 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   bool _guideQuestionOpen = false;
   int _guideCueEpoch = 0;
   GuideQuestionAnswer? _guideAnswer;
-  bool get _canAskGuide =>
-      _vision.ready &&
-      _vision.frame != null &&
-      _camera.running &&
-      speechAllowed &&
-      !_viewBlocked;
+  bool get _canAskGuide => guideQuestionReady(
+    _vision,
+    taskCurrent: _camera.running && speechAllowed && !_viewBlocked,
+  );
   Future<void> _askGuide() async {
     if (_guideQuestionOpen || !_canAskGuide) return;
     _guideQuestionOpen = true;
@@ -117,6 +115,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
             mounted &&
             _camera.running &&
             speechAllowed &&
+            !_viewBlocked &&
             cueEpoch == _guideCueEpoch,
       );
       if (!mounted || answer == null || !answer.isCurrent()) return;
@@ -678,6 +677,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         ),
         actions: [
           TextButton(
+            autofocus: true,
             onPressed: () => Navigator.pop(context, false),
             child: Text(t('保留行程', 'Keep trip')),
           ),
@@ -829,7 +829,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       ),
       pause: GuideRoundAction(
         boldLabel: true,
-        focusNode: recover ? _recoveryFocus : null,
+        focusNode: _recoveryFocus,
         icon: recover ? Icons.my_location : Icons.pause,
         tone: recover ? GuideTone.yellow : GuideTone.blue,
         label: recover

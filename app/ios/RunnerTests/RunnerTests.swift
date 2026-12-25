@@ -22,6 +22,7 @@ class RunnerTests: XCTestCase {
     }
     view.update([
       "overview": true,
+      "nonReplayableSegments": [1],
       "segments": [[point(0), point(0.001)], [point(0.005), point(0.006)]],
       "marks": [
         ["latitude": 0.0, "longitude": 0.0, "label": "start", "role": "start"],
@@ -39,6 +40,8 @@ class RunnerTests: XCTestCase {
     XCTAssertEqual(map.annotations.compactMap { $0.title ?? nil }.count, 3)
     XCTAssertEqual(lines[0].coordinate.longitude, 0.0005, accuracy: 0.0001)
     XCTAssertEqual(lines[1].coordinate.longitude, 0.0055, accuracy: 0.0001)
+    XCTAssertNil((view.mapView(map, rendererFor: lines[0]) as? MKPolylineRenderer)?.lineDashPattern)
+    XCTAssertEqual((view.mapView(map, rendererFor: lines[1]) as? MKPolylineRenderer)?.lineDashPattern?.count, 2)
   }
 
   func testOfflineSyntheticLandmarkRepeatedAppearanceDistances() throws {

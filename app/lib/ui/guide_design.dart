@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 
 import 'app_theme.dart';
 
@@ -317,162 +318,191 @@ class GuideCameraStage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => SafeArea(
-    child: LayoutBuilder(
-      builder: (context, limits) {
-        final visibleTitle = Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Flexible(
-              child: Align(alignment: Alignment.topLeft, child: end),
+    child: FocusTraversalGroup(
+      policy: OrderedTraversalPolicy(),
+      child: LayoutBuilder(
+        builder: (context, limits) {
+          // Preserve the visible design, but follow a task-first linear order
+          // across the overlay and large-text layout.
+          Widget ordered(double index, Widget widget) => Semantics(
+            sortKey: OrdinalSortKey(index),
+            container: true,
+            child: FocusTraversalOrder(
+              order: NumericFocusOrder(index),
+              child: widget,
             ),
-            Expanded(flex: 2, child: Center(child: title)),
-            if (help != null)
-              Flexible(
-                child: Align(alignment: Alignment.topRight, child: help!),
-              )
-            else
-              const Spacer(),
-          ],
-        );
-        final primary = Row(
-          key: const ValueKey('guide-primary-controls'),
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            for (final control in [repeat, pause, more])
-              Expanded(child: Center(child: control)),
-          ],
-        );
-        final bottom = feedback == null
-            ? primary
-            : Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Center(child: feedback!),
-                  primary,
-                ],
-              );
-        final sides = Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            if (question != null)
-              Expanded(
-                child: Align(alignment: Alignment.topLeft, child: question!),
-              )
-            else
-              const Spacer(),
-            if (navigationStyle && statusRibbon != null)
-              Flexible(
-                flex: 2,
-                child: Center(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: AppColors.background,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 8,
-                      ),
-                      child: statusRibbon!,
-                    ),
-                  ),
-                ),
-              ),
-            if (scene != null)
-              Expanded(
-                child: Align(alignment: Alignment.topRight, child: scene!),
-              ),
-          ],
-        );
-        final largeText = MediaQuery.textScalerOf(context).scale(16) > 24;
-        final horizontal = navigationStyle ? 24.0 : 12.0;
-        if (!limits.hasBoundedHeight ||
-            limits.maxHeight < 580 ||
-            largeText ||
-            feedback != null) {
-          return Column(
+          );
+          final visibleTitle = Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Padding(
-                padding: EdgeInsets.symmetric(horizontal: horizontal),
-                child: visibleTitle,
-              ),
-              Expanded(
-                child: SingleChildScrollView(
-                  key: const ValueKey('guide-camera-scroll'),
-                  padding: const EdgeInsets.all(12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (guidance != null) ...[
-                        const SizedBox(height: 8),
-                        guidance!,
-                      ],
-                      const SizedBox(height: 8),
-                      AspectRatio(aspectRatio: 1, child: preview),
-                      const SizedBox(height: 8),
-                      sides,
-                    ],
-                  ),
+              Flexible(
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  child: ordered(10, end),
                 ),
               ),
-              Padding(padding: const EdgeInsets.all(8), child: bottom),
+              Expanded(flex: 2, child: Center(child: ordered(0, title))),
+              if (help != null)
+                Flexible(
+                  child: Align(
+                    alignment: Alignment.topRight,
+                    child: ordered(8, help!),
+                  ),
+                )
+              else
+                const Spacer(),
             ],
           );
-        }
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            preview,
-            const IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      AppColors.background,
-                      Color(0x00071421),
-                      AppColors.background,
-                    ],
-                    stops: [0, .51, 1],
+          final primary = Row(
+            key: const ValueKey('guide-primary-controls'),
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: Center(child: ordered(3, repeat))),
+              Expanded(child: Center(child: ordered(4, pause))),
+              Expanded(child: Center(child: ordered(7, more))),
+            ],
+          );
+          final bottom = feedback == null
+              ? primary
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Center(child: ordered(9, feedback!)),
+                    primary,
+                  ],
+                );
+          final sides = Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              if (question != null)
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.topLeft,
+                    child: ordered(5, question!),
+                  ),
+                )
+              else
+                const Spacer(),
+              if (navigationStyle && statusRibbon != null)
+                Flexible(
+                  flex: 2,
+                  child: Center(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: AppColors.background,
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        child: ordered(2, statusRibbon!),
+                      ),
+                    ),
+                  ),
+                ),
+              if (scene != null)
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.topRight,
+                    child: ordered(6, scene!),
+                  ),
+                ),
+            ],
+          );
+          final largeText = MediaQuery.textScalerOf(context).scale(16) > 24;
+          final horizontal = navigationStyle ? 24.0 : 12.0;
+          if (!limits.hasBoundedHeight ||
+              limits.maxHeight < 580 ||
+              largeText ||
+              feedback != null) {
+            return Column(
+              children: [
+                Padding(
+                  padding: EdgeInsets.symmetric(horizontal: horizontal),
+                  child: visibleTitle,
+                ),
+                Expanded(
+                  child: SingleChildScrollView(
+                    key: const ValueKey('guide-camera-scroll'),
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (guidance != null) ...[
+                          const SizedBox(height: 8),
+                          ordered(1, guidance!),
+                        ],
+                        const SizedBox(height: 8),
+                        AspectRatio(
+                          aspectRatio: 1,
+                          child: ordered(11, preview),
+                        ),
+                        const SizedBox(height: 8),
+                        sides,
+                      ],
+                    ),
+                  ),
+                ),
+                Padding(padding: const EdgeInsets.all(8), child: bottom),
+              ],
+            );
+          }
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              ordered(11, preview),
+              const IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        AppColors.background,
+                        Color(0x00071421),
+                        AppColors.background,
+                      ],
+                      stops: [0, .51, 1],
+                    ),
                   ),
                 ),
               ),
-            ),
-            Positioned(
-              top: navigationStyle ? limits.maxHeight * .065 : 8,
-              left: horizontal,
-              right: horizontal,
-              child: Column(
-                children: [
-                  visibleTitle,
-                  if (guidance != null) ...[
-                    SizedBox(height: navigationStyle ? 30 : 8),
-                    guidance!,
+              Positioned(
+                top: navigationStyle ? limits.maxHeight * .065 : 8,
+                left: horizontal,
+                right: horizontal,
+                child: Column(
+                  children: [
+                    visibleTitle,
+                    if (guidance != null) ...[
+                      SizedBox(height: navigationStyle ? 30 : 8),
+                      ordered(1, guidance!),
+                    ],
                   ],
-                ],
+                ),
               ),
-            ),
-            Positioned(
-              left: horizontal,
-              right: horizontal,
-              bottom: math.max(
-                120,
-                limits.maxHeight * (navigationStyle ? .267 : .22),
+              Positioned(
+                left: horizontal,
+                right: horizontal,
+                bottom: math.max(
+                  120,
+                  limits.maxHeight * (navigationStyle ? .267 : .22),
+                ),
+                child: sides,
               ),
-              child: sides,
-            ),
-            Positioned(
-              left: horizontal,
-              right: horizontal,
-              bottom: navigationStyle ? limits.maxHeight * .10 : 8,
-              child: bottom,
-            ),
-          ],
-        );
-      },
+              Positioned(
+                left: horizontal,
+                right: horizontal,
+                bottom: navigationStyle ? limits.maxHeight * .10 : 8,
+                child: bottom,
+              ),
+            ],
+          );
+        },
+      ),
     ),
   );
 }

@@ -1315,13 +1315,14 @@ void main() {
     await close(tester);
   });
 
-  void questionFrame(double x, {int? observedAtMs}) {
+  void questionFrame(double x, {int? observedAtMs, bool empty = false}) {
     ServicesBinding.instance.channelBuffers.push(
       'hk.pathguide/vision/frame',
       const StandardMethodCodec().encodeSuccessEnvelope({
         ...fallbackMetadata(),
         'detections': [
-          {'id': 7, 'score': .95, 'cx': x, 'cy': .5, 'w': .1, 'h': .2},
+          if (!empty)
+            {'id': 7, 'score': .95, 'cx': x, 'cy': .5, 'w': .1, 'h': .2},
         ],
         'frameWidth': 1280,
         'frameHeight': 720,
@@ -1424,7 +1425,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         speechCalls.lastWhere((c) => c.method == 'speak').arguments,
-        contains('未有最新結果'),
+        contains('辨識結果已過期'),
       );
       await close(tester);
     },
@@ -1442,7 +1443,9 @@ void main() {
       );
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
       await start(tester);
-      await tester.tap(find.text('問一下'));
+      questionFrame(.5);
+      await flushAsync(tester);
+      await tester.tap(find.byKey(const ValueKey('ask-recognition')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('粵語提問（離線）'));
       await tester.pumpAndSettle();
@@ -1469,7 +1472,8 @@ void main() {
   const binInFrame = {'intent': 'objects', 'labelId': 7, 'region': 'left'};
 
   Future<void> enterNaturalQuestion(WidgetTester tester, String text) async {
-    await tester.tap(find.text('問一下'));
+    await flushAsync(tester);
+    await tester.tap(find.byKey(const ValueKey('ask-recognition')));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), text);
     await tester.testTextInput.receiveAction(TextInputAction.send);
@@ -1616,6 +1620,11 @@ void main() {
           return personInFrame;
         },
       );
+      await tester.tap(find.text('問一下'));
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsNothing);
+      questionFrame(.15, empty: true);
+      await tester.pump();
       await enterNaturalQuestion(tester, naturalQuestion);
       await consentToQuestion(tester);
       expect(calls, 0);

@@ -53,6 +53,7 @@ class _MenuPageState extends State<MenuPage> with WidgetsBindingObserver {
           photoOnly: widget.generalReading && _photoOnly,
           settings: widget.settings,
         ),
+    allowPhotoOnly: widget.generalReading && _photoOnly,
   );
   late final Speaker _speaker =
       widget.speaker ??
@@ -243,18 +244,26 @@ class _MenuPageState extends State<MenuPage> with WidgetsBindingObserver {
     final generation = _invalidateVoice();
     await _stop();
     if (!_voiceCurrent(generation) || !_foreground) return;
-    _query.clear();
-    _photoQuestion.clear();
-    _word = '';
-    _photoReadout = null;
-    _showMenu =
-        !widget.generalReading ||
-        source == MenuImageSource.scanner ||
-        (source == MenuImageSource.guided && _showMenu);
-    _visibleLimit = 30;
+    final previousRevision = _menu.documentRevision;
     FocusManager.instance.primaryFocus?.unfocus();
     await _menu.read(source);
     if (!_voiceCurrent(generation)) return;
+    if (previousRevision != _menu.documentRevision) {
+      _query.clear();
+      _photoQuestion.clear();
+      _word = '';
+      _photoReadout = null;
+      _showMenu =
+          !widget.generalReading ||
+          source == MenuImageSource.scanner ||
+          (source == MenuImageSource.guided && _showMenu);
+      _visibleLimit = 30;
+      _changed();
+    }
+    if (_menu.retainedPrevious) {
+      await _say(_menu.message);
+      return;
+    }
     if (widget.generalReading) return;
     if (_menu.state == MenuState.failed ||
         _menu.document?.entries.isEmpty == true) {
@@ -531,6 +540,12 @@ class _MenuPageState extends State<MenuPage> with WidgetsBindingObserver {
   }
 
   String _readingStatus(MenuDocument? document) {
+    if (_menu.retainedPrevious &&
+        (_menu.state == MenuState.acquiring ||
+            _menu.state == MenuState.recognizing ||
+            _menu.message.contains('保留上次結果及答案'))) {
+      return _menu.message;
+    }
     if (_menu.state == MenuState.acquiring) return '正在開啟相機或相簿。';
     if (_menu.state == MenuState.recognizing) {
       return _photoOnly ? '正在準備相片。' : '正在手機上辨識文字。';
@@ -814,7 +829,9 @@ class _MenuPageState extends State<MenuPage> with WidgetsBindingObserver {
               Semantics(
                 key: const ValueKey('menu-status'),
                 liveRegion:
-                    (reading && _menu.readingAnswer == null) ||
+                    (reading &&
+                        (_menu.readingAnswer == null ||
+                            _menu.retainedPrevious)) ||
                     (_showMenu &&
                         document?.photo != null &&
                         (_menu.state == MenuState.analyzing ||

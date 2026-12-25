@@ -37,6 +37,42 @@ void main() {
   });
 
   testWidgets(
+    'ready needs same live owner and fresh healthy inference even empty',
+    (tester) async {
+      var now = 10000;
+      final camera = Camera()
+        ..ready.complete(const VisionSourceStatus(ok: true, message: 'ready'));
+      final session = RecognitionSession(
+        createSource: () => camera,
+        announcer: Announcer(speaker: NullSpeaker()),
+        speakObjects: () => false,
+        clock: () => DateTime.fromMillisecondsSinceEpoch(now),
+      );
+      await session.setRunning(true);
+      expect(session.ready, isTrue);
+      expect(guideQuestionReady(session, taskCurrent: true), isFalse);
+      camera.events.add(
+        VisionFrame(
+          detections: const [],
+          inferenceMs: 1,
+          frameWidth: 100,
+          frameHeight: 100,
+          cameraHealth: CameraViewIssue.clear,
+          observedAtMs: now,
+        ),
+      );
+      await tester.pump();
+      expect(guideQuestionReady(session, taskCurrent: true), isTrue);
+      expect(guideQuestionReady(session, taskCurrent: false), isFalse);
+      now += 3000;
+      expect(guideQuestionReady(session, taskCurrent: true), isFalse);
+      session.dispose();
+      await tester.pump();
+      unawaited(camera.events.close());
+    },
+  );
+
+  testWidgets(
     'real local question expires across navigation cue or camera-health break',
     (tester) async {
       final camera = Camera()

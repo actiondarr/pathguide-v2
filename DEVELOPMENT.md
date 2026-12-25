@@ -99,6 +99,24 @@ flowchart TD
 
 - 最終驗證：兩套全 Flutter 離線回歸各 981 通過／8 預設跳過／0 失敗、analyze 零問題，新增 COCO policy 3 及目的地次序 1 測試；iOS Simulator 原生 89/89（零失敗），包括真實固定四模型之雙模型合約：自訂 s 184800、COCO n 705600 輸出值，合成梯度各 0 框，只證明模型可載入及 invoke，不宣告手機實測效能／準確率。Build49 1.12.4（49）arm64 原 Bundle ID 未簽署 Release 123.7 MB／75.5 秒，私人 Profile 133.8 MB／57.4 秒，兩套 188 檔，四模型 SHA 與 Build48 一致，COCO manifest 新映射核對；Profile 原 Firebase／四 AI／雙模型開啟，scene 及全部 photo 試驗關閉，原私人 token 未公開。Build48 仍為手機現行版本，保留全部前版，未簽署、裝機、部署或付費 AI。G2 實路、VoiceOver、COCO 物件例及真機熱/效能待驗。
 
+### G1.9 後續：操作流程可靠性修正 R1–R7（Build 50）
+
+基準 `8b383e5`／Build49 候選，手機保留 Build48。按用戶批准次序 R1 缺口／概覽、R2 結束確認、R3 問答證據、R4 無障礙焦點、R5 閱讀保留、R6 全回歸、R7 候選及獨立審查。保留現有安全門檻、錄路證據、模型、私人設定及其他新 UI 建議，不部署、付費 AI 或裝機。
+
+- R1：內部路段尾採用兩個已匹配同一段的有效新鮮高精度定位及現有邊界距離，進入無實錄方向提示的缺口核對，不以原舊端點精度≤10m作最終抵達門檻；真正最後抵達仍保留原≤10m、兩個新鮮定位與確認。下一段需獨立位置／面向證據，重疊拒絕及無推測直線保留。10／12／15 米端點、插入弱定位重設、下一段恢復、最後12米端點不確認、重疊及短段概覽全部專項20/20。修正過時草稿提示，概覽列明未可重行灰虛線及文字／語義，保留實錄。原生 map renderer 留R6驗證。
+
+- R2：實錄重行的系統返回、結束按鈕共用確認，預設繼續。開對話先停定位／音訊、撤回證據及相機停止請求；取消保留同一重行引擎與區段，重新取得 GPS，背景中斷後仍手動繼續；真確認才離開。發現相機不可用時停止 Future 可阻塞定位恢復，故相機仍由原 RecognitionSession 串行管理並即時撤回證據，不能阻塞獨立 GPS 恢復／結束。合成 UI 實際操作、過期 buffered GPS 拒絕、系統返回、原路線保留，連既有重行回歸16/16。
+
+- R3: Four modes require the active owner, healthy fresh timestamped inference (oldest merged evidence <3 seconds), task validity, and camera/source evidence epoch before answering. A healthy zero-detection frame is valid for local queries; partial dual groups only answer verified classes, unsupported/fallback reports capability and cannot invent absence. Interruption/expiry invalidates answers and stale speech; existing cloud 12-label consent contract and local 98 class mapping unchanged. Shared readiness tests 3/3, real independent recognition widgets 54 pass / 8 existing skips. Navigation mode integration remains R6.
+
+- R4: Common camera screen adds explicit accessibility/tab order for destination and guidance, repeat/pause, Ask, scene, more, help and end. Large text retains fixed top help/end and bottom controls, with guidance before scroll-body controls. Stable recovery FocusNode and default keep-trip action on indoor end, return focus after outdoor/replay cancellation without activating controls. Widget traversal + large text + actual GPS/recognition independence + replay confirmation 11/11; actual VoiceOver device focus pending G2.
+
+- R5: Retake is transactional: previous local OCR, photo-scoped answers and context are retained on picker cancellation, native error and no readable replacement; a successful new document alone advances revision and resets prior query/answers. Old response generation rejected; explicit retained-previous labels in Cantonese and English, no cloud changes, photo-only flag remains separate. Controller, actual menu UI, reading/menu question tests 65/65 plus actual retake widget 1/1.
+
+- R6: Full default Flutter and dual + four AI (Firebase=false) each 990 passed / 8 existing skipped / 0 failed; final analyzer zero issues. Real iOS Simulator RunnerTests 89/89 zero fail, includes native map gaps/dash renderer and existing real fixed model contract. Actual Flutter fixture screenshots (short section, replay exit, indoor ready, retake); no production phone performance, VoiceOver or street safety claim.
+
+- R7: Build50 1.12.4 (50), hk.pathguide.pathguide, arm64 unsigned Release 123.7 MB / 77.7 s and private Profile 133.8 MB / 58.6 s prepared as one candidate revision, each 188 files and no embedded provisioning or code signature. All four TFLite SHA-256 equal Build49; Profile Firebase, four approved AI flags, dual model and original App Check debug configuration retained, scene and photo-only/full/detail trials disabled. Release dual enabled, AI/Firebase default off. Prior builds untouched. No new installation, deployment, paid AI, or user data deletion. Main independent review and concentrated supervised G2 device verification remain required.
+
 <a id="g18"></a>
 ## G1.8　主控驗收修正與效能改善
 

@@ -21,6 +21,7 @@ final class OutdoorRecordingMap: NSObject, FlutterPlatformView, MKMapViewDelegat
   private let position = MKPointAnnotation()
   private var accuracyRing: MKCircle?
   private var lines: [MKPolyline] = []
+  private var nonReplayableLines: Set<ObjectIdentifier> = []
   private var landmarks: [MKPointAnnotation] = []
   private var hasCentered = false
 
@@ -64,11 +65,15 @@ final class OutdoorRecordingMap: NSObject, FlutterPlatformView, MKMapViewDelegat
     var overviewCoordinates: [CLLocationCoordinate2D] = []
     if let segments = args["segments"] as? [[[String: Double]]] {
       map.removeOverlays(lines)
-      lines = segments.compactMap { segment in
+      nonReplayableLines.removeAll()
+      let excluded = Set(overview ? (args["nonReplayableSegments"] as? [Int] ?? []) : [])
+      lines = segments.enumerated().compactMap { index, segment in
         let points = segment.compactMap(coordinate)
         if overview { overviewCoordinates.append(contentsOf: points) }
         guard points.count > 1 else { return nil }
-        return MKPolyline(coordinates: points, count: points.count)
+        let line = MKPolyline(coordinates: points, count: points.count)
+        if excluded.contains(index) { nonReplayableLines.insert(ObjectIdentifier(line)) }
+        return line
       }
       map.addOverlays(lines)
       if !overview, !hasCentered, let last = segments.last?.last, let location = coordinate(last) {
@@ -215,8 +220,14 @@ final class OutdoorRecordingMap: NSObject, FlutterPlatformView, MKMapViewDelegat
       return renderer
     }
     let renderer = MKPolylineRenderer(overlay: overlay)
-    renderer.strokeColor = .systemCyan
-    renderer.lineWidth = 5
+    if let line = overlay as? MKPolyline, nonReplayableLines.contains(ObjectIdentifier(line)) {
+      renderer.strokeColor = .systemGray
+      renderer.lineDashPattern = [5,5]
+      renderer.lineWidth = 3
+    } else {
+      renderer.strokeColor = .systemCyan
+      renderer.lineWidth = 5
+    }
     return renderer
   }
 }

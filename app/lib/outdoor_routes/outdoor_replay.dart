@@ -169,10 +169,13 @@ class OutdoorReplay {
       _boundaryFixes = 0;
     }
     if (_index < _indices.length - 1 &&
-        _engine.canConfirmEnd &&
+        _engine.state == OutdoorReplayState.nearEnd &&
         _boundaryFixes >= 2) {
-      // Do not advance just because we are near the endpoint, or reuse the
-      // endpoint fix as evidence for the next independently recorded piece.
+      // Two fresh precise fixes matched to the CURRENT verified segment near
+      // its tail permit a fail-closed gap transition, not destination arrival.
+      // The stored endpoint may be 10–15 m accurate; final arrival still
+      // requires canConfirmEnd. Never reuse boundary fixes to confirm the next
+      // independently recorded piece; its start and direction are verified anew.
       suspend(OutdoorReplayState.gap);
       _index++;
       _engine = _OutdoorSegmentReplay(_track, _indices[_index]);

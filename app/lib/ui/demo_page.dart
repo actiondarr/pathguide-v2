@@ -1,5 +1,6 @@
 import 'screen_reader.dart';
 import 'recognition_question_dialog.dart';
+import 'guide_live_question.dart';
 import '../vision/recognition_question.dart';
 import '../vision/question_intent.dart';
 import '../l10n/app_language.dart';
@@ -103,6 +104,17 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
   bool get _recognizing => _active && _requestedRunning && _sourceReady;
   bool get _canObserve =>
       _recognizing && !_controlsOpen && !_cameraHealth.blocked;
+
+  int _questionViewEpoch = 0;
+  bool get _freshQuestionView =>
+      _recognizing &&
+      !_cameraHealth.blocked &&
+      (_timestampedResult || _mode == SourceMode.mock) &&
+      freshQuestionTimestamp(
+        _lastResultAt?.millisecondsSinceEpoch,
+        DateTime.now().millisecondsSinceEpoch,
+      );
+  bool get _canAsk => _canObserve && _freshQuestionView;
 
   Future<Uint8List?> _captureScene() async {
     final source = _source;
@@ -501,6 +513,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
   }
 
   void _resetSourceResults() {
+    ++_questionViewEpoch;
     _questionEvidence = null;
     _lastModelMode = null;
     _observedModelClasses = null;
@@ -576,14 +589,20 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
   }
 
   Future<void> _ask() async {
-    if (!_canObserve) return;
+    if (!_canAsk) return;
+    final questionEpoch = _questionViewEpoch, generation = _sourceGeneration;
     setState(() => _controlsOpen = true);
     _stopSpeech();
     final english = widget.settings.language == AppLanguage.english;
     RecognitionSelection? selection;
     try {
       await _speechStop;
-      if (!mounted || !_recognizing) return;
+      if (!mounted ||
+          !_freshQuestionView ||
+          !_isCurrent(generation) ||
+          questionEpoch != _questionViewEpoch) {
+        return;
+      }
       final interpret = _mode == SourceMode.camera
           ? widget.questionInterpreter ??
                 (questionAiAvailable ? interpretRecognitionQuestion : null)
@@ -606,7 +625,14 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
         await _announcePendingStatus();
         return;
       }
-      await _readCurrentResult(selection.question, selection.evidenceCurrent);
+      await _readCurrentResult(
+        selection.question,
+        () =>
+            _isCurrent(generation) &&
+            questionEpoch == _questionViewEpoch &&
+            _freshQuestionView &&
+            (selection?.evidenceCurrent?.call() ?? true),
+      );
     } finally {
       _questionEvidence = null;
     }
@@ -1065,6 +1091,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     _lastModelMode = frame.modelMode;
     _observedModelClasses = frame.observedClassIds;
     if (modeChanged) {
+      ++_questionViewEpoch;
       _questionEvidence = null;
       _clearAnswer();
       _announcer.reset();
@@ -1075,6 +1102,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     }
     final wasBlocked = _cameraHealth.blocked;
     if (!_cameraHealth.accept(frame.cameraHealth, frame.observedAtMs)) {
+      ++_questionViewEpoch;
       _clearAnswer();
       _questionEvidence = null;
       _timestampedResult = false;
@@ -1194,6 +1222,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     final generation = _sourceGeneration;
     _resultExpiry = Timer(remaining, () {
       if (!_isCurrent(generation)) return;
+      ++_questionViewEpoch;
       _clearAnswer();
       _questionEvidence = null;
       _timestampedResult = false;
@@ -1315,7 +1344,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
           icon: Icons.mic,
           label: english ? 'Ask' : '問一下',
           size: GuideActionSize.camera,
-          onPressed: _canObserve ? _ask : null,
+          onPressed: _canAsk ? _ask : null,
         ),
         scene: GuideRoundAction(
           key: const ValueKey('live-scene-auto'),
@@ -1407,7 +1436,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
                   ),
                   TextButton(
                     key: const ValueKey('ask-recognition'),
-                    onPressed: _canObserve ? _ask : null,
+                    onPressed: _canAsk ? _ask : null,
                     style: TextButton.styleFrom(
                       textStyle: const TextStyle(
                         fontSize: 16,

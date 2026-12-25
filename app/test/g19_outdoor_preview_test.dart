@@ -72,6 +72,52 @@ OutdoorTrack repairedTrack() {
 }
 
 void main() {
+  testWidgets(
+    'short recorded sections labelled not replayable in map and semantics',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(430, 932);
+      addTearDown(t.view.reset);
+      final semantics = t.ensureSemantics();
+      final known = splitTrack();
+      final track = OutdoorTrack(
+        segments: [
+          known.segments.first,
+          [
+            OutdoorPoint(metres(45, 30), at(40), 3, 1.4),
+            OutdoorPoint(metres(50, 30), at(45), 3, 1.4),
+          ],
+          known.segments.last,
+        ],
+        marks: const [],
+        speeds: const [],
+        elapsed: elapsed(90),
+        hasGap: true,
+        atCapacity: false,
+      );
+      expect(track.replayableSegmentIndices, [0, 2]);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: await g15CaptureTheme(t),
+          home: OutdoorRoutePreviewPage(
+            name: '部分可用',
+            track: track,
+            english: false,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(
+        find.bySemanticsLabel(RegExp('3 段已錄軌跡，2 段可重行，1 段未可重行')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('未可重行，保留實錄'), findsOneWidget);
+      expect(find.textContaining('灰色虛線'), findsOneWidget);
+      await captureG15(t, 'r1-short-segment-overview');
+      semantics.dispose();
+    },
+  );
+
   testWidgets('partial route is not presented in the unusable-draft list', (
     t,
   ) async {
@@ -165,7 +211,7 @@ void main() {
       expect(find.textContaining('1 個可標示嘅斷段'), findsOneWidget);
       expect(find.textContaining('唔會用直線補接'), findsOneWidget);
       expect(
-        find.bySemanticsLabel(RegExp('錄製路線圖，2 段已錄軌跡，2 個路標')),
+        find.bySemanticsLabel(RegExp('錄製路線圖，2 段已錄軌跡，2 段可重行，0 段未可重行，2 個路標')),
         findsOneWidget,
       );
       expect(opened, 0);
@@ -242,6 +288,7 @@ void main() {
       await t.pumpAndSettle();
       final args = calls.single;
       expect(args['overview'], isTrue);
+      expect(args['nonReplayableSegments'], isEmpty);
       expect(args.containsKey('position'), isFalse);
       final expected = [
         for (final segment in track.segments)

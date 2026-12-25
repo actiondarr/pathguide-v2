@@ -32,6 +32,26 @@ bool Function() expiringGuideValidity({
   };
 }
 
+/// An initialized camera is not proof of fresh evidence. Empty detections
+/// are still evidence of a completed healthy inference.
+bool freshQuestionTimestamp(int? observed, int now) =>
+    observed != null &&
+    now - observed >= 0 &&
+    now - observed < FrameFreshness.lifetime.inMilliseconds;
+
+bool guideQuestionReady(
+  RecognitionSession session, {
+  required bool taskCurrent,
+}) =>
+    taskCurrent &&
+    session.requested &&
+    session.ready &&
+    session.source != null &&
+    freshQuestionTimestamp(
+      session.frame?.oldestEvidenceAtMs,
+      session.clock().millisecondsSinceEpoch,
+    );
+
 /// Reuses the foreground owner's detections and existing question dialog.
 Future<GuideQuestionAnswer?> askLiveGuideQuestion(
   BuildContext context, {
@@ -41,18 +61,19 @@ Future<GuideQuestionAnswer?> askLiveGuideQuestion(
   required bool Function() taskCurrent,
   int Function()? clock,
 }) async {
-  final now = clock ?? (() => DateTime.now().millisecondsSinceEpoch);
+  final now = clock ?? (() => session.clock().millisecondsSinceEpoch);
   final source = session.source;
   final epoch = session.evidenceEpoch;
   final english = settings.language == AppLanguage.english;
   final threshold = settings.speakThreshold;
-  bool active() =>
+  bool taskActive() =>
       context.mounted &&
       taskCurrent() &&
-      session.ready &&
-      session.evidenceEpoch == epoch &&
+      session.requested &&
       source != null &&
       identical(source, session.source);
+  bool active() =>
+      taskActive() && session.ready && session.evidenceEpoch == epoch;
 
   VisionFrame? freshFrame() {
     final frame = session.frame;
@@ -64,7 +85,7 @@ Future<GuideQuestionAnswer?> askLiveGuideQuestion(
         : null;
   }
 
-  if (!active()) return null;
+  if (freshFrame() == null) return null;
   final result = await showDialog<RecognitionSelection>(
     context: context,
     builder: (_) => RecognitionQuestionDialog(
@@ -91,7 +112,7 @@ Future<GuideQuestionAnswer?> askLiveGuideQuestion(
       },
     ),
   );
-  if (result == null || !active()) return null;
+  if (result == null || !taskActive()) return null;
   final frame = freshFrame();
   if (frame == null || result.evidenceCurrent?.call() == false) {
     return (
@@ -99,7 +120,7 @@ Future<GuideQuestionAnswer?> askLiveGuideQuestion(
       isCurrent: expiringGuideValidity(
         observedAtMs: now(),
         clock: clock,
-        current: active,
+        current: taskActive,
       ),
     );
   }

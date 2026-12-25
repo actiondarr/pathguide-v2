@@ -66,12 +66,14 @@ void main() {
     final pending = Completer<MenuDocument?>();
     reader.readFuture = pending.future;
     final next = c.read(MenuImageSource.camera);
-    expect(c.query, isEmpty);
+    expect(c.query, '叉燒飯');
     expect(c.rawTranscript, isEmpty);
     expect(c.voiceReadout, isNull);
     pending.complete(null);
     await next;
-    expect(c.document, isNull);
+    expect(c.document, same(reader.document));
+    expect(c.canSearch, isTrue);
+    expect(c.message, contains('保留上次結果'));
     c.dispose();
   });
   test(
@@ -116,6 +118,44 @@ void main() {
     expect(c.state, MenuState.ready);
     c.dispose();
   });
+  test('failed and empty retake keep old OCR; a valid replacement commits new scope', () async {
+    final first = sampleMenu();
+    final r = FakeMenuReader()..document = first;
+    final c = MenuReadingController(r);
+    await c.read(MenuImageSource.camera);
+    c.search('叉燒飯');
+    r.readError = const MenuFailure('denied');
+    await c.read(MenuImageSource.camera);
+    expect(c.document, same(first));
+    expect(c.canSearch, isTrue);
+    expect(c.query, '叉燒飯');
+    r.readError = null;
+    r.document = const MenuDocument(
+      entries: [],
+      original: '',
+      pages: 1,
+      truncated: false,
+    );
+    await c.read(MenuImageSource.camera);
+    expect(c.document, same(first));
+    expect(c.retainedPrevious, isTrue);
+    final late = Completer<MenuDocument?>();
+    r.readFuture = late.future;
+    final job = c.read(MenuImageSource.library);
+    await c.cancel();
+    final second = sampleMenu();
+    late.complete(second);
+    await job;
+    expect(c.document, same(first));
+    r.readFuture = null;
+    r.document = second;
+    await c.read(MenuImageSource.library);
+    expect(c.document, same(second));
+    expect(c.query, isEmpty);
+    expect(c.retainedPrevious, isFalse);
+    c.dispose();
+  });
+
   test('cancelled voice cannot replace a newer typed query', () async {
     final wait = Completer<String?>();
     final r = FakeMenuReader()

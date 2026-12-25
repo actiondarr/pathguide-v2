@@ -189,6 +189,8 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   String? _audioError;
   int _audioEpoch = 0;
   bool _leaving = false;
+  bool _confirmingExit = false;
+  bool _exitInterrupted = false;
   bool get _recognize => settings.navigationRecognition;
   bool _sceneStarting = false, _sceneRequested = false;
   String? _fallbackAnnouncement;
@@ -223,6 +225,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   bool get _active =>
       foreground &&
       !_leaving &&
+      !_confirmingExit &&
       _replay != null &&
       _replay!.state != OutdoorReplayState.paused &&
       _replay!.state != OutdoorReplayState.arrived;
@@ -295,8 +298,12 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   bool _guideQuestionOpen = false;
   int _guideCueEpoch = 0;
   GuideQuestionAnswer? _guideAnswer;
+  bool get _canAskGuide => guideQuestionReady(
+    _vision,
+    taskCurrent: mounted && _active && !_leaving && !_confirmingExit,
+  );
   Future<void> _askGuide() async {
-    if (_guideQuestionOpen) return;
+    if (_guideQuestionOpen || !_canAskGuide) return;
     _guideQuestionOpen = true;
     final cueEpoch = _guideCueEpoch;
     try {
@@ -465,7 +472,11 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       await _voice.speakNavigation(
         text,
         isCurrent: () =>
-            mounted && foreground && !_leaving && (isCurrent?.call() ?? true),
+            mounted &&
+            foreground &&
+            !_leaving &&
+            !_confirmingExit &&
+            (isCurrent?.call() ?? true),
         onEvent: (event) {
           if (event == SceneSpeechEvent.submitted) {
             _navigationSubmission = (text: text, ticket: ticket);
@@ -478,7 +489,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   }
 
   Future<void> _output(String text) async {
-    if (!mounted || !foreground || _leaving) return;
+    if (!mounted || !foreground || _leaving || _confirmingExit) return;
     if (MediaQuery.accessibleNavigationOf(context)) {
       _voice.protectScreenReaderCue(text);
     }
@@ -861,6 +872,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
 
   @override
   void onForegroundChanged(bool enabled) {
+    if (!enabled && _confirmingExit) _exitInterrupted = true;
     if (!enabled && _playing != null) setState(() => unawaited(_stopAudio()));
     if (!enabled && _replay != null) {
       _sceneEpoch++;
@@ -971,13 +983,85 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   );
 
   Future<void> _back({bool finished = false}) async {
-    if (_leaving) return;
+    if (_leaving || _confirmingExit) return;
+    final replay = _replay;
+    if (replay != null && replay.state != OutdoorReplayState.arrived) {
+      final wasActive = _active;
+      _exitInterrupted = false;
+      // A confirmation is not a passive overlay: invalidate old directions,
+      // camera evidence and recorded audio before presenting the decision.
+      setState(() {
+        _confirmingExit = true;
+        ++_guideCueEpoch;
+        _guideAnswer = null;
+        _fallbackAnnouncement = null;
+        replay.suspend(OutdoorReplayState.paused);
+      });
+      _clearHeading();
+      // RecognitionSession invalidates its evidence synchronously and
+      // serializes native camera teardown/restart. An unavailable camera must
+      // not prevent GPS navigation from recovering after the dialog.
+      unawaited(_syncVision().catchError((Object _) {}));
+      final stopped = Future.wait([
+        setLocating(false),
+        _voice.stop(),
+        if (_playing != null) _stopAudio(),
+      ]);
+      var end = false;
+      try {
+        end =
+            await showDialog<bool>(
+              context: context,
+              barrierDismissible: false,
+              builder: (dialog) => AlertDialog(
+                scrollable: true,
+                title: Text(tr('結束重行？', 'End replay?')),
+                content: Text(
+                  tr(
+                    '確認結束會停止今次重行，原已錄路線仍然保留。繼續重行會重新核對目前位置。',
+                    'Ending stops this replay and keeps your saved recording. Continuing checks your current position again.',
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    autofocus: true,
+                    onPressed: () => Navigator.pop(dialog, false),
+                    child: Text(tr('繼續重行', 'Continue replay')),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(dialog, true),
+                    child: Text(tr('確認結束', 'Confirm end')),
+                  ),
+                ],
+              ),
+            ) ==
+            true;
+        await stopped;
+      } finally {
+        if (mounted) setState(() => _confirmingExit = false);
+      }
+      if (!mounted || _leaving) return;
+      if (!end) {
+        if (wasActive &&
+            foreground &&
+            !_exitInterrupted &&
+            identical(_replay, replay)) {
+          // Same replay engine/route/index; old GPS and camera evidence was
+          // stopped. Fresh capture starts before any recorded turn can return.
+          _begin();
+        }
+        if (foreground) focusGuidanceRecovery(_recoveryFocus);
+        return;
+      }
+    }
     _leaving = true;
     _clearHeading();
+    // Request camera stop before exiting; a native permission/startup call
+    // must not trap the user in an already-ended location session.
+    unawaited(_syncVision().catchError((Object _) {}));
     await Future.wait([
       setLocating(false),
       _voice.stop(),
-      _syncVision(),
       if (_playing != null) _stopAudio(),
     ]);
     if (mounted) {
@@ -1136,7 +1220,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
         icon: Icons.mic,
         label: tr('問一下', 'Ask'),
         size: GuideActionSize.camera,
-        onPressed: _vision.ready ? _askGuide : null,
+        onPressed: _canAskGuide ? _askGuide : null,
       ),
       scene: GuideRoundAction(
         icon: _sceneRequested ? Icons.stop : Icons.center_focus_strong,
@@ -1157,6 +1241,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
         onPressed: _repeat,
       ),
       pause: GuideRoundAction(
+        focusNode: _recoveryFocus,
         icon: recover ? Icons.location_searching : Icons.pause,
         label: recover ? tr('再試定位', 'Retry location') : tr('暫停', 'Pause'),
         onPressed: recover ? _begin : _pause,
@@ -1319,10 +1404,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                   ),
                   if (_showStartNotes) _startClues(),
                   TextButton(
-                    onPressed:
-                        _vision.ready && (mounted && _active && !_leaving)
-                        ? _askGuide
-                        : null,
+                    onPressed: _canAskGuide ? _askGuide : null,
                     child: Text(tr('問一下', 'Ask')),
                   ),
                   if (_guideAnswer case final answer? when answer.isCurrent())

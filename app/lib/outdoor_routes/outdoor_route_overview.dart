@@ -31,6 +31,10 @@ class OutdoorRouteOverview extends StatelessWidget {
     final segments = track.segments;
     final gaps = math.max(0, track.originalSegmentCount - 1);
     final repaired = track.gapRepairs.length;
+    final playable = track.replayable
+        ? track.replayableSegmentIndices.toSet()
+        : <int>{};
+    final excluded = segments.length - playable.length;
     final bridgeNumbers = {
       for (final repair in track.gapRepairs)
         repair.bridgeSegment: repair.leftSegment + 1,
@@ -54,8 +58,8 @@ class OutdoorRouteOverview extends StatelessWidget {
               image: true,
               excludeSemantics: true,
               label: tr(
-                '錄製路線圖，${segments.length} 段已錄軌跡，${track.marks.length} 個路標，${track.hasGap ? "有未核對缺口" : "沒有已記錄缺口"}。${repaired > 0 ? "$repaired 個缺口有獨立補錄路段，重行仍需重新核對定位。" : ""}',
-                'Recorded track map. ${segments.length} segments, ${track.marks.length} landmarks. ${track.hasGap ? "Unverified gaps present." : "No recorded gaps."} ${repaired > 0 ? "$repaired separately recorded bridges; replay still checks location." : ""}',
+                '錄製路線圖，${segments.length} 段已錄軌跡，${playable.length} 段可重行，$excluded 段未可重行，${track.marks.length} 個路標，${track.hasGap ? "有未核對缺口" : "沒有已記錄缺口"}。${repaired > 0 ? "$repaired 個缺口有獨立補錄路段，重行仍需重新核對定位。" : ""}',
+                'Recorded track map. ${segments.length} segments, ${playable.length} replayable, $excluded not replayable, ${track.marks.length} landmarks. ${track.hasGap ? "Unverified gaps present." : "No recorded gaps."} ${repaired > 0 ? "$repaired separately recorded bridges; replay still checks location." : ""}',
               ),
               child: _OverviewMap(track: track, english: english),
             ),
@@ -70,8 +74,17 @@ class OutdoorRouteOverview extends StatelessWidget {
             _legend(
               Icons.horizontal_rule,
               AppColors.primary,
-              tr('已錄路段', 'Recorded segment'),
+              tr('可重行實錄段', 'Replayable recorded section'),
             ),
+            if (excluded > 0)
+              _legend(
+                Icons.more_horiz,
+                AppColors.textMuted,
+                tr(
+                  '已錄但未可重行（灰色虛線）',
+                  'Recorded but not replayable (gray dashed)',
+                ),
+              ),
             _legend(
               Icons.flag,
               AppColors.destination,
@@ -122,8 +135,8 @@ class OutdoorRouteOverview extends StatelessWidget {
         for (final index in track.traversalSegmentIndices)
           Text(
             tr(
-              '${bridgeNumbers.containsKey(index) ? "補錄缺口 ${bridgeNumbers[index]}" : "第 ${index + 1} 段"}：${segments[index].length} 個定位點、${outdoorDistance(segments[index]).round()} 米、${track.marks.where((mark) => mark.segment == index).length} 個路標',
-              '${bridgeNumbers.containsKey(index) ? "Repair bridge ${bridgeNumbers[index]}" : "Segment ${index + 1}"}: ${segments[index].length} points, ${outdoorDistance(segments[index]).round()} metres, ${track.marks.where((mark) => mark.segment == index).length} landmarks',
+              '${bridgeNumbers.containsKey(index) ? "補錄缺口 ${bridgeNumbers[index]}" : "第 ${index + 1} 段"}：${segments[index].length} 個定位點、${outdoorDistance(segments[index]).round()} 米、${track.marks.where((mark) => mark.segment == index).length} 個路標 · ${playable.contains(index) ? "可重行，仍需核對位置" : "未可重行，保留實錄"}',
+              '${bridgeNumbers.containsKey(index) ? "Repair bridge ${bridgeNumbers[index]}" : "Segment ${index + 1}"}: ${segments[index].length} points, ${outdoorDistance(segments[index]).round()} metres, ${track.marks.where((mark) => mark.segment == index).length} landmarks · ${playable.contains(index) ? "Replayable; location still needs checking" : "Not replayable; recording retained"}',
             ),
           ),
         if (track.marks.isNotEmpty)
@@ -292,6 +305,12 @@ class _OverviewMap extends StatelessWidget {
           unawaited(
             channel.invokeMethod<void>('update', {
               'overview': true,
+              'nonReplayableSegments': [
+                for (var i = 0; i < track.segments.length; i++)
+                  if (!track.replayable ||
+                      !track.replayableSegmentIndices.contains(i))
+                    i,
+              ],
               'segments': [
                 for (final segment in track.segments)
                   [for (final point in segment) point.coordinate.toMap()],
@@ -373,10 +392,19 @@ class _TrackPainter extends CustomPainter {
       ..strokeWidth = 5
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round;
-    for (final segment in track.segments) {
+    final playable = track.replayable
+        ? track.replayableSegmentIndices.toSet()
+        : <int>{};
+    for (var index = 0; index < track.segments.length; index++) {
+      final segment = track.segments[index];
+      final enabled = playable.contains(index);
       final first = project(segment.first.coordinate);
       if (segment.length == 1) {
-        canvas.drawCircle(first, 4, Paint()..color = AppColors.primary);
+        canvas.drawCircle(
+          first,
+          4,
+          Paint()..color = enabled ? AppColors.primary : AppColors.textMuted,
+        );
         continue;
       }
       final path = Path()..moveTo(first.dx, first.dy);
@@ -384,7 +412,22 @@ class _TrackPainter extends CustomPainter {
         final p = project(point.coordinate);
         path.lineTo(p.dx, p.dy);
       }
-      canvas.drawPath(path, pathPaint);
+      if (enabled) {
+        canvas.drawPath(path, pathPaint);
+      } else {
+        final dashed = Paint()
+          ..color = AppColors.textMuted
+          ..strokeWidth = 3
+          ..style = PaintingStyle.stroke;
+        for (final metric in path.computeMetrics()) {
+          for (double at = 0; at < metric.length; at += 10) {
+            canvas.drawPath(
+              metric.extractPath(at, math.min(at + 5, metric.length)),
+              dashed,
+            );
+          }
+        }
+      }
     }
     for (final pin in pins) {
       final p = project(pin.coordinate);

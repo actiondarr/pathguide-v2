@@ -115,17 +115,21 @@ void main() {
     expect(r.recordedSegments, hasLength(2));
   });
 
-  OutdoorTrack partial({bool overlapping = false}) {
+  OutdoorTrack partial({
+    bool overlapping = false,
+    double endpointAccuracy = 3,
+    double finalAccuracy = 3,
+  }) {
     final a = [
       OutdoorPoint(metres(0, 0), at(0), 3, 1.4),
       OutdoorPoint(metres(15, 0), at(5), 3, 1.4),
-      OutdoorPoint(metres(30, 0), at(10), 3, 1.4),
+      OutdoorPoint(metres(30, 0), at(10), endpointAccuracy, 1.4),
     ];
     final origin = overlapping ? 20 : 60;
     final b = [
       OutdoorPoint(metres(origin, 0), at(20), 3, 1.4),
       OutdoorPoint(metres(origin + 15, 0), at(25), 3, 1.4),
-      OutdoorPoint(metres(origin + 30, 0), at(30), 3, 1.4),
+      OutdoorPoint(metres(origin + 30, 0), at(30), finalAccuracy, 1.4),
     ];
     return OutdoorTrack(
       segments: [a, b],
@@ -187,6 +191,48 @@ void main() {
       expect(replay.confirmEnd(elapsed(36)), isTrue);
     },
   );
+
+  for (final accuracy in [10.0, 12.0, 15.0]) {
+    test(
+      'recorded internal endpoint ${accuracy}m safely transitions; final arrival still strict',
+      () {
+        final replay = OutdoorReplay(
+          partial(endpointAccuracy: accuracy, finalAccuracy: 12),
+        );
+        void walk(int t, int x, {double accuracy = 3}) => replay.fix(
+          fix(t, x, 0, course: 90, accuracy: accuracy),
+          elapsed(t),
+          at(t),
+        );
+        walk(0, 0);
+        walk(3, 6);
+        walk(6, 12);
+        walk(9, 20);
+        walk(12, 25);
+        expect(replay.currentRecordedSegment, 0);
+        // An imprecise live fix resets boundary evidence. Two new precise
+        // matched fixes are required before a gap, never a final arrival.
+        walk(13, 26, accuracy: 9);
+        walk(15, 29);
+        expect(replay.currentRecordedSegment, 0);
+        walk(18, 30);
+        expect(replay.state, OutdoorReplayState.gap);
+        expect(replay.currentRecordedSegment, 1);
+        expect(replay.positionMatched, isFalse);
+        expect(replay.nextTurn, isNull);
+        expect(replay.confirmEnd(elapsed(18)), isFalse);
+        walk(21, 42);
+        walk(24, 60);
+        walk(27, 66);
+        expect(replay.positionMatched, isTrue);
+        walk(30, 76);
+        walk(33, 84);
+        walk(36, 89);
+        walk(39, 90);
+        expect(replay.canConfirmEnd, isFalse);
+      },
+    );
+  }
 
   test('crossing recorded segments cannot silently advance the replay', () {
     final replay = OutdoorReplay(partial(overlapping: true));

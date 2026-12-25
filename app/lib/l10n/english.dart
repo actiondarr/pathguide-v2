@@ -589,6 +589,14 @@ const english = <String, String>{
   "未能讀取照片，請重試。": "Could not read the photo. Please try again.",
   "語音輸入失敗，可用文字搜尋。": "Voice input failed. You can search by typing.",
   "請講出或輸入想食的菜式。": "Say or type the dish you want.",
+  "正在取得新相片，以下仍係上次結果。":
+      "Getting a new photo. The results below are from the previous photo.",
+  "已取消新相片，保留上次結果及答案。":
+      "New photo cancelled. Previous results and answers kept.",
+  "新相片未讀到可用文字，保留上次結果及答案。":
+      "No readable text in the new photo. Previous results and answers kept.",
+  "未能讀取新相片，保留上次結果及答案。":
+      "Could not read new photo. Previous results and answers kept.",
   "已取消操作。": "Action cancelled.",
   "未能同步登入狀態，基本辨識仍可使用。":
       "Unable to sync sign-in status. Basic recognition remains available.",

@@ -121,6 +121,25 @@ void main() {
         ),
       );
       expect(find.bySemanticsLabel('場景描述'), findsOneWidget);
+      final traversal = tester.semantics
+          .simulatedAccessibilityTraversal()
+          .map((node) => node.getSemanticsData().label)
+          .toList();
+      expect(
+        traversal,
+        containsAllInOrder([
+          '戶外導航',
+          if (large) ...['求助', '結束'],
+          '先停低，正重新定位',
+          if (!large) ...['重聽', '暫停'],
+          '問一下',
+          '場景描述',
+          if (large) ...['重聽', '暫停'],
+          '更多',
+          if (!large) ...['求助', '結束'],
+        ]),
+      );
+
       final question = find.byTooltip('問一下');
       if (large) await tester.ensureVisible(question);
       expect(question.hitTestable(), findsOneWidget);
