@@ -215,6 +215,16 @@ void main() {
       expect(find.text('已錄戶外路線'), findsNothing);
       expect(find.text('我的路線'), findsNothing);
       expect(find.text('錄製新路線'), findsNothing);
+      final shortcutList = find.byWidgetPredicate(
+        (widget) =>
+            widget is OutdoorRouteList && widget.favoriteShortcutLimit != null,
+      );
+      final fullLibrary = find.byWidgetPredicate(
+        (widget) =>
+            widget is OutdoorRouteList && widget.favoriteShortcutLimit == null,
+      );
+      expect(shortcutList, findsOneWidget);
+      expect(fullLibrary, findsNothing);
       await t.tap(find.text('搜尋目的地'));
       await t.pumpAndSettle();
       expect(methods, isNot(contains('startLocation')));
@@ -239,7 +249,8 @@ void main() {
 
       await t.tap(find.text('已錄戶外路線'));
       await t.pumpAndSettle();
-      expect(find.byType(OutdoorRouteList), findsOneWidget);
+      expect(fullLibrary, findsOneWidget);
+      expect(shortcutList, findsNothing);
       expect(find.byType(MallPage), findsNothing);
       await t.pageBack();
       await t.pumpAndSettle();
@@ -258,7 +269,16 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('錄製新路線'), findsNothing);
-      expect(find.byType(OutdoorRouteList), findsNothing);
+      // The outgoing hub shortcut may remain mounted during the transition;
+      // the mall library itself must never contain an outdoor route list.
+      expect(fullLibrary, findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(MallPage),
+          matching: find.byType(OutdoorRouteList),
+        ),
+        findsNothing,
+      );
       await t.pageBack();
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('navigation-hub')), findsOneWidget);

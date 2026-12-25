@@ -8,6 +8,7 @@ import 'package:pathguide/chat/chat_page.dart';
 import 'package:pathguide/main.dart';
 import 'package:pathguide/menu/menu_document.dart';
 import 'package:pathguide/menu/menu_reader.dart';
+import 'package:pathguide/menu/menu_page.dart';
 import 'package:pathguide/settings/app_settings.dart';
 import 'package:pathguide/ui/app_theme.dart';
 
@@ -88,6 +89,99 @@ void main() {
     expect(find.byType(ChatPage), findsNothing);
     await t.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+    'official assistant reads a photo without legacy menu cloud services',
+    (t) async {
+      final native = <MethodCall>[], cloud = <Object?>[];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const menu = MethodChannel('hk.pathguide/menu');
+      const network = MethodChannel('dev.fluttercommunity.plus/connectivity');
+      const legacyFunctions = MethodChannel(
+        'plugins.flutter.io/firebase_functions',
+      );
+      const callable = BasicMessageChannel<Object?>(
+        'dev.flutter.pigeon.cloud_functions_platform_interface.CloudFunctionsHostApi.call',
+        StandardMessageCodec(),
+      );
+      final jpeg = File('test/fixtures/route_camera/synthetic-detail-grid.jpg')
+          .readAsBytesSync();
+      messenger.setMockMethodCallHandler(menu, (call) async {
+        native.add(call);
+        if (call.method == 'readMenu') {
+          final args = call.arguments as Map;
+          expect(args['includeGeneral'], isTrue);
+          expect(args['prepareMenuImage'], isTrue);
+          expect(args['photoOnly'], isTrue);
+          expect(args['chatCaptureOnly'], isTrue);
+          return {'pages': 1, 'menuImage': jpeg, 'localReadingImage': jpeg};
+        }
+        if (call.method == 'readChatOcr') {
+          final args = call.arguments as Map;
+          expect(args['jpeg'], jpeg);
+          return {
+            'readingLines': [
+              {
+                'text': '本機測試原文 48 元',
+                'page': 1,
+                'left': .1,
+                'top': .1,
+                'width': .6,
+                'height': .1,
+                'confidence': .98,
+              },
+            ],
+          };
+        }
+        return null;
+      });
+      messenger.setMockMethodCallHandler(network, (_) async => ['wifi']);
+      messenger.setMockMethodCallHandler(legacyFunctions, (call) async {
+        cloud.add(call.arguments);
+        throw PlatformException(code: 'unexpected-cloud-call');
+      });
+      messenger.setMockDecodedMessageHandler<Object?>(callable, (value) async {
+        cloud.add(value);
+        return ['unexpected-cloud-call', 'No network provider called.', null];
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(menu, null);
+        messenger.setMockMethodCallHandler(network, null);
+        messenger.setMockMethodCallHandler(legacyFunctions, null);
+        messenger.setMockDecodedMessageHandler<Object?>(callable, null);
+      });
+      await t.pumpWidget(PathGuideApp(settings: AppSettings.memory()));
+      await t.pumpAndSettle();
+      await t.tap(find.text('AI智能助手'));
+      await t.pumpAndSettle();
+      expect(find.byType(ChatPage), findsOneWidget);
+      expect(find.byType(MenuPage), findsNothing);
+      await tapKey(t, 'chat-camera');
+      expect(native.where((c) => c.method == 'readMenu'), hasLength(1));
+      expect(native.where((c) => c.method == 'readChatOcr'), isEmpty);
+      expect(cloud, isEmpty, reason: 'capture never initiates paid AI');
+      expect(find.byKey(const ValueKey('chat-photo-preview')), findsOneWidget);
+      // A network interface alone is not an authenticated configured provider.
+      // With the test app deliberately unconfigured, the real assistant
+      // must fall back to OCR of the same photo, never the old menu callable.
+      await tapKey(t, 'chat-ai-read');
+      expect(find.textContaining('本機測試原文 48 元'), findsWidgets);
+      expect(find.text('本機閱讀（非 AI）'), findsOneWidget);
+      expect(native.where((c) => c.method == 'readChatOcr'), hasLength(1));
+      expect(
+        cloud,
+        isEmpty,
+        reason: 'No Firebase/AI call (including analyzeMenu) in unconfigured fixture',
+      );
+      expect(find.byType(MenuPage), findsNothing);
+      expect(find.text('菜單查價'), findsNothing);
+      expect(find.text('AI 分析餐牌（需傳送相片）'), findsNothing);
+      await t.pumpWidget(const SizedBox());
+      await t.pumpAndSettle();
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+  );
 
   testWidgets(
     'text-only, photo preview, same-photo followup, preserved cancel, offline',

@@ -1,6 +1,6 @@
 'use strict';
 // Optional isolated discovery, so future explicit readingChat-only deployment
-// doesn't load unrelated Routes/scene secrets or touch existing callables.
+// doesn't load unrelated Qwen/Routes/scene secrets or touch existing callables.
 const {initializeApp}=require('firebase-admin/app');
 const {getFirestore}=require('firebase-admin/firestore');
 initializeApp();

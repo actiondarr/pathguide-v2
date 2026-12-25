@@ -1,10 +1,9 @@
 'use strict';
-// Adapted from the authorized legacy ai_provider.js. The server registry is
-// intentionally a single existing provider until another provider and its
-// billing/capability contract have separately been approved.
+// Server-only DeepSeek Flash adapter. The old Qwen analyzeMenu remains separate.
+// Official Chat Completions, Vision and Pricing contract verified 2026-12-25.
 const sharp = require('sharp');
-const BASE = 'https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1';
-const MODEL = 'qwen3-vl-plus';
+const BASE = 'https://api.deepseek.com';
+const MODEL = 'deepseek-flash';
 const MAX_IMAGE_BYTES = 512 * 1024, MAX_IMAGE_SIDE = 1280;
 const MAX_RESPONSE_BYTES = 32768;
 class ReadingProviderFailure extends Error {
@@ -12,13 +11,13 @@ class ReadingProviderFailure extends Error {
 }
 const fail = code => { throw new ReadingProviderFailure(code); };
 const registry = Object.freeze({
-  'qwen-existing': Object.freeze({base:BASE,model:MODEL,capabilities:Object.freeze({text:true,image:true}),
-    rates:Object.freeze({input:0.2,output:1.6})}),
+  'deepseek-flash': Object.freeze({base:BASE,model:MODEL,capabilities:Object.freeze({text:true,image:true}),
+    rates:Object.freeze({peakCacheMissInput:0.3,peakOutput:1.2})}),
 });
 // Do not add a client override or accept arbitrary URLs. A future adapter must
 // separately declare text/image capabilities, fixed endpoint/model and rates.
 function resolveProvider(env) {
-  const name = env.READING_CHAT_PROVIDER || 'qwen-existing';
+  const name = env.READING_CHAT_PROVIDER || 'deepseek-flash';
   if (!Object.hasOwn(registry,name)) fail('failed-precondition');
   const provider = registry[name];
   if ((env.READING_CHAT_MODEL && env.READING_CHAT_MODEL !== provider.model) ||
@@ -51,9 +50,22 @@ async function cleanImage(image) {
   } catch (_) { fail('invalid-argument'); }
 }
 function usageOf(value) {
-  if (!value || !['prompt_tokens','completion_tokens','total_tokens'].every(k=>Number.isSafeInteger(value[k])&&value[k]>=0) ||
-      value.total_tokens!==value.prompt_tokens+value.completion_tokens) return null;
-  return Object.fromEntries(['prompt_tokens','completion_tokens','total_tokens'].map(k=>[k,value[k]]));
+  const fields=['prompt_tokens','completion_tokens','total_tokens','prompt_cache_hit_tokens','prompt_cache_miss_tokens'];
+  if (!value || !fields.every(k=>Number.isSafeInteger(value[k])&&value[k]>=0) ||
+      value.total_tokens!==value.prompt_tokens+value.completion_tokens ||
+      value.prompt_tokens!==value.prompt_cache_hit_tokens+value.prompt_cache_miss_tokens) return null;
+  const cached=value.prompt_tokens_details?.cached_tokens;
+  if (cached!==undefined && cached!==value.prompt_cache_hit_tokens) return null;
+  const reasoning=value.completion_tokens_details?.reasoning_tokens;
+  const safety=value.completion_tokens_details?.safety_tokens;
+  if ([reasoning,safety].some(n=>n!==undefined&&(!Number.isSafeInteger(n)||n<0||n>value.completion_tokens))) return null;
+  if ((reasoning??0)+(safety??0)>value.completion_tokens) return null;
+  // No server tool capability is requested; non-zero/unknown tool counts are not
+  // part of the approved estimate. Refuse them rather than undercount costs.
+  if (value.server_tool_use!==undefined && (!value.server_tool_use ||
+      typeof value.server_tool_use!=='object'||Array.isArray(value.server_tool_use)||
+      Object.values(value.server_tool_use).some(n=>n!==0))) return null;
+  return {...Object.fromEntries(fields.map(k=>[k,value[k]])),reasoning_tokens:reasoning??0};
 }
 async function boundedJson(response) {
   if (!response.ok) {
@@ -87,7 +99,7 @@ async function requestChat({provider,messages,image,maxTokens},{key,fetcher=fetc
   if (!Object.values(registry).includes(provider)) fail('failed-precondition');
   const history = messages.map(({role,text})=>({role,content:text}));
   if(image) history[history.length-1]={role:'user',content:[
-    {type:'image_url',max_pixels:MAX_IMAGE_SIDE*MAX_IMAGE_SIDE,image_url:{url:'data:image/jpeg;base64,'+image.toString('base64')}},
+    {type:'image_url',image_url:{url:'data:image/jpeg;base64,'+image.toString('base64'),detail:'original'}},
     {type:'text',text:messages[messages.length-1].text},
   ]};
   const timeout=AbortSignal.timeout(timeoutMs), combined=signal?AbortSignal.any([timeout,signal]):timeout;
@@ -98,7 +110,7 @@ async function requestChat({provider,messages,image,maxTokens},{key,fetcher=fetc
     const response=await fetcher(provider.base+'/chat/completions',{
       method:'POST',redirect:'error',signal:combined,
       headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},
-      body:JSON.stringify({model:provider.model,stream:false,enable_thinking:false,
+      body:JSON.stringify({model:provider.model,stream:false,thinking:{type:'disabled'},
         max_tokens:maxTokens,response_format:{type:'json_object'},
         messages:[{role:'system',content:prompt},...history]}),
     });
@@ -110,10 +122,7 @@ async function requestChat({provider,messages,image,maxTokens},{key,fetcher=fetc
     if(error instanceof ReadingProviderFailure) throw error;
     fail('unavailable');
   }
-  const usage=usageOf(payload?.usage),rates=provider.rates;
-  return {payload,metrics:{usage,estimate:usage?{
-    usd:(usage.prompt_tokens*rates.input+usage.completion_tokens*rates.output)/1e6,
-    inputUsdPerMillion:rates.input,outputUsdPerMillion:rates.output,notBillingCap:true,
-  }:null},cancelled:combined.aborted?(signal?.aborted?'cancelled':'deadline-exceeded'):null};
+  const usage=usageOf(payload?.usage);
+  return {payload,metrics:{usage},cancelled:combined.aborted?(signal?.aborted?'cancelled':'deadline-exceeded'):null};
 }
 module.exports={ReadingProviderFailure,resolveProvider,requireCapability,validateKey,cleanImage,requestChat,MAX_IMAGE_BYTES,MAX_IMAGE_SIDE};

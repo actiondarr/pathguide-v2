@@ -7,6 +7,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/mall/mall_return_page.dart';
 import 'package:pathguide/mall/mall_store.dart';
+import 'package:pathguide/mall/mall_map.dart';
+
+import 'support/mall_fixture.dart' show mallCapture;
+
 import 'package:pathguide/mall/mall_recording.dart';
 import 'package:pathguide/navigation/navigation_controller.dart';
 import 'package:pathguide/navigation/navigation_models.dart';
@@ -71,7 +75,7 @@ class ReturnHost {
     });
   }
 
-  Future<void> setup() async {
+  Future<void> setup({bool recorded = true, bool alternate = false}) async {
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     t.view.physicalSize = const Size(430, 932);
     t.view.devicePixelRatio = 1;
@@ -87,7 +91,35 @@ class ReturnHost {
         root: Directory('${root.path}/mall'),
         vault: TestVault(),
       );
-      final map = await mall.saveRecording(f.fork.recording);
+      final d = f.fork.recording;
+      if (alternate) {
+        d.continueFrom(f.fork.glasses.id);
+        final gate = d.recordStart(
+          name: '',
+          facing: '向內',
+          existingNodeId: f.fork.glasses.toId,
+          capture: mallCapture(d.id, 25),
+        );
+        d.connectGate(
+          MallGate(gate.id, point(15), accuracy: 3, stepFree: true),
+        );
+        d.continueFrom(f.fork.book.id);
+        d.recordStart(
+          name: '',
+          facing: '另一方向',
+          existingNodeId: f.fork.book.toId,
+          capture: mallCapture(d.id, 26),
+        );
+        d.beginSegment(MallDirection.straight);
+        d.recordApproach(mallCapture(d.id, 27));
+        d.finishSegment(
+          name: '',
+          existingNodeId: f.fork.glasses.toId,
+          capture: mallCapture(d.id, 28),
+        );
+        d.recordExit(gate.id);
+      }
+      final map = await mall.saveRecording(d);
       final outdoor = OutdoorRouteStore(
         await EncryptedRouteStore.open(
           root: Directory('${root.path}/outdoor'),
@@ -95,16 +127,20 @@ class ReturnHost {
           outdoor: true,
         ),
       );
-      await outdoor.save('validreturn', '測試返屋企', route());
-      await outdoor.save('farreturn', '其他入口回程', route(offset: 100));
-      await outdoor.save('unapprovedreturn', '未核對回程', route());
+      if (recorded) {
+        await outdoor.save('validreturn', '測試返屋企', route());
+        await outdoor.save('farreturn', '其他入口回程', route(offset: 100));
+        await outdoor.save('unapprovedreturn', '未核對回程', route());
+      }
       return (mall, map, outdoor);
     }))!;
     store = stores.$1;
     saved = stores.$2;
     outdoor = stores.$3;
-    await approve('validreturn', {0});
-    await approve('farreturn', {0});
+    if (recorded) {
+      await approve('validreturn', {0});
+      await approve('farreturn', {0});
+    }
     final grid = File('test/fixtures/route_camera/synthetic-detail-grid.jpg')
         .readAsBytesSync();
     native = RouteNativeFixture()
@@ -156,6 +192,9 @@ class ReturnHost {
   }
 
   Future<void> open({
+    bool arrived = true,
+    bool expectPark = true,
+    bool outdoorUnavailable = false,
     Widget Function(Place, VoidCallback, VoidCallback)? mapBuilder,
     Widget Function(
       RouteSnapshot,
@@ -172,25 +211,31 @@ class ReturnHost {
           settings: settings,
           store: store,
           saved: saved,
-          initialShopId: f.fork.bookShop.id,
+          initialShopId: arrived ? f.fork.bookShop.id : null,
           onFinished: () => finished++,
           previewBuilder: (_) => const SizedBox(),
           destinationStore: destinations,
-          openOutdoorStore: () async => outdoor,
+          openOutdoorStore: () async {
+            if (outdoorUnavailable) throw StateError('offline store');
+            return outdoor;
+          },
           mapPageBuilder: mapBuilder,
           recordedPageBuilder: recordedBuilder,
         ),
       ),
     );
-    await waitFor(t, find.text('測試公園'));
+    if (expectPark) {
+      await waitFor(t, find.text('測試公園'));
+    } else {
+      await waitFor(t, find.text('最終目的地：測試公園'));
+    }
     expect(find.text('未核對回程'), findsNothing);
     expect(native.calls, isEmpty);
   }
 
   Future<void> select(String name) async {
     await tapLabel(t, name);
-    final anchor = saved.map.anchorNode(f.start.id)!.name;
-    await tapLabel(t, '$anchor · 向分叉');
+    expect(find.text('開始返程導航'), findsOneWidget);
     expect(find.text('最終目的地：$name'), findsOneWidget);
     expect(native.calls, isEmpty);
     await captureG15(
@@ -234,6 +279,67 @@ class ReturnHost {
 }
 
 void main() {
+  testWidgets(
+    'sole saved target and path preselected for known shop, no auto navigation',
+    (t) async {
+      final h = ReturnHost(t);
+      await h.setup(recorded: false);
+      await h.open(expectPark: false);
+      expect(find.text('最終目的地：測試公園'), findsOneWidget);
+      expect(find.textContaining('已選離店方向及出口：'), findsOneWidget);
+      expect(find.text('開始返程導航'), findsOneWidget);
+      expect(h.native.calls, isEmpty);
+      await captureG15(t, 'g110-s2-return-unique');
+      await tapLabel(t, '更改返回目的地');
+      expect(find.text('測試公園'), findsOneWidget);
+      expect(find.text('開始返程導航'), findsNothing);
+      await tapLabel(t, '測試公園');
+      expect(find.text('開始返程導航'), findsOneWidget);
+      await t.runAsync(
+        () => h.store.setPassageStatus(h.saved, h.f.outward.id, blocked: true),
+      );
+      await tapLabel(t, '開始返程導航');
+      await waitFor(t, find.textContaining('返程路線或核對資料已改變'));
+      expect(h.native.calls, isEmpty);
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
+  testWidgets(
+    'known target but multiple lawful departure and exit paths still require selection',
+    (t) async {
+      final h = ReturnHost(t);
+      await h.setup(recorded: false, alternate: true);
+      await h.open(expectPark: false);
+      expect(find.text('開始返程導航'), findsNothing);
+      expect(find.textContaining('另一方向'), findsOneWidget);
+      expect(find.textContaining('向分叉'), findsOneWidget);
+      await captureG15(t, 'g110-s2-return-ambiguous-path');
+      await tapLabel(t, '書店門外 · 另一方向');
+      expect(find.text('開始返程導航'), findsOneWidget);
+      expect(h.native.calls, isEmpty);
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
+  testWidgets(
+    'no arrived shop context requires selection and incomplete sources never infer unique target',
+    (t) async {
+      final h = ReturnHost(t);
+      await h.setup(recorded: false);
+      await h.open(arrived: false, outdoorUnavailable: true);
+      expect(find.text('開始返程導航'), findsNothing);
+      await tapLabel(t, '書店');
+      expect(find.text('最終目的地：測試公園'), findsNothing);
+      expect(find.text('測試公園'), findsOneWidget);
+      expect(find.text('開始返程導航'), findsNothing);
+      await tapLabel(t, '測試公園');
+      expect(find.text('開始返程導航'), findsOneWidget);
+      expect(h.native.calls, isEmpty);
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
   testWidgets(
     'saved map final destination remains selected across verified exit, outdoor cancellation and fresh recheck',
     (t) async {

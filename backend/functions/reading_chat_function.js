@@ -5,7 +5,7 @@ const {handle}=require('./reading_chat');
 const allowedCodes=new Set(['invalid-argument','unauthenticated','permission-denied','failed-precondition',
   'resource-exhausted','data-loss','deadline-exceeded','cancelled','unavailable']);
 exports.createReadingChatFunction=(db,options)=>{
-  const secret=defineSecret('DASHSCOPE_API_KEY');
+  const secret=defineSecret('DEEPSEEK_API_KEY');
   return onCall({...options,region:'asia-east2',enforceAppCheck:true,timeoutSeconds:75,secrets:[secret]},async request=>{
     try {
       return await handle(request,{db,env:process.env,key:()=>secret.value()});

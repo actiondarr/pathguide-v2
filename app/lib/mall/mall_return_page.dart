@@ -183,6 +183,7 @@ class _MallReturnPageState extends State<MallReturnPage> {
   MallReturnPath? _path;
   List<MallReturnTarget> _targets = [];
   bool _loading = true, _busy = false;
+  bool _targetsComplete = false, _allowAutoTarget = true;
   String? _notice;
   int _loadEpoch = 0;
   OutdoorRouteStore? _outdoor;
@@ -267,7 +268,9 @@ class _MallReturnPageState extends State<MallReturnPage> {
             MallReturnTarget.recorded(snapshot.displayName, entry, snapshot),
           );
         } catch (_) {
-          /* Invalid routes cannot become return targets. */
+          // A read failure may conceal another destination: do not assume
+          // the remaining list is unique.
+          unavailable = true;
         }
       }
     } catch (_) {
@@ -276,7 +279,9 @@ class _MallReturnPageState extends State<MallReturnPage> {
     if (!mounted || epoch != _loadEpoch) return;
     setState(() {
       _targets = targets;
+      _targetsComplete = !unavailable;
       _loading = false;
+      _reconcileSelection();
       _notice = unavailable
           ? t(
               '部分本機收藏未能讀取。可重試。',
@@ -286,11 +291,50 @@ class _MallReturnPageState extends State<MallReturnPage> {
     });
   }
 
+  List<MallReturnTarget> _availableTargets() {
+    final possibleShops = _shopId == null
+        ? _shops
+        : _shops.where((s) => s.id == _shopId);
+    return _targets
+        .where(
+          (target) => possibleShops.any(
+            (shop) =>
+                mallReturnPaths(widget.saved.map, shop.id, target).isNotEmpty,
+          ),
+        )
+        .toList();
+  }
+
+  // Preselection is a review shortcut, not permission to move. Never rank or
+  // infer a person's home, and never infer uniqueness from a partial load.
+  void _reconcileSelection() {
+    if (_shopId == null) {
+      _path = null;
+      return;
+    }
+    final eligible = _availableTargets();
+    if (_target != null && !eligible.contains(_target)) _target = null;
+    if (_target == null &&
+        _allowAutoTarget &&
+        !_loading &&
+        _targetsComplete &&
+        eligible.length == 1) {
+      _target = eligible.single;
+    }
+    final target = _target;
+    final paths = target == null
+        ? <MallReturnPath>[]
+        : mallReturnPaths(widget.saved.map, _shopId!, target);
+    if (!paths.contains(_path)) _path = null;
+    if (paths.length == 1) _path = paths.single;
+  }
+
   void _selectTarget(MallReturnTarget target) {
     setState(() {
       _target = target;
       _path = null;
       _notice = null;
+      _reconcileSelection();
     });
   }
 
@@ -434,14 +478,7 @@ class _MallReturnPageState extends State<MallReturnPage> {
     final paths = _shopId == null || _target == null
         ? <MallReturnPath>[]
         : mallReturnPaths(map, _shopId!, _target!);
-    final availableTargets = _targets.where((target) {
-      final possibleShops = _shopId == null
-          ? _shops
-          : _shops.where((s) => s.id == _shopId);
-      return possibleShops.any(
-        (s) => mallReturnPaths(map, s.id, target).isNotEmpty,
-      );
-    }).toList();
+    final availableTargets = _availableTargets();
     return Scaffold(
       appBar: AppBar(
         title: Text(t('返回戶外目的地', 'Return to an outdoor destination')),
@@ -465,6 +502,7 @@ class _MallReturnPageState extends State<MallReturnPage> {
                 if (_shopId == null || _shopId == shop.id)
                   ListTile(
                     title: Text(shop.name),
+                    selected: _shopId == shop.id,
                     subtitle: Text(map.floors[shop.floorId]!.label),
                     trailing: _shopId == shop.id
                         ? const Icon(Icons.check)
@@ -474,6 +512,7 @@ class _MallReturnPageState extends State<MallReturnPage> {
                         : () => setState(() {
                             _shopId = shop.id;
                             _path = null;
+                            _reconcileSelection();
                           }),
                   ),
               if (_shopId != null)
@@ -483,6 +522,8 @@ class _MallReturnPageState extends State<MallReturnPage> {
                       : () => setState(() {
                           _shopId = null;
                           _path = null;
+                          _target = null;
+                          _allowAutoTarget = false;
                         }),
                   child: Text(t('更改出發店舖', 'Change departure shop')),
                 ),
@@ -529,6 +570,7 @@ class _MallReturnPageState extends State<MallReturnPage> {
                       : () => setState(() {
                           _target = null;
                           _path = null;
+                          _allowAutoTarget = false;
                         }),
                   child: Text(t('更改返回目的地', 'Change return destination')),
                 ),
@@ -544,6 +586,7 @@ class _MallReturnPageState extends State<MallReturnPage> {
                   ),
                 for (final p in paths)
                   ListTile(
+                    selected: _path == p,
                     title: Text(
                       '${map.anchorNode(p.startId)!.name} · ${map.starts[p.startId]!.facing}',
                     ),
@@ -553,11 +596,18 @@ class _MallReturnPageState extends State<MallReturnPage> {
                     trailing: _path == p ? const Icon(Icons.check) : null,
                     onTap: _busy ? null : () => setState(() => _path = p),
                   ),
-                if (_path != null)
+                if (_path != null) ...[
+                  Text(
+                    t(
+                      '已選離店方向及出口：${map.starts[_path!.startId]!.facing}，${map.exitName(_path!.exit.id)}。開始後會重新核對位置及面向。',
+                      'Selected departure facing and exit: ${map.starts[_path!.startId]!.facing}, ${map.exitName(_path!.exit.id)}. Starting will verify your position and facing again.',
+                    ),
+                  ),
                   FilledButton(
                     onPressed: _busy ? null : _startReturn,
                     child: Text(t('開始返程導航', 'Start return guidance')),
                   ),
+                ],
               ],
             ],
           ],

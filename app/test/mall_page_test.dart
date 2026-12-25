@@ -175,6 +175,10 @@ void main() {
         isTrue,
       );
       await tapLabel(tester, label);
+      await waitFor(tester, find.text('請選擇實際出發位置'));
+      expect(find.text('開始導航'), findsNothing);
+      await openPositionMenu(tester);
+      await tapLabel(tester, '地下 · 萬寧 · 向 KFC');
       await waitFor(tester, find.text('開始導航'));
       expect(find.text('去書店嘅路線已計好。'), findsOneWidget);
       await captureG15(tester, '11-indoor-destination-confirm');

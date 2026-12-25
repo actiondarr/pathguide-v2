@@ -75,10 +75,14 @@ class NavigationPage extends StatefulWidget {
     this.onFinished,
     this.openOutdoorStore,
     this.initialDestination,
+    this.initialSavedDestination,
+    this.destinationStore,
     this.returnNavigation = false,
     this.onReturnCancelled,
   });
   final Place? initialDestination;
+  final SavedDestination? initialSavedDestination;
+  final DestinationStore? destinationStore;
   final bool returnNavigation;
   final VoidCallback? onReturnCancelled;
   final VoidCallback? onBack, onRecordedRoutes, onFinished;
@@ -108,7 +112,7 @@ class _NavigationPageState extends State<NavigationPage>
         searchService: _platform.services,
         routeService: _platform.services,
         location: _platform.services,
-        store: SecureDestinationStore(),
+        store: widget.destinationStore ?? SecureDestinationStore(),
         clock: navigationNow,
       );
   late final _speech = widget.speech ?? _platform.speech;
@@ -553,6 +557,35 @@ class _NavigationPageState extends State<NavigationPage>
         _nav.destination == null &&
         _nav.state == NavigationState.idle) {
       await _nav.select(initial);
+    } else if (mounted &&
+        _foreground &&
+        initial == null &&
+        widget.initialSavedDestination != null &&
+        _nav.destination == null &&
+        _nav.state == NavigationState.idle) {
+      // A hub favourite always goes through the existing fresh place resolve
+      // and route preview. Do not start navigation or use a stale favourite.
+      final selected = widget.initialSavedDestination!;
+      final current = _nav.favorites
+          .where(
+            (item) =>
+                item.provider == selected.provider && item.id == selected.id,
+          )
+          .firstOrNull;
+      if (current == null ||
+          current.provider != _nav.searchService.provider ||
+          current.id.startsWith('mall/') ||
+          current.id.startsWith('entrance/') ||
+          jsonEncode(current.toMap()) != jsonEncode(selected.toMap())) {
+        await _nav.rejectDestinationInput(
+          _text(
+            '地圖收藏已變更，請重新選擇目的地。',
+            'Map favourite changed. Choose a destination again.',
+          ),
+        );
+      } else {
+        await _nav.selectSaved(current);
+      }
     }
   }
 

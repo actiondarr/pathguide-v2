@@ -24,6 +24,7 @@ class OutdoorRouteList extends StatefulWidget {
     this.replayBuilder,
     this.directionalReplayBuilder,
     this.startFavoritesImmediately = false,
+    this.favoriteShortcutLimit,
     this.onFinished,
     this.mode = OutdoorRouteListMode.all,
   });
@@ -39,19 +40,27 @@ class OutdoorRouteList extends StatefulWidget {
   )?
   directionalReplayBuilder;
   final bool startFavoritesImmediately;
+
+  /// Optional bounded, favourite-only view embedded directly in the hub.
+  /// Reuses the ordinary route row, preview, management and direction chooser.
+  final int? favoriteShortcutLimit;
   final Future<OutdoorRouteStore> Function()? openStore;
 
   @override
   State<OutdoorRouteList> createState() => _OutdoorRouteListState();
 }
 
-class _OutdoorRouteListState extends State<OutdoorRouteList> {
+class _OutdoorRouteListState extends State<OutdoorRouteList>
+    with WidgetsBindingObserver {
   OutdoorRouteStore? _store;
   List<RouteLibraryEntry> _entries = const [];
   Set<String> _partialIds = const {};
   Set<String> _unreadableDrafts = const {};
+  Set<String> _reverseShortcutIds = const {};
+
   bool _busy = true, _error = false;
   String? _actionError;
+  bool get _shortcuts => widget.favoriteShortcutLimit != null;
 
   String tr(String zh, String en) =>
       widget.settings.language == AppLanguage.english ? en : zh;
@@ -59,10 +68,35 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
   @override
   void initState() {
     super.initState();
+    if (_shortcuts) WidgetsBinding.instance.addObserver(this);
     _load();
   }
 
+  @override
+  void dispose() {
+    if (_shortcuts) WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_shortcuts && !_busy && state == AppLifecycleState.resumed) _load();
+  }
+
   Future<void> _load() async {
+    if (_shortcuts && widget.settings.outdoorRouteFavorites.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _entries = const [];
+          _partialIds = const {};
+          _unreadableDrafts = const {};
+          _reverseShortcutIds = const {};
+          _error = false;
+          _busy = false;
+        });
+      }
+      return;
+    }
     if (!_busy) setState(() => _busy = true);
     try {
       final store = _store ??=
@@ -70,6 +104,46 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
       final listing = await store.list();
       final partial = <String>{};
       final unreadable = <String>{};
+      if (_shortcuts) {
+        // Do not expose shortcuts just because a favourite id or catalog
+        // pointer exists. Read and verify the exact replayable version first.
+        final byId = {for (final entry in listing.routes) entry.id: entry};
+        final available = <RouteLibraryEntry>[];
+        final reverse = <String>{};
+        for (final id in widget.settings.outdoorRouteFavorites.toSet()) {
+          if (available.length >= widget.favoriteShortcutLimit!) break;
+          final entry = byId[id];
+          if (entry == null || entry.problem != null) continue;
+          try {
+            final snapshot = await _readVisible(entry);
+            final track = snapshot.document.outdoor;
+            if (track == null ||
+                !((snapshot.published && track.draftReason == null) ||
+                    track.partiallyReplayable)) {
+              continue;
+            }
+            available.add(entry);
+            if (snapshot.canReplayReverse) reverse.add(entry.id);
+            if (track.partiallyReplayable) partial.add(entry.id);
+          } catch (_) {
+            // An unreadable individual route remains in the full library for
+            // recovery; it must not look eligible for a quick start.
+          }
+          if (!mounted) return;
+        }
+        if (!mounted) return;
+        await widget.settings.retainOutdoorRouteMetadata(byId.keys.toSet());
+        if (!mounted) return;
+        setState(() {
+          _entries = available;
+          _partialIds = partial;
+          _unreadableDrafts = const {};
+          _reverseShortcutIds = reverse;
+          _error = false;
+          _busy = false;
+        });
+        return;
+      }
       // Draft storage deliberately keeps incomplete tracks unpromoted.
       // Only expose them as replay candidates after validating actual assets
       // and confirming that there is a usable recorded segment.
@@ -136,6 +210,26 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
   Future<RouteLibraryEntry> _freshEntry(String id) async =>
       (await _store!.list()).routes.where((item) => item.id == id).single;
 
+  Future<RouteSnapshot> _freshShortcut(RouteLibraryEntry entry) async {
+    final latest = await _freshEntry(entry.id);
+    if (!_favorite(latest) ||
+        latest.problem != null ||
+        latest.revision != entry.revision ||
+        latest.name != entry.name ||
+        latest.activeVersion != entry.activeVersion ||
+        latest.draftVersion != entry.draftVersion) {
+      throw StateError('Favourite route changed');
+    }
+    final snapshot = await _readVisible(latest);
+    final track = snapshot.document.outdoor;
+    if (track == null ||
+        !((snapshot.published && track.draftReason == null) ||
+            track.partiallyReplayable)) {
+      throw StateError('Favourite route no longer replayable');
+    }
+    return snapshot;
+  }
+
   Future<RouteSnapshot?> _freshReverse(
     RouteLibraryEntry entry,
     RouteSnapshot snapshot,
@@ -196,6 +290,15 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
           entry,
     ];
     final favorites = preferred(widget.settings.outdoorRouteFavorites);
+    if (_shortcuts) {
+      return [
+        if (favorites.isNotEmpty)
+          (
+            label: tr('收藏熟路', 'Favourite recorded walks'),
+            routes: favorites.take(widget.favoriteShortcutLimit!).toList(),
+          ),
+      ];
+    }
     final recent = preferred(widget.settings.outdoorRouteRecent);
     final other = _entries.where((e) => !used.contains(e.id)).toList()
       ..sort((a, b) {
@@ -227,7 +330,9 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
     var attemptedReverseChange = false;
     var repairing = false;
     try {
-      var snapshot = await _readVisible(entry);
+      var snapshot = _shortcuts
+          ? await _freshShortcut(entry)
+          : await _readVisible(entry);
       var approvalEntry = entry;
       final track = snapshot.document.outdoor;
       if (!mounted) return;
@@ -323,7 +428,7 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
       }
     } finally {
       if (mounted) {
-        if (savedRepairCopy || attemptedReverseChange) {
+        if (_shortcuts || savedRepairCopy || attemptedReverseChange) {
           await _load();
         } else {
           setState(() => _busy = false);
@@ -339,7 +444,9 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
       _actionError = null;
     });
     try {
-      var snapshot = await _readVisible(entry);
+      var snapshot = _shortcuts
+          ? await _freshShortcut(entry)
+          : await _readVisible(entry);
       final outdoor = snapshot.document.outdoor;
       if (!mounted) return;
       if (widget.mode == OutdoorRouteListMode.drafts &&
@@ -430,6 +537,15 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
           snapshot = latest;
         }
       }
+      if (_shortcuts) {
+        final latest = await _freshShortcut(entry);
+        if (latest.version != snapshot.version ||
+            latest.manifestSha != snapshot.manifestSha) {
+          throw StateError('Favourite route changed before opening');
+        }
+        snapshot = latest;
+      }
+      if (!mounted) return;
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
           builder: (_) =>
@@ -464,7 +580,13 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
         );
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        if (_shortcuts) {
+          await _load();
+        } else {
+          setState(() => _busy = false);
+        }
+      }
     }
   }
 
@@ -532,7 +654,27 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
   }
 
   @override
-  Widget build(BuildContext context) => Column(
+  Widget build(BuildContext context) {
+    if (_shortcuts &&
+        !_busy &&
+        !_error &&
+        _sections().isEmpty &&
+        _actionError == null) {
+      return const SizedBox.shrink();
+    }
+    return _content();
+  }
+
+  String _shortcutSummary(RouteLibraryEntry entry) => [
+    _reverseShortcutIds.contains(entry.id)
+        ? tr('點按揀去程或回程', 'Tap to choose outbound or return')
+        : tr('點按核對起點', 'Tap to check the start'),
+    _partial(entry)
+        ? tr('有缺口；未核對路段暫停指引', 'Gaps; unverified guidance pauses')
+        : tr('待實地驗證', 'Field verification pending'),
+  ].join(' · ');
+
+  Widget _content() => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       if (widget.showHeading)
@@ -558,7 +700,7 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
           onPressed: _load,
           child: Text(tr('重試讀取戶外路線', 'Retry outdoor routes')),
         ),
-      ] else if (_entries.isEmpty)
+      ] else if (_entries.isEmpty && !_shortcuts)
         Text(
           widget.mode == OutdoorRouteListMode.drafts
               ? tr('未有已保存嘅戶外草稿。', 'No saved outdoor drafts.')
@@ -586,28 +728,33 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
                       : entry.name,
                 ),
                 subtitle: Text(
-                  [
-                    if (_eligible(entry) && _favorite(entry))
-                      tr('已收藏', 'Favourite'),
-                    if (_quickStart(entry))
-                      tr('點按開始核對起點', 'Tap to check start and begin'),
-                    if (_eligible(entry) && _recent(entry))
-                      tr('曾完成重行', 'Previously completed'),
-                    _blocked(entry)
-                        ? tr('路線資料未能核對', 'Route data could not be verified')
-                        : _partial(entry)
-                        ? tr(
-                            '部分路段可用 · 未核對路段暫停錄路提示',
-                            'Recorded segments available · cues stop at unverified gaps',
-                          )
-                        : entry.activeVersion != null &&
-                              widget.mode != OutdoorRouteListMode.drafts
-                        ? tr(
-                            '資料齊備可試行 · 待實地驗證',
-                            'Ready to trial · field verification pending',
-                          )
-                        : tr('草稿', 'Draft'),
-                  ].join(' · '),
+                  _shortcuts
+                      ? _shortcutSummary(entry)
+                      : [
+                          if (_eligible(entry) && _favorite(entry))
+                            tr('已收藏', 'Favourite'),
+                          if (_quickStart(entry))
+                            tr('點按開始核對起點', 'Tap to check start and begin'),
+                          if (_eligible(entry) && _recent(entry))
+                            tr('曾完成重行', 'Previously completed'),
+                          _blocked(entry)
+                              ? tr(
+                                  '路線資料未能核對',
+                                  'Route data could not be verified',
+                                )
+                              : _partial(entry)
+                              ? tr(
+                                  '部分路段可用 · 未核對路段暫停錄路提示',
+                                  'Recorded segments available · cues stop at unverified gaps',
+                                )
+                              : entry.activeVersion != null &&
+                                    widget.mode != OutdoorRouteListMode.drafts
+                              ? tr(
+                                  '資料齊備可試行 · 待實地驗證',
+                                  'Ready to trial · field verification pending',
+                                )
+                              : tr('草稿', 'Draft'),
+                        ].join(' · '),
                 ),
                 onTap: _busy || _blocked(entry) ? null : () => _open(entry),
                 onLongPress: _busy || _blocked(entry)

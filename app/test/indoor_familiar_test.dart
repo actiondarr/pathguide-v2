@@ -12,7 +12,7 @@ import 'package:pathguide/mall/mall_store.dart';
 import 'package:pathguide/settings/app_settings.dart';
 
 import 'captured_route_store_test.dart' show TestVault;
-import 'mall_page_test.dart' show field, tapLabel, waitFor;
+import 'mall_page_test.dart' show field, tapLabel, waitFor, openPositionMenu;
 import 'support/g15_capture.dart';
 import 'support/mall_fixture.dart';
 
@@ -150,7 +150,21 @@ void main() {
       await tapLabel(tester, '書店 · 第二商場 · 二樓');
       await waitFor(tester, find.text('開始導航'));
       expect(find.text('去書店嘅路線已計好。'), findsOneWidget);
+      expect(find.text('唯一已錄步行起點'), findsOneWidget);
+      expect(find.byType(DropdownButtonFormField<String>), findsNothing);
       expect(find.text('二樓 · 第二商場入口 · 向走廊'), findsOneWidget);
+      expect(
+        tester.getSemantics(find.text('二樓 · 第二商場入口 · 向走廊')).label,
+        contains('二樓'),
+      );
+      await captureG15(tester, 'g111-indoor-sole-start');
+      // Preserve explicit zero-length arrival verification without presenting
+      // the destination itself as another walking start.
+      await tapLabel(tester, '更改起點／已在店門');
+      await openPositionMenu(tester);
+      await tapLabel(tester, '二樓 · 書店門外 · 由 第二商場入口 行近嘅面向（已在店門，只核對位置）');
+      await waitFor(tester, find.text('核對店門位置'));
+      expect(find.text('開始導航'), findsNothing);
       expect(find.byType(MallGuidancePage), findsNothing);
       await tester.pageBack();
       await waitFor(tester, find.text('測試商場'));
@@ -175,10 +189,27 @@ void main() {
       expect(find.textContaining('第二商場入口'), findsNothing);
       await captureG15(tester, 'g24-indoor-familiar-selected-map');
       await tapLabel(tester, '收藏：書店 · 地下');
+      await waitFor(tester, find.text('請選擇實際出發位置'));
+      expect(find.text('開始導航'), findsNothing);
+      await captureG15(tester, 'g111-indoor-multiple-starts');
+      await openPositionMenu(tester);
+      await tapLabel(tester, '地下 · 萬寧 · 向 KFC');
       await waitFor(tester, find.text('開始導航'));
       expect(find.text('地下 · 萬寧 · 向 KFC'), findsOneWidget);
       expect(find.byType(MallGuidancePage), findsNothing);
       await captureG15(tester, 'g24-indoor-familiar-confirm');
+      // Deliberate non-default location choice remains valid after selecting
+      // the same destination again through a different shortcut.
+      await openPositionMenu(tester);
+      await tapLabel(tester, '地下 · KFC 分叉 · 由 萬寧 行近嘅面向');
+      await tester.enterText(mapSearch, '眼鏡舖');
+      await tester.pumpAndSettle();
+      await tester.enterText(mapSearch, '');
+      FocusManager.instance.primaryFocus?.unfocus();
+      await waitFor(tester, mapFavourite);
+      await tapLabel(tester, '收藏：書店 · 地下');
+      await waitFor(tester, find.text('開始導航'));
+      expect(find.text('地下 · KFC 分叉 · 由 萬寧 行近嘅面向'), findsOneWidget);
       expect(
         settings.indoorRecent.contains(otherKey),
         isTrue,
@@ -276,6 +307,22 @@ void main() {
         );
         expect(tester.takeException(), isNull);
         await tapLabel(tester, '書店 · 測試商場 · 地下');
+        await waitFor(
+          tester,
+          find.text(
+            language == AppLanguage.chinese
+                ? '請選擇實際出發位置'
+                : 'Choose your actual starting position',
+          ),
+        );
+        expect(
+          find.text(
+            language == AppLanguage.chinese ? '開始導航' : 'Start guidance',
+          ),
+          findsNothing,
+        );
+        await openPositionMenu(tester);
+        await tapLabel(tester, '地下 · 萬寧 · 向 KFC');
         final confirm = find.text(
           language == AppLanguage.chinese ? '開始導航' : 'Start guidance',
         );

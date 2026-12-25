@@ -4,6 +4,7 @@ const providerApi=require('./reading_chat_provider');
 // preserves the reading ledger fingerprint/output reservation and old menu
 // settlement semantics. Existing scene module and endpoint are not changed.
 const trial=require('./reading_trial');
+const chatBudget=require('./reading_chat_budget');
 const COLLECTION='reading_analysis_trials';
 const MAX_MESSAGES=11, MAX_TEXT_CHARS=1200, MAX_TOTAL_BYTES=4000;
 const OUTPUT_BOUND=trial.FULL_PHOTO_OUTPUT_BOUND;
@@ -30,7 +31,9 @@ function validateMessages(messages) {
 function validateAnswer(payload) {
   const choice=payload?.choices?.[0], message=choice?.message;
   check(!payload?.error&&Array.isArray(payload?.choices)&&payload.choices.length===1&&choice?.finish_reason==='stop'&&
-    message?.refusal==null&&message?.tool_calls==null&&message?.function_call==null&&typeof message?.content==='string','data-loss');
+    payload?.model==='deepseek-flash'&&message?.role==='assistant'&&message?.refusal==null&&message?.tool_calls==null&&
+    message?.function_call==null&&message?.server_tool_calls==null&&message?.annotations==null&&
+    message?.reasoning_content==null&&typeof message?.content==='string','data-loss');
   let answer;
   try {answer=JSON.parse(message.content);} catch (_) {check(false,'data-loss');}
   check(answer&&typeof answer==='object'&&!Array.isArray(answer)&&Object.keys(answer).length===1&&
@@ -86,14 +89,16 @@ async function handle(request,{db,env,key,fetcher=fetch,signal,now=Date.now}) {
     metrics=result.metrics;
     // No answer without trustworthy token accounting. Invalid or unknown
     // usage charges the reserve, halts further allowance, never retries.
-    check(metrics.usage&&metrics.usage.prompt_tokens<=trial.INPUT_BOUND&&
-      metrics.usage.completion_tokens<=OUTPUT_BOUND,'data-loss');
+    check(chatBudget.conservativeCharge(metrics.usage)!==null,'data-loss');
+    // Non-thinking requested. If provider unexpectedly reasons, still settle its
+    // reported billed tokens but do not surface any reasoning or answer.
+    check(metrics.usage.reasoning_tokens===0,'data-loss');
     if(result.cancelled)throw new ReadingChatFailure(result.cancelled);
     checkAbort(signal);
     answer=validateAnswer(result.payload);
     complete=true;
   } finally {
-    await trial.settle(db,config,requestId,{metrics,outputBound:OUTPUT_BOUND,status:complete?'complete':'rejected'},COLLECTION);
+    await chatBudget.settle(db,config,requestId,{usage:metrics?.usage,status:complete?'complete':'rejected'},COLLECTION);
   }
   await db.runTransaction(tx=>requireActive(tx,db,uid));
   checkAbort(signal);

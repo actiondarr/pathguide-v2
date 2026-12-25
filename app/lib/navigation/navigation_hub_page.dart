@@ -1,9 +1,13 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
 import '../l10n/app_language.dart';
 import '../settings/app_settings.dart';
 import '../ui/guide_design.dart';
 import '../ui/app_theme.dart';
+import 'navigation_models.dart';
+import 'navigation_services.dart';
 
 class NavigationHubPage extends StatelessWidget {
   const NavigationHubPage({
@@ -14,11 +18,14 @@ class NavigationHubPage extends StatelessWidget {
     required this.onBack,
     this.onManage,
     this.onFamiliar,
+    this.favouriteShortcuts,
+    this.mapFavouriteShortcuts,
   });
 
   final AppSettings settings;
   final VoidCallback onOutdoor, onBack;
   final VoidCallback? onIndoor, onManage, onFamiliar;
+  final Widget? favouriteShortcuts, mapFavouriteShortcuts;
 
   String t(String zh, String en) =>
       settings.language == AppLanguage.english ? en : zh;
@@ -87,7 +94,9 @@ class NavigationHubPage extends StatelessWidget {
                   onPressed: onFamiliar,
                 ),
               ),
+              ?favouriteShortcuts,
             ],
+            ?mapFavouriteShortcuts,
             SizedBox(
               height: onFamiliar != null
                   ? 24
@@ -159,6 +168,146 @@ class NavigationHubPage extends StatelessWidget {
       },
     ),
   );
+}
+
+/// Ordinary map favourites are distinct from recorded walks. An explicit tap
+/// opens the normal map route preview, with a fresh resolve and confirmation.
+class MapFavouriteShortcuts extends StatefulWidget {
+  const MapFavouriteShortcuts({
+    super.key,
+    required this.settings,
+    required this.store,
+    required this.provider,
+    required this.onSelected,
+  });
+  final AppSettings settings;
+  final DestinationStore store;
+  final MapProvider provider;
+  final ValueChanged<SavedDestination> onSelected;
+
+  @override
+  State<MapFavouriteShortcuts> createState() => _MapFavouriteShortcutsState();
+}
+
+class _MapFavouriteShortcutsState extends State<MapFavouriteShortcuts>
+    with WidgetsBindingObserver {
+  List<SavedDestination> _items = const [];
+  bool _busy = true;
+  String? _notice;
+
+  String tr(String zh, String en) =>
+      widget.settings.language == AppLanguage.english ? en : zh;
+
+  List<SavedDestination> _favourites(List<SavedDestination> all) {
+    final ids = <String>{};
+    return all
+        .where(
+          (item) =>
+              item.provider == widget.provider &&
+              item.id.isNotEmpty &&
+              !item.id.startsWith('mall/') &&
+              !item.id.startsWith('entrance/') &&
+              item.label.trim().isNotEmpty &&
+              ids.add(item.id),
+        )
+        .toList();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _load();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !_busy) _load();
+  }
+
+  Future<void> _load() async {
+    if (!_busy) setState(() => _busy = true);
+    try {
+      final all = await widget.store.load();
+      if (mounted) {
+        setState(() => _items = _favourites(all.favorites).take(2).toList());
+      }
+    } catch (_) {
+      // Normal search remains available even when local favourites are locked.
+      if (mounted) setState(() => _items = const []);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _choose(SavedDestination selected) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _notice = null;
+    });
+    SavedDestination? verified;
+    try {
+      final all = _favourites((await widget.store.load()).favorites);
+      final current = all.where((item) => item.id == selected.id).firstOrNull;
+      if (current != null &&
+          jsonEncode(current.toMap()) == jsonEncode(selected.toMap())) {
+        verified = current;
+      }
+      if (mounted) setState(() => _items = all.take(2).toList());
+    } catch (_) {
+      if (mounted) setState(() => _items = const []);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+    if (!mounted) return;
+    if (verified == null) {
+      setState(
+        () => _notice = tr(
+          '地圖收藏已變更，請重新選擇。',
+          'Map favourite changed. Choose again.',
+        ),
+      );
+      return;
+    }
+    widget.onSelected(verified);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_items.isEmpty && _notice == null) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_notice != null) Semantics(liveRegion: true, child: Text(_notice!)),
+        if (_items.isNotEmpty) ...[
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Semantics(
+              header: true,
+              child: Text(
+                tr('地圖收藏 · 重新規劃', 'Map favourites · Plan again'),
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+          ),
+          for (final item in _items)
+            GuideManagementEntry(
+              title: item.label,
+              icon: Icons.star_outline,
+              subtitle: tr('重新規劃步行路線', 'Plan a new walking route'),
+              onPressed: _busy ? null : () => _choose(item),
+            ),
+        ],
+      ],
+    );
+  }
 }
 
 class RouteManagementPage extends StatelessWidget {

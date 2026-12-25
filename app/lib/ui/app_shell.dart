@@ -19,8 +19,14 @@ import '../chat/chat_page.dart';
 import '../mall/mall_page.dart';
 import '../navigation/navigation_page.dart';
 import '../navigation/navigation_hub_page.dart';
+import '../navigation/destination_store.dart';
+import '../navigation/navigation_models.dart';
+import '../navigation/navigation_services.dart';
 import '../outdoor_routes/outdoor_recording_page.dart';
 import '../outdoor_routes/outdoor_route_list.dart';
+import '../outdoor_routes/outdoor_route_store.dart';
+import '../outdoor_routes/outdoor_track.dart';
+import '../route_memory/route_package.dart';
 import '../indoor/graph_replay_page.dart';
 import '../depth/depth_page.dart';
 import '../route_memory/route_memory_contract.dart';
@@ -43,11 +49,18 @@ class AppShell extends StatefulWidget {
     this.initialSection = AppSection.home,
     this.initialVisionMode = SourceMode.camera,
     required this.settings,
+    this.openOutdoorStore,
+    this.outdoorReplayBuilder,
+    this.destinationStore,
   });
 
   final AppSection initialSection;
   final SourceMode initialVisionMode;
   final AppSettings settings;
+  final Future<OutdoorRouteStore> Function()? openOutdoorStore;
+  final DestinationStore? destinationStore;
+  final Widget Function(RouteSnapshot, OutdoorReplayDirection, bool)?
+  outdoorReplayBuilder;
 
   @override
   State<AppShell> createState() => _AppShellState();
@@ -70,6 +83,16 @@ class _AppShellState extends State<AppShell> {
   }
 
   bool _navigationTask = false, _confirmingNavigationExit = false;
+  SavedDestination? _initialMapFavourite;
+  late final DestinationStore _destinationStore =
+      widget.destinationStore ?? SecureDestinationStore();
+
+  void _openMapFavourite(SavedDestination item) {
+    if (_section != AppSection.navigation) return;
+    _initialMapFavourite = item;
+    unawaited(_select(AppSection.outdoor));
+  }
+
   Future<void> _select(AppSection section) async {
     if (_section == section &&
         !_accountVisible &&
@@ -105,6 +128,7 @@ class _AppShellState extends State<AppShell> {
       if (leave != true || !mounted) return;
     }
     _navigationTask = false;
+    if (section != AppSection.outdoor) _initialMapFavourite = null;
     _routeMemory.pause();
     setState(() {
       _section = section;
@@ -132,38 +156,46 @@ class _AppShellState extends State<AppShell> {
     }
   }
 
-  void _openOutdoorLibrary({
+  int _favouriteHubRefresh = 0;
+
+  Future<void> _openOutdoorLibrary({
     OutdoorRouteListMode mode = OutdoorRouteListMode.ready,
     bool startFavoritesImmediately = false,
-  }) => Navigator.of(context).push<void>(
-    MaterialPageRoute(
-      builder: (_) => Scaffold(
-        appBar: AppBar(
-          title: mode == OutdoorRouteListMode.drafts
-              ? Text(
-                  widget.settings.language == AppLanguage.english
-                      ? 'Outdoor drafts'
-                      : '戶外草稿',
-                )
-              : const AppText('已錄戶外路線'),
-        ),
-        body: SafeArea(
-          child: ListView(
-            padding: const EdgeInsets.all(20),
-            children: [
-              OutdoorRouteList(
-                settings: widget.settings,
-                showHeading: false,
-                mode: mode,
-                startFavoritesImmediately: startFavoritesImmediately,
-                onFinished: _finishAndGoHome,
+  }) => Navigator.of(context)
+      .push<void>(
+        MaterialPageRoute(
+          builder: (_) => Scaffold(
+            appBar: AppBar(
+              title: mode == OutdoorRouteListMode.drafts
+                  ? Text(
+                      widget.settings.language == AppLanguage.english
+                          ? 'Outdoor drafts'
+                          : '戶外草稿',
+                    )
+                  : const AppText('已錄戶外路線'),
+            ),
+            body: SafeArea(
+              child: ListView(
+                padding: const EdgeInsets.all(20),
+                children: [
+                  OutdoorRouteList(
+                    settings: widget.settings,
+                    showHeading: false,
+                    mode: mode,
+                    startFavoritesImmediately: startFavoritesImmediately,
+                    onFinished: _finishAndGoHome,
+                    openStore: widget.openOutdoorStore,
+                    directionalReplayBuilder: widget.outdoorReplayBuilder,
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
-      ),
-    ),
-  );
+      )
+      .then<void>((_) {
+        if (mounted) setState(() => _favouriteHubRefresh++);
+      });
 
   bool get _outdoorTracksSupported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
@@ -180,29 +212,33 @@ class _AppShellState extends State<AppShell> {
     }
   }
 
-  void _openRouteManagement() => Navigator.of(context).push<void>(
-    MaterialPageRoute(
-      builder: (context) => RouteManagementPage(
-        settings: widget.settings,
-        onRecordOutdoor: _openOutdoorRecorder,
-        onRecordIndoor: () => Navigator.of(context).push<void>(
-          MaterialPageRoute(
-            builder: (_) =>
-                MallPage(settings: widget.settings, management: true),
+  Future<void> _openRouteManagement() => Navigator.of(context)
+      .push<void>(
+        MaterialPageRoute(
+          builder: (context) => RouteManagementPage(
+            settings: widget.settings,
+            onRecordOutdoor: _openOutdoorRecorder,
+            onRecordIndoor: () => Navigator.of(context).push<void>(
+              MaterialPageRoute(
+                builder: (_) =>
+                    MallPage(settings: widget.settings, management: true),
+              ),
+            ),
+            onManageOutdoor: () =>
+                _openOutdoorLibrary(mode: OutdoorRouteListMode.all),
+            onManageMall: _openMallManagement,
+            onManageFloorLift: () =>
+                _openMallManagement(focus: MallManagementFocus.floorsAndLifts),
+            onOutdoorDrafts: () =>
+                _openOutdoorLibrary(mode: OutdoorRouteListMode.drafts),
+            onIndoorDrafts: () =>
+                _openMallManagement(focus: MallManagementFocus.drafts),
           ),
         ),
-        onManageOutdoor: () =>
-            _openOutdoorLibrary(mode: OutdoorRouteListMode.all),
-        onManageMall: _openMallManagement,
-        onManageFloorLift: () =>
-            _openMallManagement(focus: MallManagementFocus.floorsAndLifts),
-        onOutdoorDrafts: () =>
-            _openOutdoorLibrary(mode: OutdoorRouteListMode.drafts),
-        onIndoorDrafts: () =>
-            _openMallManagement(focus: MallManagementFocus.drafts),
-      ),
-    ),
-  );
+      )
+      .then<void>((_) {
+        if (mounted) setState(() => _favouriteHubRefresh++);
+      });
 
   void _openMallManagement({
     MallManagementFocus focus = MallManagementFocus.all,
@@ -277,12 +313,40 @@ class _AppShellState extends State<AppShell> {
       onFamiliar: _outdoorTracksSupported
           ? () => _openOutdoorLibrary(startFavoritesImmediately: true)
           : null,
+      favouriteShortcuts: _outdoorTracksSupported
+          ? OutdoorRouteList(
+              key: ValueKey(('favourite-hub-shortcut', _favouriteHubRefresh)),
+              settings: widget.settings,
+              showHeading: false,
+              mode: OutdoorRouteListMode.ready,
+              favoriteShortcutLimit: 3,
+              startFavoritesImmediately: true,
+              onFinished: _finishAndGoHome,
+              openStore: widget.openOutdoorStore,
+              directionalReplayBuilder: widget.outdoorReplayBuilder,
+            )
+          : null,
+      mapFavouriteShortcuts:
+          !kIsWeb &&
+              (defaultTargetPlatform == TargetPlatform.iOS ||
+                  defaultTargetPlatform == TargetPlatform.android)
+          ? MapFavouriteShortcuts(
+              settings: widget.settings,
+              store: _destinationStore,
+              provider: defaultTargetPlatform == TargetPlatform.android
+                  ? MapProvider.google
+                  : MapProvider.apple,
+              onSelected: _openMapFavourite,
+            )
+          : null,
       onIndoor: _outdoorTracksSupported ? _openIndoorNavigation : null,
       onManage: _outdoorTracksSupported ? _openRouteManagement : null,
       onBack: () => _select(AppSection.home),
     ),
     AppSection.outdoor => NavigationPage(
       settings: widget.settings,
+      initialSavedDestination: _initialMapFavourite,
+      destinationStore: _destinationStore,
       chooseIndoor: _outdoorTracksSupported ? _chooseIndoor : null,
       onIndoor: _outdoorTracksSupported ? _continueIndoor : null,
       onRecordedRoutes: _outdoorTracksSupported ? _openOutdoorLibrary : null,

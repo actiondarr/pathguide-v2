@@ -1041,15 +1041,39 @@ class _MallSearchPage extends StatefulWidget {
 
 class _MallSearchPageState extends State<_MallSearchPage> {
   late MallSavedMap _saved = widget.initial;
-  late String _start =
-      widget.initialPlan?.startId ??
-      (widget.preferredShopId == null
-          ? null
-          : _map.startingApproaches
-                .where((id) => _map.route(id, widget.preferredShopId!) != null)
-                .firstOrNull) ??
-      _saved.map.starts.keys.first;
   late String? _shop = widget.initialPlan?.shopId ?? widget.preferredShopId;
+  String? _deliberateStart;
+  bool _changingStart = false;
+  late String? _start = _initialStart();
+
+  String? _initialStart() {
+    final plan = widget.initialPlan;
+    if (plan != null) {
+      _deliberateStart = plan.startId;
+      return plan.startId;
+    }
+    final shop = _map.shops[_shop];
+    if (widget.familiar) {
+      return shop == null ? null : _chooseFamiliarStart(shop, _startsFor(shop));
+    }
+    return (shop == null ? null : _startsFor(shop).firstOrNull) ??
+        _map.starts.keys.firstOrNull;
+  }
+
+  // A unique recorded approach needs no second choice, but it is not proof
+  // that the person is physically there. With several valid approaches, only
+  // retain an explicit user choice that still belongs to the verified route.
+  List<String> _walkingStarts(MallShop shop, List<String> available) =>
+      available
+          .where((id) => _map.route(id, shop.id)?.isNotEmpty == true)
+          .toList();
+
+  String? _chooseFamiliarStart(MallShop shop, List<String> available) {
+    if (available.contains(_deliberateStart)) return _deliberateStart;
+    final walking = _walkingStarts(shop, available);
+    return walking.length == 1 ? walking.single : null;
+  }
+
   String _query = '';
   String? _familiarNotice;
   bool _checkingMap = false, _mapUnavailable = false;
@@ -1060,14 +1084,23 @@ class _MallSearchPageState extends State<_MallSearchPage> {
     if (!mounted || saved == null) return;
     setState(() {
       _saved = saved;
-      if (!_map.startingApproaches.contains(_start)) {
-        _start = _map.starts.keys.first;
-      }
       final shop = _map.shops[_shop];
-      if (shop != null) {
-        final starts = _startsFor(shop);
-        if (starts.isNotEmpty && !starts.contains(_start)) {
-          _start = starts.first;
+      if (widget.familiar) {
+        if (!_map.startingApproaches.contains(_deliberateStart)) {
+          _deliberateStart = null;
+        }
+        _start = shop == null
+            ? null
+            : _chooseFamiliarStart(shop, _startsFor(shop));
+      } else {
+        if (!_map.startingApproaches.contains(_start)) {
+          _start = _map.starts.keys.firstOrNull;
+        }
+        if (shop != null) {
+          final starts = _startsFor(shop);
+          if (starts.isNotEmpty && !starts.contains(_start)) {
+            _start = starts.first;
+          }
         }
       }
     });
@@ -1093,7 +1126,12 @@ class _MallSearchPageState extends State<_MallSearchPage> {
     if (available.isEmpty) return;
     setState(() {
       _shop = shop.id;
-      if (!available.contains(_start)) _start = available.first;
+      if (widget.familiar) {
+        _changingStart = false;
+        _start = _chooseFamiliarStart(shop, available);
+      } else if (!available.contains(_start)) {
+        _start = available.first;
+      }
     });
   }
 
@@ -1110,6 +1148,9 @@ class _MallSearchPageState extends State<_MallSearchPage> {
       _update(latest);
       setState(() {
         _shop = null;
+        _start = null;
+        _deliberateStart = null;
+        _changingStart = false;
         _familiarNotice = t(
           '商場路網已更改，請重新選店舖及起點。',
           'Mall map changed. Choose your shop and start again.',
@@ -1120,6 +1161,9 @@ class _MallSearchPageState extends State<_MallSearchPage> {
       if (mounted) {
         setState(() {
           _shop = null;
+          _start = null;
+          _deliberateStart = null;
+          _changingStart = false;
           _mapUnavailable = true;
           _familiarNotice = t(
             '未能核對現有商場路網。請返回商場列表再試。',
@@ -1214,8 +1258,17 @@ class _MallSearchPageState extends State<_MallSearchPage> {
 
   Widget _result(MallShop shop) {
     final available = _startsFor(shop);
+    final walkingCount = _walkingStarts(shop, available).length;
+    final hasDoorCheck = walkingCount < available.length;
     final coverage = available.isEmpty
         ? t('未有已核實開放路線。', 'No verified open route.')
+        : widget.familiar
+        ? [
+            if (walkingCount > 0)
+              t('$walkingCount 個步行可達起點', '$walkingCount walking starts'),
+            if (hasDoorCheck)
+              t('可核對店門', 'Shop entrance verification available'),
+          ].join(' · ')
         : t(
             '${available.length} 個可達起點',
             '${available.length} available starts',
@@ -1229,22 +1282,29 @@ class _MallSearchPageState extends State<_MallSearchPage> {
   }
 
   Future<void> _guide(MallShop shop) async {
+    final start = _start;
+    if (start == null || !_startsFor(shop).contains(start)) return;
     if (widget.planning) {
       final MallPlan plan = (
         mapId: _map.id,
         version: _saved.version,
         revision: _saved.revision,
-        startId: _start,
+        startId: start,
         shopId: shop.id,
         summary: t(
-          '${_map.name}，起點：${_startLabel(_start)}。目的地：${_shopLabel(shop)}。',
-          '${_map.name}. Start: ${_startLabel(_start)}. Destination: ${_shopLabel(shop)}.',
+          '${_map.name}，起點：${_startLabel(start)}。目的地：${_shopLabel(shop)}。',
+          '${_map.name}. Start: ${_startLabel(start)}. Destination: ${_shopLabel(shop)}.',
         ),
       );
       Navigator.of(context).pop(plan);
       return;
     }
     if (widget.familiar && (!await _confirmCurrentMap() || !mounted)) return;
+    if (_start != start ||
+        _shop != shop.id ||
+        !_startsFor(shop).contains(start)) {
+      return;
+    }
     widget.settings.rememberIndoorDestination(_shopKey(_map.id, shop.id));
     final recognize = widget.takeRecognitionPreference();
     final saved = await Navigator.of(context).push<MallSavedMap>(
@@ -1254,7 +1314,7 @@ class _MallSearchPageState extends State<_MallSearchPage> {
           settings: widget.settings,
           store: widget.store,
           saved: _saved,
-          startId: _start,
+          startId: start,
           shopId: shop.id,
           previewBuilder: widget.previewBuilder,
           onFinished: widget.onFinished,
@@ -1328,7 +1388,22 @@ class _MallSearchPageState extends State<_MallSearchPage> {
   @override
   Widget build(BuildContext context) {
     final shop = _map.shops[_shop];
-    final route = shop == null ? null : _map.route(_start, shop.id);
+    final start = _start;
+    final starts = shop == null ? <String>[] : _startsFor(shop);
+    final walking = shop == null ? <String>[] : _walkingStarts(shop, starts);
+    final uniqueWalking =
+        widget.familiar &&
+        !_changingStart &&
+        walking.length == 1 &&
+        start == walking.single;
+    final doorCheck =
+        widget.familiar &&
+        start != null &&
+        shop != null &&
+        _map.route(start, shop.id)?.isEmpty == true;
+    final route = shop == null || start == null
+        ? null
+        : _map.route(start, shop.id);
     final results = _map.search(_query);
     return Scaffold(
       appBar: AppBar(title: Text(_map.name)),
@@ -1386,16 +1461,51 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                 _shop = null;
               }),
             ),
-            if (shop != null && route != null)
+            if (uniqueWalking)
+              Semantics(
+                container: true,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(t('唯一已錄步行起點', 'Only recorded walking start')),
+                    Text(
+                      _startLabel(walking.single),
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    Text(
+                      t(
+                        '請確認你喺呢個樓層及位置，按開始導航後再核對面向。',
+                        'Check that you are on this floor at this location. Starting guidance will verify your position and facing.',
+                      ),
+                    ),
+                    if (starts.length > 1)
+                      TextButton(
+                        onPressed: _checkingMap || _mapUnavailable
+                            ? null
+                            : () => setState(() => _changingStart = true),
+                        child: Text(
+                          t(
+                            '更改起點／已在店門',
+                            'Change start / already at shop entrance',
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              )
+            else if (shop != null && starts.isNotEmpty)
               DropdownButtonFormField<String>(
                 key: ValueKey((shop.id, _start)),
-                initialValue: _start,
+                initialValue: starts.contains(start) ? start : null,
                 isExpanded: true,
+                hint: Text(
+                  t('請選擇實際出發位置', 'Choose your actual starting position'),
+                ),
                 decoration: InputDecoration(
                   labelText: t('你由邊度出發？', 'Where will you start?'),
                 ),
                 selectedItemBuilder: (_) => [
-                  for (final start in _startsFor(shop))
+                  for (final start in starts)
                     Align(
                       alignment: Alignment.centerLeft,
                       child: Text(
@@ -1406,26 +1516,59 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                     ),
                 ],
                 items: [
-                  for (final start in _startsFor(shop))
+                  for (final start in starts)
                     DropdownMenuItem(
                       value: start,
-                      child: Text(_startLabel(start)),
+                      child: Text(
+                        widget.familiar &&
+                                _map.route(start, shop.id)?.isEmpty == true
+                            ? t(
+                                '${_startLabel(start)}（已在店門，只核對位置）',
+                                '${_startLabel(start)} (already at entrance, verify location only)',
+                              )
+                            : _startLabel(start),
+                      ),
                     ),
                 ],
-                onChanged: (value) => setState(() {
-                  _start = value!;
-                }),
+                onChanged: _checkingMap || _mapUnavailable
+                    ? null
+                    : (value) => setState(() {
+                        _start = value;
+                        _deliberateStart = value;
+                      }),
+              ),
+            if (widget.familiar &&
+                shop != null &&
+                starts.isNotEmpty &&
+                start == null)
+              Text(
+                t(
+                  walking.isEmpty
+                      ? '只可核對已錄店門位置。請選擇實際所在位置及面向。'
+                      : '有多個已錄可達起點。請選擇你實際所在位置及面向。',
+                  walking.isEmpty
+                      ? 'Only recorded shop entrance verification is available. Choose your actual location and facing.'
+                      : 'There are several recorded reachable starts. Choose your actual location and facing.',
+                ),
               ),
             const SizedBox(height: 12),
-            if (route != null && shop != null) ...[
+            if (route != null && shop != null && start != null) ...[
               Semantics(
                 liveRegion: true,
                 child: Text(
-                  t('去${shop.name}嘅路線已計好。', 'Route to ${shop.name} is ready.'),
+                  doorCheck
+                      ? t(
+                          '已選擇店門位置。請重新核對實際位置及面向。',
+                          'Shop entrance selected. Verify your actual position and facing.',
+                        )
+                      : t(
+                          '去${shop.name}嘅路線已計好。',
+                          'Route to ${shop.name} is ready.',
+                        ),
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
               ),
-              if (_map.itinerary(_start, shop.id)?.lift case final lift?)
+              if (_map.itinerary(start, shop.id)?.lift case final lift?)
                 Text(
                   t(
                     '乘搭 ${lift.group} 升降機到 ${_map.floors[shop.floorId]!.label}，出𨋢後自動核對樓層同面向。',
@@ -1439,6 +1582,8 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                 child: Text(
                   widget.planning
                       ? t('選用這段室內路線', 'Use this indoor route')
+                      : doorCheck
+                      ? t('核對店門位置', 'Verify shop entrance')
                       : t('開始導航', 'Start guidance'),
                 ),
               ),
