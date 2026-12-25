@@ -4,6 +4,7 @@ import '../ui/guide_live_question.dart';
 import '../ui/guide_scene_action.dart';
 import '../ui/app_theme.dart';
 import '../ui/guide_design.dart';
+import '../ui/guide_recognition_status.dart';
 import '../ui/guide_reading.dart';
 
 import 'dart:typed_data';
@@ -977,17 +978,40 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       ),
       statusRibbon: ListenableBuilder(
         listenable: _vision,
-        builder: (_, _) => Text(switch (_vision.frame) {
-          final frame? => appText(
-            resultSummary(
-              frame.detections,
-              minScore: settings.speakThreshold,
-              modelMode: frame.modelMode,
+        builder: (_, _) {
+          final frame = _vision.frame;
+          return GuideRecognitionStatus(
+            phase: guideRecognitionPhase(
+              _vision,
+              enabled: _recognize,
+              taskActive: _camera.running && speechAllowed,
+              routeViewBlocked: _viewBlocked,
             ),
-            settings.language,
-          ),
-          null => t('路線定位中', 'Checking route position'),
-        }, textAlign: TextAlign.center),
+            language: settings.language,
+            sharedRouteCameraRunning: _camera.running,
+            detail: _camera.viewIssue == null
+                ? (_vision.cameraHealthNotice == null
+                      ? null
+                      : appText(_vision.cameraHealthNotice!, settings.language))
+                : appText(_camera.viewIssue!.message, settings.language),
+            summary: frame == null
+                ? null
+                : appText(
+                    resultSummary(
+                      frame.detections,
+                      minScore: settings.speakThreshold,
+                      modelMode: frame.modelMode,
+                    ),
+                    settings.language,
+                  ),
+          );
+        },
+      ),
+      cameraStatusAction: guideRecognitionRetry(
+        session: _vision,
+        enabled: _recognize,
+        taskActive: _camera.running && speechAllowed && !_viewBlocked,
+        language: settings.language,
       ),
       guidance: Column(
         children: [
@@ -1196,9 +1220,12 @@ class _MallGuidancePageState extends State<MallGuidancePage>
           if (!didPop) unawaited(_back());
         },
         child: Scaffold(
-          body: _activeCameraStage(
-            recover: recoverWithCamera,
-            cameraStatus: cameraStatus,
+          body: ListenableBuilder(
+            listenable: _vision,
+            builder: (_, _) => _activeCameraStage(
+              recover: recoverWithCamera,
+              cameraStatus: cameraStatus,
+            ),
           ),
         ),
       );

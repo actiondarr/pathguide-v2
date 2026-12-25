@@ -89,6 +89,7 @@ Future<GuideQuestionAnswer?> askLiveGuideQuestion(
   final result = await showDialog<RecognitionSelection>(
     context: context,
     builder: (_) => RecognitionQuestionDialog(
+      backLabel: english ? 'Back to guidance' : '返回導航',
       english: english,
       voiceAvailable: voiceAvailable,
       interpret: questionAiAvailable ? interpretRecognitionQuestion : null,

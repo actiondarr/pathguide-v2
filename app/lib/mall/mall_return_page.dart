@@ -11,6 +11,7 @@ import '../outdoor_routes/outdoor_route_store.dart';
 import '../outdoor_routes/outdoor_track.dart';
 import '../route_memory/route_package.dart';
 import '../settings/app_settings.dart';
+import '../ui/guide_start_action.dart';
 import 'mall_guidance_page.dart';
 import 'mall_map.dart';
 import 'mall_recording.dart';
@@ -483,6 +484,14 @@ class _MallReturnPageState extends State<MallReturnPage> {
       appBar: AppBar(
         title: Text(t('返回戶外目的地', 'Return to an outdoor destination')),
       ),
+      bottomNavigationBar:
+          _shopId != null && _target != null && paths.contains(_path)
+          ? GuideStartAction(
+              key: const ValueKey('indoor-return-start'),
+              onPressed: _busy ? null : _startReturn,
+              label: Text(t('開始返程導航', 'Start return guidance')),
+            )
+          : null,
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.all(16),
@@ -602,10 +611,6 @@ class _MallReturnPageState extends State<MallReturnPage> {
                       '已選離店方向及出口：${map.starts[_path!.startId]!.facing}，${map.exitName(_path!.exit.id)}。開始後會重新核對位置及面向。',
                       'Selected departure facing and exit: ${map.starts[_path!.startId]!.facing}, ${map.exitName(_path!.exit.id)}. Starting will verify your position and facing again.',
                     ),
-                  ),
-                  FilledButton(
-                    onPressed: _busy ? null : _startReturn,
-                    child: Text(t('開始返程導航', 'Start return guidance')),
                   ),
                 ],
               ],

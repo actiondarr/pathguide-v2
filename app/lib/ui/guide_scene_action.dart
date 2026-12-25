@@ -164,6 +164,7 @@ class _GuideSceneActionState extends State<GuideSceneAction>
       confirmed = await showDialog<bool>(
         context: context,
         builder: (dialogContext) => AlertDialog(
+          scrollable: true,
           title: Text(t('開啟場景描述？', 'Enable scene descriptions?')),
           content: Text(
             t(
@@ -173,6 +174,7 @@ class _GuideSceneActionState extends State<GuideSceneAction>
           ),
           actions: [
             TextButton(
+              autofocus: true,
               onPressed: () => Navigator.pop(dialogContext, false),
               child: Text(t('取消', 'Cancel')),
             ),
@@ -227,26 +229,29 @@ class _GuideSceneActionState extends State<GuideSceneAction>
   Widget build(BuildContext context) {
     final running = _source != null;
     final ready = _enabled && widget.input != null && widget.taskCurrent();
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        GuideRoundAction(
-          icon: running ? Icons.stop : Icons.center_focus_strong,
-          size: GuideActionSize.camera,
-          labelPill: widget.onCameraStage,
-          boldLabel: widget.onCameraStage,
-          tone: running ? GuideTone.yellow : GuideTone.green,
-          label: running
-              ? t('停止描述', 'Stop descriptions')
-              : t('場景描述', 'Scene descriptions'),
-          onPressed: running || ready && !_starting ? _toggle : null,
-        ),
-        if (_failure case final failure?)
-          Semantics(
-            liveRegion: true,
-            child: Text(failure, textAlign: TextAlign.center),
-          ),
-      ],
+    final issue = !_enabled
+        ? t('此版本未啟用場景描述。', 'Scene descriptions are not enabled in this build.')
+        : !ready && !running
+        ? t('相機或導航尚未就緒。', 'Camera or guidance not ready.')
+        : _failure;
+    return GuideRoundAction(
+      icon: running ? Icons.stop : Icons.center_focus_strong,
+      size: GuideActionSize.camera,
+      labelPill: widget.onCameraStage,
+      boldLabel: widget.onCameraStage,
+      tone: running ? GuideTone.yellow : GuideTone.green,
+      label: running
+          ? t('停止描述', 'Stop descriptions')
+          : t('場景描述', 'Scene descriptions'),
+      semanticHint: issue,
+      visibleLabel: issue == null
+          ? null
+          : !_enabled
+          ? t('場景關閉', 'Scene off')
+          : _failure != null
+          ? t('場景未能開啟', 'Scene failed')
+          : t('場景未就緒', 'Scene waiting'),
+      onPressed: running || ready && !_starting ? _toggle : null,
     );
   }
 

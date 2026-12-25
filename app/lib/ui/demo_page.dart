@@ -42,6 +42,7 @@ import '../vision/vision_source.dart';
 import '../vision/result_summary.dart';
 import 'app_theme.dart';
 import 'guide_design.dart';
+import 'guide_recognition_status.dart';
 import '../account/account_ui.dart';
 import '../photos/photo_ui.dart';
 import '../photos/photo_controller.dart';
@@ -260,14 +261,14 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     final accepted = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: true,
         title: const AppText('開啟場景模式？'),
-        content: SingleChildScrollView(
-          child: AppText(
-            '開啟後會在畫面穩定時取相傳到 Qwen 分析，可能產生費用。先概述環境，再於重要變化或轉向後補充。場景模式會暫停普通物件播報。分析受限、失敗或等候達五秒時，會按設定恢復物件播報。收到有效描述後會再以場景為主。導航提示優先。只描述可見畫面，不判斷距離或通行。可隨時關閉。伺服器許可、到期時間及費用限制仍然適用，開關不會重設用量。',
-          ),
+        content: AppText(
+          '開啟後會在畫面穩定時取相傳到 Qwen 分析，可能產生費用。先概述環境，再於重要變化或轉向後補充。場景模式會暫停普通物件播報。分析受限、失敗或等候達五秒時，會按設定恢復物件播報。收到有效描述後會再以場景為主。導航提示優先。只描述可見畫面，不判斷距離或通行。可隨時關閉。伺服器許可、到期時間及費用限制仍然適用，開關不會重設用量。',
         ),
         actions: [
           TextButton(
+            autofocus: true,
             onPressed: () => Navigator.pop(context, false),
             child: const AppText('取消'),
           ),
@@ -367,6 +368,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
   bool _hasStarted = false;
   bool _screenReader = false;
   DateTime? _lastResultAt;
+  bool _resultExpired = false;
   Timer? _resultExpiry;
   String _readback = '正在準備辨識…';
   bool _resumeAfterInterruption = false;
@@ -519,6 +521,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     _observedModelClasses = null;
     _timestampedResult = false;
     _sourceReady = false;
+    _resultExpired = false;
     _detections = const [];
     _lastResultAt = null;
     _diagnostics = null;
@@ -1087,6 +1090,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     final now = DateTime.now();
     final remaining = _freshness.accept(frame, now);
     if (remaining == null) return;
+    _resultExpired = false;
     final modeChanged = _lastModelMode != frame.modelMode;
     _lastModelMode = frame.modelMode;
     _observedModelClasses = frame.observedClassIds;
@@ -1232,6 +1236,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
         _detections = const [];
         _lastResultAt = null;
         _fps = 0;
+        _resultExpired = true;
         _readback = '結果已過期，正在重新取得。可暫停後重試或返回首頁。';
       });
       if (_canSpeak && _speakEnabled && !_controlsOpen && !_reading) {
@@ -1276,13 +1281,30 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  GuideRecognitionPhase get _recognitionPhase {
+    if (_statusError != null) {
+      return guidePermissionFailure(_statusError!)
+          ? GuideRecognitionPhase.permission
+          : GuideRecognitionPhase.unavailable;
+    }
+    if (!_requestedRunning || !_active) return GuideRecognitionPhase.paused;
+    if (_cameraHealth.blocked) return GuideRecognitionPhase.checking;
+    if (_resultExpired) return GuideRecognitionPhase.expired;
+    if (_sourceReady && _lastResultAt != null) {
+      return GuideRecognitionPhase.active;
+    }
+    return _sourceReady
+        ? GuideRecognitionPhase.waiting
+        : GuideRecognitionPhase.starting;
+  }
+
   String get _statusLabel {
-    if (_statusError != null) return '辨識暫時不可用';
-    if (_sourceReady && _cameraHealth.blocked) return '畫面核對中，辨識暫停';
-    if (_sourceReady && _lastModelMode == 'dual_trial') return '雙模型試驗辨識中。';
-    if (_sourceReady) return _mode == SourceMode.mock ? '模擬辨識中' : '辨識中';
-    if (_requestedRunning) return '準備中';
-    return _hasStarted ? '已暫停' : '尚未開始';
+    if (_recognitionPhase == GuideRecognitionPhase.active) {
+      if (_lastModelMode == 'dual_trial') return '雙模型試驗辨識中。';
+      return _mode == SourceMode.mock ? '模擬辨識中' : '辨識中';
+    }
+    if (!_requestedRunning && !_hasStarted) return '尚未開始';
+    return guideRecognitionLabel(_recognitionPhase, AppLanguage.chinese);
   }
 
   Widget _sharedGuideCamera(BuildContext context) {
@@ -1292,13 +1314,32 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
         feedback: widget.settings.feedbackEnabled && _mode == SourceMode.camera
             ? CaptureFeedbackButton(trace: _feedback)
             : null,
-        preview: ExcludeSemantics(child: _previewArea()),
+        preview: ExcludeSemantics(
+          child: _previewArea(showStatusOverlay: false),
+        ),
         title: const AppText('即時物件辨識'),
+        cameraStatusAction:
+            _recognitionPhase == GuideRecognitionPhase.expired &&
+                _requestedRunning
+            ? guideCameraRetryButton(
+                language: widget.settings.language,
+                onPressed: () {
+                  _pauseRecognition();
+                  unawaited(_startRecognition(resuming: true));
+                },
+              )
+            : null,
+
         guidance: Column(
           children: [
             GuideStatus(
               key: const ValueKey<String>('vision-status-pill'),
-              message: context.tr(_statusLabel),
+              message: _recognitionPhase == GuideRecognitionPhase.active
+                  ? context.tr(_statusLabel)
+                  : guideRecognitionLabel(
+                      _recognitionPhase,
+                      widget.settings.language,
+                    ),
               icon: Icons.visibility,
               announce: !_sourceReady && _statusError == null,
             ),
@@ -1354,6 +1395,28 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
               ? (english ? 'Stop descriptions' : '停止描述')
               : (english ? 'Scene descriptions' : '場景描述'),
           size: GuideActionSize.camera,
+          semanticHint: !_sceneFeature
+              ? (english
+                    ? 'Scene descriptions are not enabled in this build.'
+                    : '此版本未啟用場景描述。')
+              : !_scene.automatic && _scene.restricted
+              ? (english
+                    ? 'Trial permission or allowance unavailable.'
+                    : '試驗許可或額度暫不可用。')
+              : !_scene.automatic && !_scene.available
+              ? (english
+                    ? 'Camera not ready for scene descriptions.'
+                    : '相機尚未就緒。')
+              : null,
+          visibleLabel: !_sceneFeature
+              ? (english ? 'Scene off' : '場景關閉')
+              : !_scene.automatic &&
+                    (_scene.restricted ||
+                        _scene.attempts >= _scene.maxSessionAttempts)
+              ? (english ? 'Scene limited' : '場景受限')
+              : !_scene.automatic && !_scene.available
+              ? (english ? 'Scene waiting' : '場景未就緒')
+              : null,
           tone: _scene.automatic ? GuideTone.yellow : GuideTone.green,
           onPressed:
               !_controlsOpen &&
@@ -1760,7 +1823,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
 
   // ------------------------------------------------------------- 预览区域
 
-  Widget _previewArea() {
+  Widget _previewArea({bool showStatusOverlay = true}) {
     return LayoutBuilder(
       key: const ValueKey('recognition-preview'),
       builder: (context, constraints) {
@@ -1779,6 +1842,8 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
           children: <Widget>[
             if (_mode == SourceMode.camera && _requestedRunning)
               const VisionPreview()
+            else if (_mode == SourceMode.camera && !showStatusOverlay)
+              const ColoredBox(color: AppColors.background)
             else
               _mockScene(),
             // 叠加层不能拦截手势，否则下方的预览收不到事件。
@@ -1797,7 +1862,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
                 ),
               ),
             ),
-            if (!_sourceReady)
+            if (!_sourceReady && showStatusOverlay)
               Center(
                 child: Container(
                   padding: const EdgeInsets.symmetric(

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -62,6 +63,23 @@ Future<void> pumpChat(
     ),
   );
   await t.pumpAndSettle();
+}
+
+class _HeldSpeaker extends MenuTestSpeaker {
+  Completer<void>? pending;
+  int stops = 0;
+  @override
+  Future<void> speak(String text) {
+    utterances.add(text);
+    pending = Completer<void>();
+    return pending!.future;
+  }
+
+  @override
+  Future<void> stop() async {
+    stops++;
+    if (pending case final p? when !p.isCompleted) p.complete();
+  }
 }
 
 void main() {
@@ -351,6 +369,91 @@ void main() {
     expect(speaker.utterances.join(), answer);
     await t.pumpWidget(const SizedBox());
   });
+
+  for (final language in AppLanguage.values) {
+    testWidgets(
+      '${language.name} compact keyboard keeps voice, cancel and stop reachable',
+      (t) async {
+        final pending = Completer<String>();
+        bool Function()? current;
+        var calls = 0;
+        final reader = FakeMenuReader()..phrase = '測試語音';
+        final speaker = _HeldSpeaker();
+        await pumpChat(
+          t,
+          reader: reader,
+          speaker: speaker,
+          language: language,
+          backend: (_, _, isCurrent) {
+            current = isCurrent;
+            return ++calls == 1 ? pending.future : Future.value('新答案');
+          },
+        );
+        t.view.devicePixelRatio = 1;
+        t.view.physicalSize = const Size(320, 568);
+        t.view.viewInsets = const FakeViewPadding(bottom: 235);
+        t.platformDispatcher.textScaleFactorTestValue = 2;
+        addTearDown(t.view.resetPhysicalSize);
+        addTearDown(t.view.resetDevicePixelRatio);
+        addTearDown(t.view.resetViewInsets);
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        await t.pumpAndSettle();
+        final mic = find.byKey(const ValueKey('chat-mic'));
+        final cancel = find.byKey(const ValueKey('chat-cancel'));
+        final speech = find.byKey(const ValueKey('chat-speech'));
+        final send = find.byKey(const ValueKey('chat-send'));
+        void reachable(Finder finder) {
+          expect(finder.hitTestable(), findsOneWidget);
+          final size = t.getSize(finder);
+          expect(size.width, greaterThanOrEqualTo(48));
+          expect(size.height, greaterThanOrEqualTo(48));
+        }
+
+        reachable(mic);
+        reachable(send);
+        await t.tap(mic);
+        await t.pumpAndSettle();
+        expect(reader.listens, 1);
+        expect(calls, 0);
+        await t.tap(send);
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 50));
+        expect(calls, 1);
+        expect(current!(), isTrue);
+        reachable(cancel);
+        await captureG15(t, 'u3-chat-${language.name}-keyboard-busy');
+        await t.tap(cancel);
+        await t.pumpAndSettle();
+        expect(current!(), isFalse);
+        pending.complete('過期答案');
+        await t.pumpAndSettle();
+        expect(find.text('過期答案'), findsNothing);
+        await t.enterText(
+          find.byKey(const ValueKey('chat-input')),
+          'new question',
+        );
+        await t.pumpAndSettle();
+        reachable(send);
+        await t.tap(send);
+        await t.pumpAndSettle();
+        expect(calls, 2);
+        expect(speaker.pending, isNotNull);
+        reachable(speech);
+        expect(
+          find.byTooltip(
+            language == AppLanguage.chinese ? '停止朗讀' : 'Stop reading',
+          ),
+          findsOneWidget,
+        );
+        await captureG15(t, 'u3-chat-${language.name}-keyboard-reading');
+        await t.tap(speech);
+        await t.pumpAndSettle();
+        expect(speaker.pending!.isCompleted, isTrue);
+        expect(t.takeException(), isNull);
+        await t.pumpWidget(const SizedBox());
+      },
+    );
+  }
 
   for (final language in AppLanguage.values) {
     testWidgets('${language.name} double text fixed composer usable', (

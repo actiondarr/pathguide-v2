@@ -519,6 +519,7 @@ void main() {
   testWidgets(
     'English large text keeps pause recovery and save reachable after cancellation and timeout',
     (t) async {
+      final theme = await g15CaptureTheme(t);
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = const Size(320, 568);
       addTearDown(t.view.reset);
@@ -527,6 +528,7 @@ void main() {
       var seconds = 0;
       await t.pumpWidget(
         MaterialApp(
+          theme: theme,
           builder: (context, child) => MediaQuery(
             data: MediaQuery.of(context)
                 .copyWith(textScaler: const TextScaler.linear(2)),
@@ -544,8 +546,7 @@ void main() {
       await t.pump();
       Future<void> tap(String label) async {
         final target = find.text(label);
-        await t.ensureVisible(target);
-        await t.pumpAndSettle();
+        expect(target.hitTestable(), findsOneWidget);
         await t.tap(target);
         await t.pumpAndSettle();
       }
@@ -554,6 +555,7 @@ void main() {
         location.events.add(fix(seconds, seconds * 2, 0));
       }
       await t.pump();
+      await captureG15(t, 'g111-u5-outdoor-compact-en');
       await tap('Pause');
       await tap('Resume in place');
       await tap('Cancel check');
@@ -567,6 +569,8 @@ void main() {
       expect(location.awake.last, isFalse);
       await tap('Finish and review recording');
       expect(speech.spoken.last, contains('Ready to trial'));
+      expect(find.text('Save route').hitTestable(), findsOneWidget);
+      await captureG15(t, 'g111-u5-outdoor-review-en');
       expect(t.takeException(), isNull);
     },
   );
@@ -638,6 +642,7 @@ void main() {
   testWidgets(
     'large text keeps map visible and landmark controls reachable on a small phone',
     (t) async {
+      final theme = await g15CaptureTheme(t);
       t.view.devicePixelRatio = 1;
       t.view.physicalSize = const Size(320, 568);
       addTearDown(t.view.reset);
@@ -645,6 +650,7 @@ void main() {
       addTearDown(location.events.close);
       await t.pumpWidget(
         MaterialApp(
+          theme: theme,
           builder: (context, child) => MediaQuery(
             data: MediaQuery.of(context)
                 .copyWith(textScaler: const TextScaler.linear(2)),
@@ -670,6 +676,13 @@ void main() {
       await t.tap(mark);
       await t.pumpAndSettle();
       expect(find.text('已加路標，向右繞過。'), findsOneWidget);
+      expect(find.text('暫停').hitTestable(), findsOneWidget);
+      expect(find.text('結束錄製並覆核').hitTestable(), findsOneWidget);
+      await captureG15(t, 'g111-u5-outdoor-compact-zh');
+      await t.tap(find.text('結束錄製並覆核'));
+      await t.pumpAndSettle();
+      expect(find.text('保存路線').hitTestable(), findsOneWidget);
+      await captureG15(t, 'g111-u5-outdoor-review-zh');
       expect(t.takeException(), isNull);
     },
   );
@@ -752,6 +765,8 @@ void main() {
         final settings = AppSettings.memory();
         await t.pumpWidget(
           MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: await g15CaptureTheme(t),
             home: Scaffold(
               body: OutdoorRouteList(
                 settings: settings,
@@ -797,6 +812,8 @@ void main() {
         );
         await t.pumpAndSettle();
         if (authorized) {
+          expect(find.text('等候最新辨識畫面'), findsOneWidget);
+          await captureG15(t, 'u2-replay-waiting');
           expect(
             find.byKey(const ValueKey('live-replay-preview')),
             findsOneWidget,
@@ -813,8 +830,15 @@ void main() {
           );
           await t.pumpAndSettle();
           expect(speech.spoken, contains('畫面中央，垃圾桶'));
+          expect(find.text('物件辨識運作中'), findsOneWidget);
         } else {
           expect(speech.spoken.last, contains('允許相機'));
+          expect(find.text('未有相機權限，請檢查設定'), findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('guide-camera-retry')).hitTestable(),
+            findsOneWidget,
+          );
+          await captureG15(t, 'u2-replay-permission-retry');
           expect(
             find.byKey(const ValueKey('live-replay-preview')),
             findsNothing,

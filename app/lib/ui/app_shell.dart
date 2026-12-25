@@ -473,45 +473,69 @@ class _SettingsPageState extends State<SettingsPage> {
       context: context,
       backgroundColor: AppColors.surface,
       showDragHandle: true,
+      isScrollControlled: true,
       builder: (sheetContext) => SafeArea(
         top: false,
-        child: SingleChildScrollView(
-          child: AnimatedBuilder(
-            animation: settings,
-            builder: (context, _) => Padding(
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  AppText(
-                    '播報速度',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 6),
-                  AppText(
-                    '只會調整粵語播報的速度；不會改變音量或音調。',
-                    style: Theme.of(context).textTheme.bodyMedium,
-                  ),
-                  const SizedBox(height: 12),
-                  for (final speed in SpeechSpeed.values)
-                    _SpeechSpeedChoice(
-                      speed: speed,
-                      selected: settings.speechSpeed == speed,
-                      onTap: () async {
-                        await settings.setSpeechSpeed(speed);
-                        if (sheetContext.mounted) {
-                          Navigator.of(sheetContext).pop();
-                        }
-                      },
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(sheetContext).height * .82,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Flexible(
+                child: SingleChildScrollView(
+                  key: const ValueKey('speech-speed-scroll'),
+                  child: AnimatedBuilder(
+                    animation: settings,
+                    builder: (context, _) => Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          Semantics(
+                            header: true,
+                            child: AppText(
+                              '播報速度',
+                              style: Theme.of(context).textTheme.titleLarge,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          AppText(
+                            '只會調整粵語播報的速度；不會改變音量或音調。',
+                            style: Theme.of(context).textTheme.bodyMedium,
+                          ),
+                          const SizedBox(height: 12),
+                          for (final speed in SpeechSpeed.values)
+                            _SpeechSpeedChoice(
+                              speed: speed,
+                              selected: settings.speechSpeed == speed,
+                              language: settings.language,
+                              onTap: () async {
+                                await settings.setSpeechSpeed(speed);
+                                if (sheetContext.mounted) {
+                                  Navigator.of(sheetContext).pop();
+                                }
+                              },
+                            ),
+                        ],
+                      ),
                     ),
-                  TextButton(
-                    onPressed: () => Navigator.of(sheetContext).pop(),
-                    child: const AppText('關閉'),
                   ),
-                ],
+                ),
               ),
-            ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+                child: TextButton(
+                  key: const ValueKey('speech-speed-close'),
+                  style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                  onPressed: () => Navigator.of(sheetContext).pop(),
+                  child: const AppText('關閉'),
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -580,7 +604,9 @@ class _SettingsPageState extends State<SettingsPage> {
                   icon: Icons.volume_up_rounded,
                   title: '播報速度',
                   value: settings.speechSpeed.label,
-                  semanticLabel: '播報速度，目前為 ${settings.speechSpeed.label}',
+                  semanticLabel: settings.language == AppLanguage.english
+                      ? 'Speech speed, currently ${context.tr(settings.speechSpeed.label)}'
+                      : '播報速度，目前為 ${settings.speechSpeed.label}',
                   onTap: () => _showSpeechSpeedPicker(context),
                 ),
                 SwitchListTile(
@@ -704,11 +730,13 @@ class _SpeechSpeedChoice extends StatelessWidget {
   const _SpeechSpeedChoice({
     required this.speed,
     required this.selected,
+    required this.language,
     required this.onTap,
   });
 
   final SpeechSpeed speed;
   final bool selected;
+  final AppLanguage language;
   final VoidCallback onTap;
 
   @override
@@ -716,7 +744,9 @@ class _SpeechSpeedChoice extends StatelessWidget {
     return Semantics(
       button: true,
       selected: selected,
-      label: '播報速度 ${speed.label}${selected ? '，已選取' : ''}',
+      label: language == AppLanguage.english
+          ? 'Speech speed ${context.tr(speed.label)}${selected ? ', selected' : ''}'
+          : '播報速度 ${speed.label}${selected ? '，已選取' : ''}',
       excludeSemantics: true,
       onTap: onTap,
       child: Material(

@@ -632,6 +632,7 @@ void main() {
         );
         await tester.pumpWidget(
           MaterialApp(
+            theme: await g15CaptureTheme(tester),
             home: Builder(
               builder: (context) => Scaffold(
                 body: TextButton(
@@ -652,12 +653,43 @@ void main() {
           ),
         );
         await tapLabel(tester, '開錄路頁');
-        await tapLabel(tester, label('開啟錄路相機', 'Start recording camera'));
-        await tapLabel(tester, label('直行', 'Straight'));
-        await tapLabel(tester, label('記錄接近位置', 'Record approach position'));
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(320, 568);
+        tester.platformDispatcher.textScaleFactorTestValue = 2;
+        addTearDown(tester.view.reset);
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await tester.pumpAndSettle();
+        final dockSemantics = tester.ensureSemantics();
+        Finder action(String text) => text == label('直行', 'Straight')
+            ? find.text(text)
+            : find.bySemanticsLabel(text);
+        Future<void> fixed(String text) async {
+          final target = action(text);
+          expect(target.hitTestable(), findsOneWidget);
+          await tester.tap(target);
+          await tester.pump(const Duration(milliseconds: 350));
+        }
+
+        await fixed(label('開啟錄路相機', 'Start recording camera'));
+        await waitFor(tester, action(label('直行', 'Straight')));
+        await fixed(label('直行', 'Straight'));
         await waitFor(
           tester,
-          find.text(label('拍攝目的地店門', 'Capture destination entrance')),
+          action(label('記錄接近位置', 'Record approach position')),
+        );
+        expect(
+          action(
+            label(
+              '保留起點及方向，結束並覆核',
+              'Keep start and direction, finish and review',
+            ),
+          ).hitTestable(),
+          findsOneWidget,
+        );
+        await fixed(label('記錄接近位置', 'Record approach position'));
+        await waitFor(
+          tester,
+          action(label('拍攝目的地店門', 'Capture destination entrance')),
         );
         final semantics = tester.ensureSemantics();
         try {
@@ -671,10 +703,19 @@ void main() {
         } finally {
           semantics.dispose();
         }
-        await tapLabel(
-          tester,
-          label('拍攝目的地店門', 'Capture destination entrance'),
+        expect(
+          action(label('記錄地標或分叉', 'Record landmark or junction')).hitTestable(),
+          findsOneWidget,
         );
+        await captureG15(
+          tester,
+          'g111-u5-indoor-compact-${english ? 'en' : 'zh'}',
+        );
+        await fixed(label('拍攝目的地店門', 'Capture destination entrance'));
+        // Modal destination details are independent from the recording dock.
+        tester.view.physicalSize = const Size(430, 932);
+        tester.platformDispatcher.clearTextScaleFactorTestValue();
+        await tester.pump(const Duration(milliseconds: 350));
         await waitFor(
           tester,
           find.text(label('確認目的地資料', 'Confirm destination details')),
@@ -691,7 +732,14 @@ void main() {
           tester,
           find.text(label('已記錄目的地：藥房', 'Destination recorded: 藥房')),
         );
-        await tapLabel(tester, label('完成並儲存路網', 'Finish and save map'));
+        await captureG15(
+          tester,
+          'g111-u5-indoor-regular-${english ? 'en' : 'zh'}',
+        );
+        tester.view.physicalSize = const Size(320, 568);
+        tester.platformDispatcher.textScaleFactorTestValue = 2;
+        await tester.pumpAndSettle();
+        await fixed(label('完成並儲存路網', 'Finish and save map'));
         await waitFor(tester, find.text('開錄路頁'));
         expect(find.text(label('覆核店招', 'Review shop signs')), findsNothing);
         final saved = (await tester.runAsync(
@@ -699,6 +747,7 @@ void main() {
         ))!;
         expect(saved.map.search('藥房'), hasLength(1));
         expect(saved.map.segments, hasLength(1));
+        dockSemantics.dispose();
       },
       variant: const TargetPlatformVariant({TargetPlatform.iOS}),
     );
@@ -931,6 +980,8 @@ void main() {
         isFalse,
         reason: 'Ready without a fresh frame is not usable.',
       );
+      await tester.pump();
+      expect(find.text('等候最新辨識畫面'), findsOneWidget);
       final base = DateTime.now().millisecondsSinceEpoch;
       void emitRecognitionFrame(
         CameraViewIssue health,
@@ -952,7 +1003,15 @@ void main() {
 
       emitRecognitionFrame(CameraViewIssue.clear, -800);
       await tester.pump();
-      expect(askEnabled(), isTrue);
+      await tester.pump();
+      expect(
+        askEnabled(),
+        isTrue,
+        reason: tester
+            .widget<Text>(find.byKey(const ValueKey('guide-recognition-state')))
+            .data,
+      );
+      expect(find.text('物件辨識運作中'), findsOneWidget);
       await captureG15(tester, 'g18-indoor-ask-ready');
       emitRecognitionFrame(CameraViewIssue.viewChanged, -600);
       await tester.pump();
@@ -981,6 +1040,10 @@ void main() {
         expect(preferences.navigationRecognition, isFalse);
         expect(old.disposed, 1);
         expect(native.current, same(original));
+        expect(find.text('物件辨識已關閉；定位鏡頭仍開啟'), findsOneWidget);
+        if (i == 0) {
+          await captureG15(tester, 'u2-indoor-recognition-off-camera-on');
+        }
         await tapLabel(tester, '更多操作');
         await tapLabel(tester, '導航時辨識');
         await tapLabel(tester, '關閉');

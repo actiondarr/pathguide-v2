@@ -20,8 +20,10 @@ class RecognitionQuestionDialog extends StatefulWidget {
     required this.voiceAvailable,
     this.interpret,
     this.beginEvidence,
+    this.backLabel,
   });
   final bool english, voiceAvailable;
+  final String? backLabel;
   final QuestionInterpreter? interpret;
   final bool Function()? Function()? beginEvidence;
 
@@ -32,6 +34,7 @@ class RecognitionQuestionDialog extends StatefulWidget {
 class _QuestionState extends State<RecognitionQuestionDialog>
     with WidgetsBindingObserver {
   final _input = TextEditingController();
+  final _focus = FocusNode();
   NativeMenuReader? _reader;
   String? _status, _pendingText;
   bool _listening = false, _analyzing = false;
@@ -225,96 +228,122 @@ class _QuestionState extends State<RecognitionQuestionDialog>
     WidgetsBinding.instance.removeObserver(this);
     if (_listening) unawaited(_reader?.cancel());
     _reader?.dispose();
+    _focus.dispose();
     _input.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    scrollable: true,
-    title: Text(t('問一下', 'Ask')),
-    content: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          t(
-            '只查詢相機畫面物件，最多三項。位置唔代表行走方向。',
-            'Up to three objects in the camera image. Positions do not indicate where to walk.',
-          ),
-        ),
-        if (_status != null) Semantics(liveRegion: true, child: Text(_status!)),
-        if (widget.voiceAvailable && !_analyzing)
-          FilledButton.icon(
-            onPressed: _listening ? _cancel : _listen,
-            icon: Icon(_listening ? Icons.stop : Icons.mic),
-            label: Text(
-              _listening
-                  ? t('停止收音', 'Cancel listening')
-                  : t('粵語提問（離線）', 'Ask in Cantonese (offline)'),
+  Widget build(BuildContext context) {
+    final insets = MediaQuery.viewInsetsOf(context);
+    final compactKeyboard =
+        insets.bottom > 0 &&
+        MediaQuery.sizeOf(context).height - insets.bottom < 500;
+    return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      scrollable: true,
+      semanticLabel: t('問一下', 'Ask'),
+      titlePadding: compactKeyboard ? EdgeInsets.zero : null,
+      title: compactKeyboard ? const SizedBox.shrink() : Text(t('問一下', 'Ask')),
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (!compactKeyboard)
+            Text(
+              t(
+                '只查詢相機畫面物件，最多三項。位置唔代表行走方向。',
+                'Up to three objects in the camera image. Positions do not indicate where to walk.',
+              ),
             ),
-          ),
-        if (_analyzing)
-          OutlinedButton(
-            onPressed: _cancel,
-            child: Text(t('取消文字分析', 'Cancel text analysis')),
-          ),
-        if (!_busy && _pendingText != null) ...[
-          Text(
-            t(
-              '同意後，以下問題文字會經 Firebase 傳到新加坡嘅 Qwen，用嚟理解今次提問。畫面物件會喺手機核對。',
-              'With your consent, Firebase sends the question text below to Qwen in Singapore to interpret this question. Objects are checked on this phone.',
+          if (_status != null)
+            Semantics(liveRegion: true, child: Text(_status!)),
+          if (!compactKeyboard && widget.voiceAvailable && !_busy)
+            FilledButton.icon(
+              onPressed: _listen,
+              icon: const Icon(Icons.mic),
+              label: Text(t('粵語提問（離線）', 'Ask in Cantonese (offline)')),
             ),
-          ),
-          Text(_pendingText!),
-          FilledButton(
-            onPressed: _sendQuestion,
-            child: Text(t('同意傳送問題文字', 'Send question text')),
-          ),
-          TextButton(
-            onPressed: () => setState(() => _pendingText = null),
-            child: Text(t('取消傳送', 'Do not send')),
-          ),
+          if (!_busy && _pendingText != null) ...[
+            Text(
+              t(
+                '同意後，以下問題文字會經 Firebase 傳到新加坡嘅 Qwen，用嚟理解今次提問。畫面物件會喺手機核對。',
+                'With your consent, Firebase sends the question text below to Qwen in Singapore to interpret this question. Objects are checked on this phone.',
+              ),
+            ),
+            Text(_pendingText!),
+            FilledButton(
+              onPressed: _sendQuestion,
+              child: Text(t('同意傳送問題文字', 'Send question text')),
+            ),
+            TextButton(
+              onPressed: () => setState(() => _pendingText = null),
+              child: Text(t('取消傳送', 'Do not send')),
+            ),
+          ],
+          if (!_busy && _pendingText == null) ...[
+            if (!compactKeyboard)
+              for (final region in [
+                FrameRegion.left,
+                FrameRegion.center,
+                FrameRegion.right,
+              ])
+                OutlinedButton(
+                  onPressed: () => _select(RecognitionQuestion(region: region)),
+                  child: Text(switch (region) {
+                    FrameRegion.left => t('左邊有咩？', 'What’s on the left?'),
+                    FrameRegion.right => t('右邊有咩？', 'What’s on the right?'),
+                    _ => t('中間有咩？', 'What’s in the centre?'),
+                  }),
+                ),
+            TextField(
+              key: const ValueKey('ask-text-input'),
+              focusNode: _focus,
+              controller: _input,
+              maxLength: 120,
+              textInputAction: TextInputAction.send,
+              onSubmitted: _submit,
+              decoration: InputDecoration(
+                labelText: t('文字提問', 'Type a question'),
+                hintText: t('垃圾桶喺邊？', 'Where is the bin?'),
+                counterText: compactKeyboard ? '' : null,
+              ),
+            ),
+            if (!compactKeyboard)
+              FilledButton(
+                onPressed: () => _submit(_input.text),
+                child: Text(t('查詢', 'Ask now')),
+              ),
+          ],
         ],
-        if (!_busy && _pendingText == null) ...[
-          for (final region in [
-            FrameRegion.left,
-            FrameRegion.center,
-            FrameRegion.right,
-          ])
-            OutlinedButton(
-              onPressed: () => _select(RecognitionQuestion(region: region)),
-              child: Text(switch (region) {
-                FrameRegion.left => t('左邊有咩？', 'What’s on the left?'),
-                FrameRegion.right => t('右邊有咩？', 'What’s on the right?'),
-                _ => t('中間有咩？', 'What’s in the centre?'),
-              }),
-            ),
-          TextField(
-            controller: _input,
-            maxLength: 120,
-            textInputAction: TextInputAction.send,
-            onSubmitted: _submit,
-            decoration: InputDecoration(
-              labelText: t('文字提問', 'Type a question'),
-              hintText: t('垃圾桶喺邊？', 'Where is the bin?'),
-            ),
-          ),
+      ),
+      actions: [
+        if (compactKeyboard && !_busy && _pendingText == null)
           FilledButton(
+            style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
             onPressed: () => _submit(_input.text),
             child: Text(t('查詢', 'Ask now')),
           ),
-        ],
+        if (_busy)
+          OutlinedButton(
+            style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
+            onPressed: _cancel,
+            child: Text(
+              _listening
+                  ? t('停止收音', 'Cancel listening')
+                  : t('取消文字分析', 'Cancel text analysis'),
+            ),
+          ),
+        TextButton(
+          autofocus: true,
+          style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+          onPressed: () {
+            if (_busy) _cancel();
+            Navigator.pop(context);
+          },
+          child: Text(widget.backLabel ?? t('返回辨識', 'Back to recognition')),
+        ),
       ],
-    ),
-    actions: [
-      TextButton(
-        onPressed: () {
-          if (_busy) _cancel();
-          Navigator.pop(context);
-        },
-        child: Text(t('返回辨識', 'Back to recognition')),
-      ),
-    ],
-  );
+    );
+  }
 }

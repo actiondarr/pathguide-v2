@@ -565,7 +565,7 @@ class _OutdoorRecordingPageState
     ),
   );
 
-  Widget _controls() {
+  ({Widget details, Widget dock}) _controls() {
     final resume =
         _recorder.manuallyPaused ||
         _recorder.state == OutdoorRecordingState.permission;
@@ -580,12 +580,6 @@ class _OutdoorRecordingPageState
         ? tr('繼續', 'Resume')
         : tr('暫停', 'Pause');
     final actions = [
-      (
-        tr('撤銷', 'Undo'),
-        tr('撤銷上個路標', 'Undo last landmark'),
-        Icons.undo,
-        _recorder.markCount == 0 ? null : _undoMark,
-      ),
       (
         pauseLabel,
         pauseLabel,
@@ -606,98 +600,117 @@ class _OutdoorRecordingPageState
     final kinds = OutdoorMarkKind.values.where(
       (kind) => kind != OutdoorMarkKind.audio || RouteNoteAudio.supported,
     );
-    return Material(
-      color: AppColors.surface,
-      child: SingleChildScrollView(
-        primary: false,
-        padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-        child: LayoutBuilder(
-          builder: (context, size) {
-            final large = MediaQuery.textScalerOf(context).scale(14) >= 20;
-            final columns = large || size.maxWidth < 300 ? 2 : 4;
-            final width = (size.maxWidth - (columns - 1) * 6) / columns;
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final (label, spoken, icon, action) in actions)
-                      SizedBox(
-                        width: large ? size.maxWidth : (size.maxWidth - 12) / 3,
-                        child: _tile(
-                          label,
-                          icon,
-                          action,
-                          semanticsLabel: spoken,
-                          color: icon == Icons.check
-                              ? const Color(0xFF19624E)
-                              : AppColors.surfaceRaised,
-                          horizontal: large,
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                if (checking || resume)
-                  OutlinedButton.icon(
-                    onPressed: () => unawaited(say(_status)),
-                    icon: const Icon(Icons.volume_up),
-                    label: Text(tr('重聽錄製狀態', 'Repeat recording status')),
-                  )
-                else
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final kind in kinds)
-                        SizedBox(
-                          width: width,
-                          child: _tile(
-                            _title(kind),
-                            _icons[kind]!,
-                            () {
-                              if (kind == OutdoorMarkKind.audio ||
-                                  kind == OutdoorMarkKind.text) {
-                                unawaited(_editNote(kind));
-                              } else {
-                                _applyMark(kind);
-                              }
-                            },
-                            color: switch (kind) {
-                              OutdoorMarkKind.steps ||
-                              OutdoorMarkKind.junction ||
-                              OutdoorMarkKind.door ||
-                              OutdoorMarkKind.toilet => const Color(0xFF643D86),
-                              OutdoorMarkKind.subway ||
-                              OutdoorMarkKind.footbridge ||
-                              OutdoorMarkKind.busStop ||
-                              OutdoorMarkKind.parking => const Color(
-                                0xFF11655F,
-                              ),
-                              OutdoorMarkKind.bypassLeft ||
-                              OutdoorMarkKind.bypassRight => const Color(
-                                0xFF845022,
-                              ),
-                              OutdoorMarkKind.audio => const Color(0xFF983C4B),
-                              _ => const Color(0xFF325789),
-                            },
+    return (
+      details: Material(
+        color: AppColors.surface,
+        child: SingleChildScrollView(
+          primary: false,
+          padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+          child: LayoutBuilder(
+            builder: (context, size) {
+              final large = MediaQuery.textScalerOf(context).scale(14) >= 20;
+              final columns = large || size.maxWidth < 300 ? 2 : 4;
+              final width = (size.maxWidth - (columns - 1) * 6) / columns;
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _tile(
+                    tr('撤銷', 'Undo'),
+                    Icons.undo,
+                    _recorder.markCount == 0 ? null : _undoMark,
+                    semanticsLabel: tr('撤銷上個路標', 'Undo last landmark'),
+                    color: AppColors.surfaceRaised,
+                    horizontal: true,
+                  ),
+                  const SizedBox(height: 8),
+                  if (checking || resume)
+                    OutlinedButton.icon(
+                      onPressed: () => unawaited(say(_status)),
+                      icon: const Icon(Icons.volume_up),
+                      label: Text(tr('重聽錄製狀態', 'Repeat recording status')),
+                    )
+                  else
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final kind in kinds)
+                          SizedBox(
+                            width: width,
+                            child: _tile(
+                              _title(kind),
+                              _icons[kind]!,
+                              () {
+                                if (kind == OutdoorMarkKind.audio ||
+                                    kind == OutdoorMarkKind.text) {
+                                  unawaited(_editNote(kind));
+                                } else {
+                                  _applyMark(kind);
+                                }
+                              },
+                              color: switch (kind) {
+                                OutdoorMarkKind.steps ||
+                                OutdoorMarkKind.junction ||
+                                OutdoorMarkKind.door ||
+                                OutdoorMarkKind.toilet => const Color(
+                                  0xFF643D86,
+                                ),
+                                OutdoorMarkKind.subway ||
+                                OutdoorMarkKind.footbridge ||
+                                OutdoorMarkKind.busStop ||
+                                OutdoorMarkKind.parking => const Color(
+                                  0xFF11655F,
+                                ),
+                                OutdoorMarkKind.bypassLeft ||
+                                OutdoorMarkKind.bypassRight => const Color(
+                                  0xFF845022,
+                                ),
+                                OutdoorMarkKind.audio => const Color(
+                                  0xFF983C4B,
+                                ),
+                                _ => const Color(0xFF325789),
+                              },
+                            ),
                           ),
-                        ),
-                    ],
+                      ],
+                    ),
+                  if (_markMessage case final message?)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 5),
+                      child: Text(
+                        message,
+                        style: const TextStyle(color: Colors.white),
+                      ).withLiveStatus(context.needsLiveRegion),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+      dock: Material(
+        color: AppColors.surface,
+        child: Padding(
+          key: const ValueKey('outdoor-record-action-dock'),
+          padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
+          child: Row(
+            spacing: 6,
+            children: [
+              for (final (label, spoken, icon, action) in actions)
+                Expanded(
+                  child: _tile(
+                    label,
+                    icon,
+                    action,
+                    semanticsLabel: spoken,
+                    color: icon == Icons.check
+                        ? const Color(0xFF19624E)
+                        : AppColors.surfaceRaised,
+                    horizontal: true,
                   ),
-                if (_markMessage case final message?)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 5),
-                    child: Text(
-                      message,
-                      style: const TextStyle(color: Colors.white),
-                    ).withLiveStatus(context.needsLiveRegion),
-                  ),
-              ],
-            );
-          },
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -739,21 +752,26 @@ class _OutdoorRecordingPageState
 
   Widget _recordingBody() => LayoutBuilder(
     builder: (context, size) {
-      if (size.maxWidth > size.maxHeight && size.maxWidth >= 640) {
-        return Row(
-          children: [
-            Expanded(child: _mapPane()),
-            Expanded(child: _controls()),
-          ],
-        );
-      }
+      final controls = _controls();
+      final wide = size.maxWidth > size.maxHeight && size.maxWidth >= 640;
       return Column(
         children: [
-          Expanded(child: _mapPane()),
-          ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: size.maxHeight * 0.52),
-            child: _controls(),
+          Expanded(
+            child: wide
+                ? Row(
+                    children: [
+                      Expanded(child: _mapPane()),
+                      Expanded(child: controls.details),
+                    ],
+                  )
+                : Column(
+                    children: [
+                      Expanded(flex: 60, child: _mapPane()),
+                      Expanded(flex: 40, child: controls.details),
+                    ],
+                  ),
           ),
+          controls.dock,
         ],
       );
     },
@@ -777,52 +795,78 @@ class _OutdoorRecordingPageState
       body: SafeArea(
         child: _track == null
             ? _recordingBody()
-            : ListView(
-                padding: const EdgeInsets.all(20),
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Semantics(
-                    header: true,
-                    child: Text(
-                      tr('覆核戶外錄路', 'Review outdoor recording'),
-                      style: Theme.of(context).textTheme.titleLarge,
+                  Expanded(
+                    child: ListView(
+                      padding: const EdgeInsets.all(20),
+                      children: [
+                        Semantics(
+                          header: true,
+                          child: Text(
+                            tr('覆核戶外錄路', 'Review outdoor recording'),
+                            style: Theme.of(context).textTheme.titleLarge,
+                          ),
+                        ),
+                        Text(outdoorTrackLabel(_track!, english)),
+                        const SizedBox(height: 12),
+                        if (_track!.partiallyReplayable)
+                          Text(
+                            tr(
+                              '可先保存同使用已錄路段；補錄缺段屬自選，未核對缺口唔會提供錄路方向。',
+                              'Save and use recorded segments now if desired. Repairing missing sections is optional; unverified gaps do not provide recorded directions.',
+                            ),
+                          ),
+                        const SizedBox(height: 12),
+                        OutdoorRouteOverview(track: _track!, english: english),
+                        const SizedBox(height: 12),
+                        if (widget.resumeDraft != null)
+                          Text(
+                            tr(
+                              '另存續錄副本，原草稿不變。',
+                              'Saves a continued copy; the original draft stays unchanged.',
+                            ),
+                          ),
+                        TextField(
+                          controller: _name,
+                          enabled: !_saving,
+                          maxLength: 120,
+                          decoration: InputDecoration(
+                            labelText: tr('路線名稱', 'Route name'),
+                          ),
+                        ),
+                        if (_saveError != null)
+                          Text(_saveError!)
+                              .withLiveStatus(context.needsLiveRegion),
+                      ],
                     ),
                   ),
-                  Text(outdoorTrackLabel(_track!, english)),
-                  const SizedBox(height: 12),
-                  OutdoorRouteOverview(track: _track!, english: english),
-                  if (_track!.partiallyReplayable)
-                    Text(
-                      tr(
-                        '可先保存同使用已錄路段；補錄缺段屬自選，未核對缺口唔會提供錄路方向。',
-                        'Save and use recorded segments now if desired. Repairing missing sections is optional; unverified gaps do not provide recorded directions.',
-                      ),
-                    ),
-                  const SizedBox(height: 12),
-                  if (widget.resumeDraft != null)
-                    Text(
-                      tr(
-                        '另存續錄副本，原草稿不變。',
-                        'Saves a continued copy; the original draft stays unchanged.',
-                      ),
-                    ),
-                  TextField(
-                    controller: _name,
-                    enabled: !_saving,
-                    maxLength: 120,
-                    decoration: InputDecoration(
-                      labelText: tr('路線名稱', 'Route name'),
-                    ),
-                  ),
-                  if (_saveError != null)
-                    Text(_saveError!).withLiveStatus(context.needsLiveRegion),
-                  FilledButton(
-                    onPressed: _saving ? null : _save,
-                    child: Text(
-                      _saving
-                          ? tr('保存中', 'Saving')
-                          : _saveError == null
-                          ? tr('保存路線', 'Save route')
-                          : tr('再試保存', 'Retry save'),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+                    key: const ValueKey('outdoor-record-save-dock'),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (_track!.partiallyReplayable)
+                          Text(
+                            tr(
+                              '部分路線有缺口，缺口內沒有錄路方向。',
+                              'Partial route: no recorded guidance in gaps.',
+                            ),
+                          ),
+                        FilledButton(
+                          onPressed: _saving ? null : _save,
+                          child: Text(
+                            _saving
+                                ? tr('保存中', 'Saving')
+                                : _saveError == null
+                                ? tr('保存路線', 'Save route')
+                                : tr('再試保存', 'Retry save'),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ],

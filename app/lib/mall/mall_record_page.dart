@@ -324,20 +324,75 @@ class _MallRecordPageState extends State<MallRecordPage> {
     VoidCallback? action, {
     bool filled = false,
   }) {
-    final child = Text(t(zh, en));
+    final label = t(zh, en);
+    final compact = _compactActions;
+    final visible = compact && settings.language == AppLanguage.english
+        ? switch (en) {
+            'Record landmark or junction' => 'Landmark / junction',
+            'Capture destination entrance' => 'Destination entrance',
+            'Record approach position' => 'Record approach',
+            'Keep start and direction, finish and review' =>
+              'Keep draft & review',
+            'Continue recording from here' => 'Continue here',
+            'Finish and save map' => 'Finish & save',
+            'Start recording camera' => 'Start camera',
+            'Continue from a recorded position' => 'Continue from saved point',
+            _ => label,
+          }
+        : label;
+    final child = Text(
+      visible,
+      semanticsLabel: label,
+      textAlign: TextAlign.center,
+    );
     final onPressed = _busy ? null : action;
-    return filled
-        ? FilledButton(onPressed: onPressed, child: child)
-        : OutlinedButton(onPressed: onPressed, child: child);
+    final button = filled
+        ? FilledButton(
+            style: compact
+                ? FilledButton.styleFrom(
+                    minimumSize: const Size(48, 48),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 6,
+                    ),
+                  )
+                : null,
+            onPressed: onPressed,
+            child: child,
+          )
+        : OutlinedButton(
+            style: compact
+                ? OutlinedButton.styleFrom(
+                    minimumSize: const Size(48, 48),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 6,
+                    ),
+                  )
+                : null,
+            onPressed: onPressed,
+            child: child,
+          );
+    return visible == label
+        ? button
+        : Tooltip(message: label, excludeFromSemantics: true, child: button);
   }
 
-  Widget _shutter(String zh, String en, VoidCallback onPressed) =>
-      GuideRoundAction(
-        icon: Icons.camera_alt_outlined,
-        label: t(zh, en),
-        onPressed: _busy ? null : onPressed,
-        size: GuideActionSize.camera,
-      );
+  bool get _compactActions =>
+      MediaQuery.textScalerOf(context).scale(16) > 22 ||
+      MediaQuery.sizeOf(context).width < 360;
+
+  Widget _shutter(String zh, String en, VoidCallback onPressed) {
+    if (_compactActions) {
+      return _button(zh, en, onPressed, filled: true);
+    }
+    return GuideRoundAction(
+      icon: Icons.camera_alt_outlined,
+      label: t(zh, en),
+      onPressed: _busy ? null : onPressed,
+      size: GuideActionSize.camera,
+    );
+  }
 
   Future<void> _captureApproach() => _act(() async {
     final image = await _takePhoto();
@@ -805,192 +860,232 @@ class _MallRecordPageState extends State<MallRecordPage> {
     ],
   );
 
-  List<Widget> _recordingStep() {
+  Widget _captureArrivalActions() {
+    final choices = [
+      _shutter(
+        '記錄地標或分叉',
+        'Record landmark or junction',
+        () => _point(MallPointKind.waypoint),
+      ),
+      _shutter(
+        '拍攝目的地店門',
+        'Capture destination entrance',
+        () => _point(MallPointKind.door),
+      ),
+    ];
+    // Full-width alternate actions avoid pathological wrapping at 2x.
+    return _compactActions
+        ? Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 4,
+            children: choices,
+          )
+        : Row(
+            spacing: 8,
+            children: [for (final button in choices) Expanded(child: button)],
+          );
+  }
+
+  ({List<Widget> details, List<Widget> actions}) _recordingStep() {
     final incoming = draft.incomingId;
     final direction = draft.direction;
     if (incoming == null) {
       if (draft.approaches.isEmpty) {
-        return [
-          _nextStep(
-            '企喺實際出發位置，手機向前，對準易認嘅固定景物。',
-            'Stand at the actual starting point and aim the phone forward at a distinctive fixed feature.',
-          ),
-          _shutter(
-            '記錄起點',
-            'Record starting point',
-            () => _point(MallPointKind.start),
-          ),
-        ];
+        return (
+          details: [
+            _nextStep(
+              '企喺實際出發位置，手機向前，對準易認嘅固定景物。',
+              'Stand at the actual starting point and aim the phone forward at a distinctive fixed feature.',
+            ),
+          ],
+          actions: [
+            _shutter(
+              '記錄起點',
+              'Record starting point',
+              () => _point(MallPointKind.start),
+            ),
+          ],
+        );
       }
-      return [
-        _nextStep(
-          '返到已錄位置，手機朝返錄路時嘅方向。',
-          'Return to a recorded position and face the way you did when recording it.',
-        ),
-        _button(
-          '由已錄位置繼續',
-          'Continue from a recorded position',
-          _continueFrom,
-          filled: true,
-        ),
-      ];
+      return (
+        details: [
+          _nextStep(
+            '返到已錄位置，手機朝返錄路時嘅方向。',
+            'Return to a recorded position and face the way you did when recording it.',
+          ),
+        ],
+        actions: [
+          _button(
+            '由已錄位置繼續',
+            'Continue from a recorded position',
+            _continueFrom,
+            filled: true,
+          ),
+        ],
+      );
     }
     final door = _recordedDoor;
     if (direction == null && door != null) {
       final side = mallSide(settings, door.side);
-      return [
-        _nextStep('已記錄目的地：${door.name}', 'Destination recorded: ${door.name}'),
-        Text(t('入口位於行走方向$side。', 'As you approached, the entrance was $side.')),
-        _button(
-          '由目前位置繼續錄路',
-          'Continue recording from here',
-          () => setState(() => _recordedDoor = null),
-          filled: true,
-        ),
-        if (_departureNode != null)
-          _button(
-            '由目的地另錄離開方向',
-            'Record a separate departure from destination',
-            _recordDeparture,
-          ),
-        if (draft.exitGateChoices.isNotEmpty)
-          _button('記錄戶外出口', 'Record outdoor exit', _recordOutdoorExit),
-        _button(
-          '返回其他已錄位置繼續',
-          'Continue from another recorded position',
-          () => _continueFrom(excludeApproachId: incoming),
-        ),
-        _button(
-          '完成並儲存路網',
-          'Finish and save map',
-          () => _finishRecording(saveIfReady: true),
-        ),
-      ];
-    }
-    final name = draft.node(incoming)!.name;
-    return [
-      if (!draft.hasApproach) Text(t('已記低 $name', 'Recorded $name')),
-      if (direction == null) ...[
-        _nextStep(
-          '揀下一段要行嘅方向。以目前記錄嘅面向為準。',
-          'Choose the direction for the next passage relative to the recorded facing.',
-        ),
-        _chooseDirection(),
-        if (_departureNode != null)
-          _button(
-            '由目的地另錄離開方向',
-            'Record a separate departure from destination',
-            _recordDeparture,
-          ),
-        if (draft.exitGateChoices.isNotEmpty)
-          _button('記錄戶外出口', 'Record outdoor exit', _recordOutdoorExit),
-        if (draft.connectionsToVerify.isNotEmpty)
-          _button('接駁已錄走廊', 'Connect to a recorded passage', _connect),
-      ] else ...[
-        if (!draft.hasApproach)
-          Text(
-            t(
-              '錄製方向 ${mallDirection(settings, direction)}',
-              'Recording direction: ${mallDirection(settings, direction)}',
-            ),
-          ),
-        if (draft.hasApproach) ...[
+      return (
+        details: [
           _nextStep(
-            '已拍到達前嘅畫面。依家行到地標、分叉或店門停低，手機保持行近時嘅方向。',
-            'Approach view captured. Walk to the landmark, junction or shop entrance, stop and keep facing the way you approached.',
+            '已記錄目的地：${door.name}',
+            'Destination recorded: ${door.name}',
           ),
-          Text(_destinationPhotoHint),
-          Row(
-            spacing: 8,
-            children: [
-              Expanded(
-                child: _shutter(
-                  '記錄地標或分叉',
-                  'Record landmark or junction',
-                  () => _point(MallPointKind.waypoint),
-                ),
-              ),
-              Expanded(
-                child: _shutter(
-                  '拍攝目的地店門',
-                  'Capture destination entrance',
-                  () => _point(MallPointKind.door),
-                ),
-              ),
-            ],
-          ),
-        ] else ...[
-          _nextStep(
-            '到地標、分叉或店門前幾步停低，手機向前。先拍到達前嘅畫面，未到點住。',
-            'Stop a few steps before the landmark, junction or shop entrance. Aim forward and capture the approach view before reaching it.',
-          ),
-          _shutter('記錄接近位置', 'Record approach position', _captureApproach),
           Text(
-            t(
-              '長走廊可用固定地標分段。到地標時揀「記錄地標或分叉」，如果唔使轉彎，下一段揀「直行」。',
-              'Use fixed landmarks to divide a long corridor. At the landmark, choose Record landmark or junction. If there is no turn, choose Straight.',
+            t('入口位於行走方向$side。', 'As you approached, the entrance was $side.'),
+          ),
+          if (_departureNode != null)
+            _button(
+              '由目的地另錄離開方向',
+              'Record a separate departure from destination',
+              _recordDeparture,
             ),
+          if (draft.exitGateChoices.isNotEmpty)
+            _button('記錄戶外出口', 'Record outdoor exit', _recordOutdoorExit),
+          _button(
+            '返回其他已錄位置繼續',
+            'Continue from another recorded position',
+            () => _continueFrom(excludeApproachId: incoming),
           ),
         ],
+        actions: [
+          _button(
+            '由目前位置繼續錄路',
+            'Continue recording from here',
+            () => setState(() => _recordedDoor = null),
+            filled: true,
+          ),
+        ],
+      );
+    }
+    final name = draft.node(incoming)!.name;
+    return (
+      details: [
+        if (!draft.hasApproach) Text(t('已記低 $name', 'Recorded $name')),
+        if (direction == null) ...[
+          _nextStep(
+            '揀下一段要行嘅方向。以目前記錄嘅面向為準。',
+            'Choose the direction for the next passage relative to the recorded facing.',
+          ),
+          if (_departureNode != null)
+            _button(
+              '由目的地另錄離開方向',
+              'Record a separate departure from destination',
+              _recordDeparture,
+            ),
+          if (draft.exitGateChoices.isNotEmpty)
+            _button('記錄戶外出口', 'Record outdoor exit', _recordOutdoorExit),
+          if (draft.connectionsToVerify.isNotEmpty)
+            _button('接駁已錄走廊', 'Connect to a recorded passage', _connect),
+        ] else ...[
+          if (!draft.hasApproach)
+            Text(
+              t(
+                '錄製方向 ${mallDirection(settings, direction)}',
+                'Recording direction: ${mallDirection(settings, direction)}',
+              ),
+            ),
+          if (draft.hasApproach) ...[
+            _nextStep(
+              '已拍到達前嘅畫面。依家行到地標、分叉或店門停低，手機保持行近時嘅方向。',
+              'Approach view captured. Walk to the landmark, junction or shop entrance, stop and keep facing the way you approached.',
+            ),
+            Text(_destinationPhotoHint),
+          ] else ...[
+            _nextStep(
+              '到地標、分叉或店門前幾步停低，手機向前。先拍到達前嘅畫面，未到點住。',
+              'Stop a few steps before the landmark, junction or shop entrance. Aim forward and capture the approach view before reaching it.',
+            ),
+            Text(
+              t(
+                '長走廊可用固定地標分段。到地標時揀「記錄地標或分叉」，如果唔使轉彎，下一段揀「直行」。',
+                'Use fixed landmarks to divide a long corridor. At the landmark, choose Record landmark or junction. If there is no turn, choose Straight.',
+              ),
+            ),
+          ],
+        ],
       ],
-    ];
+      actions: [
+        if (direction == null)
+          _chooseDirection()
+        else if (draft.hasApproach)
+          _captureArrivalActions()
+        else
+          _shutter('記錄接近位置', 'Record approach position', _captureApproach),
+      ],
+    );
   }
 
-  List<Widget> _recording() {
+  ({List<Widget> details, List<Widget> actions}) _recording() {
     final cameraBusy =
         _camera.status == RouteCaptureStatus.starting ||
         _camera.status == RouteCaptureStatus.stopping;
     final cameraStatus = mallCameraStatus(settings, _camera.status);
-    return [
-      Text(
-        '${draft.name} · ${draft.floor.label}',
-        style: Theme.of(context).textTheme.titleLarge,
-      ),
-      for (final entry in draft.unfinished.entries)
-        if (draft.approaches.containsKey(entry.key) && draft.direction == null)
-          _button(
-            '核實並補錄草稿：${draft.node(entry.key)!.name} · ${mallDirection(settings, entry.value)}',
-            'Verify and resume draft: ${draft.node(entry.key)!.name} · ${mallDirection(settings, entry.value)}',
-            !_camera.running
-                ? null
-                : () => _act(() {
-                    draft.continueFrom(entry.key);
-                    draft.beginSegment(entry.value);
-                  }),
+    final step = _camera.running ? _recordingStep() : null;
+    return (
+      details: [
+        Text(
+          '${draft.name} · ${draft.floor.label}',
+          style: Theme.of(context).textTheme.titleLarge,
+        ),
+        for (final entry in draft.unfinished.entries)
+          if (draft.approaches.containsKey(entry.key) &&
+              draft.direction == null)
+            _button(
+              '核實並補錄草稿：${draft.node(entry.key)!.name} · ${mallDirection(settings, entry.value)}',
+              'Verify and resume draft: ${draft.node(entry.key)!.name} · ${mallDirection(settings, entry.value)}',
+              !_camera.running
+                  ? null
+                  : () => _act(() {
+                      draft.continueFrom(entry.key);
+                      draft.beginSegment(entry.value);
+                    }),
+            ),
+        if (cameraStatus != null)
+          Semantics(liveRegion: true, child: Text(cameraStatus)),
+        ...?step?.details,
+        if (_camera.running && draft.approaches.isNotEmpty)
+          TextButton.icon(
+            onPressed: _busy ? null : _moreRecordingActions,
+            icon: const Icon(Icons.more_horiz),
+            label: Text(t('更多操作', 'More actions')),
           ),
-      if (cameraStatus != null)
-        Semantics(liveRegion: true, child: Text(cameraStatus)),
-      if (_camera.running)
-        ..._recordingStep()
-      else if (_camera.status == RouteCaptureStatus.stopUnconfirmed)
-        _button('重試停止相機', 'Retry stopping camera', _camera.stop, filled: true)
-      else if (!cameraBusy)
-        _button(
-          '開啟錄路相機',
-          'Start recording camera',
-          !_camera.supported
-              ? null
-              : () => _camera.start(draft.id, draft.baseRevision + 1),
-          filled: true,
-        ),
-      if (!cameraBusy &&
-          draft.hasStart &&
-          draft.direction == null &&
-          _recordedDoor == null)
-        _button('完成錄路', 'Finish recording', _finishRecording),
-      if (draft.direction != null && !cameraBusy)
-        _button(
-          '保留起點及方向，結束並覆核',
-          'Keep start and direction, finish and review',
-          _finishRecording,
-        ),
-      if (_camera.running && draft.approaches.isNotEmpty)
-        TextButton.icon(
-          onPressed: _busy ? null : _moreRecordingActions,
-          icon: const Icon(Icons.more_horiz),
-          label: Text(t('更多操作', 'More actions')),
-        ),
-    ];
+      ],
+      actions: [
+        if (_camera.running)
+          ...?step?.actions
+        else if (_camera.status == RouteCaptureStatus.stopUnconfirmed)
+          _button('重試停止相機', 'Retry stopping camera', _camera.stop, filled: true)
+        else if (!cameraBusy)
+          _button(
+            '開啟錄路相機',
+            'Start recording camera',
+            !_camera.supported
+                ? null
+                : () => _camera.start(draft.id, draft.baseRevision + 1),
+            filled: true,
+          ),
+        if (!cameraBusy && draft.direction == null && _recordedDoor != null)
+          _button(
+            '完成並儲存路網',
+            'Finish and save map',
+            () => _finishRecording(saveIfReady: true),
+          ),
+        if (!cameraBusy &&
+            draft.hasStart &&
+            draft.direction == null &&
+            _recordedDoor == null)
+          _button('完成錄路', 'Finish recording', _finishRecording),
+        if (draft.direction != null && !cameraBusy)
+          _button(
+            '保留起點及方向，結束並覆核',
+            'Keep start and direction, finish and review',
+            _finishRecording,
+          ),
+      ],
+    );
   }
 
   Future<void> _finishRecording({bool saveIfReady = false}) => _act(() async {
@@ -1012,145 +1107,176 @@ class _MallRecordPageState extends State<MallRecordPage> {
     if (mounted) Navigator.pop(context, saved);
   }
 
-  List<Widget> _review() {
+  ({List<Widget> details, List<Widget> actions}) _review() {
     final signs = draft.pendingSigns;
     final readyToSave = signs.every((sign) => sign.confirmedName != null);
-    return [
-      Text(
-        t(
-          '已核對 ${draft.segmentCount} 段，${draft.shopCount} 個目的地。可再拍 ${draft.remainingViews} 張。',
-          '${draft.segmentCount} verified passages, ${draft.shopCount} destinations. Room for ${draft.remainingViews} more views.',
-        ),
-      ),
-      for (final lift in draft.lifts)
-        Text(
-          lift.exitId == null
-              ? t(
-                  '${lift.group} 未配對，只存草稿。',
-                  '${lift.group} unpaired. Draft only.',
-                )
-              : t(
-                  '${lift.group} 由 ${draft.floorLabel(lift.waitId)} 到 ${draft.floorLabel(lift.exitId!)}',
-                  '${lift.group} from ${draft.floorLabel(lift.waitId)} to ${draft.floorLabel(lift.exitId!)}',
-                ),
-        ),
-      for (final exit in draft.exits)
-        if (draft.node(exit.gateStartId) case final gate?)
-          Text(
-            t('已核實戶外出口：${gate.name}', 'Verified outdoor exit: ${gate.name}'),
-          ),
-      for (final key in draft.unfinished.keys)
+    return (
+      details: [
         Text(
           t(
-            '${draft.node(key)!.name} 有未完成草稿，唔會用嚟帶路。',
-            'Unfinished passage at ${draft.node(key)!.name}. Excluded from guidance.',
+            '已核對 ${draft.segmentCount} 段，${draft.shopCount} 個目的地。可再拍 ${draft.remainingViews} 張。',
+            '${draft.segmentCount} verified passages, ${draft.shopCount} destinations. Room for ${draft.remainingViews} more views.',
           ),
         ),
-      if (readyToSave)
-        Text(t('店招已覆核，可以儲存路網。', 'Signs are ready. You can save the map.')),
-      for (final sign in signs)
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                ExcludeSemantics(
-                  child: Image.memory(sign.capture.frame.bytes, height: 110),
-                ),
-                Text(
-                  sign.confirmedName != null
-                      ? t(
-                          '已核對店名 ${sign.suggestion}',
-                          'Confirmed name ${sign.suggestion}',
-                        )
-                      : sign.suggestion.isEmpty
-                      ? t('未讀到文字，可補店名。', 'Enter a name for the sign.')
-                      : t(
-                          '相機讀到 ${sign.suggestion}',
-                          'Camera read ${sign.suggestion}',
-                        ),
-                ),
-                _button(
-                  sign.confirmedName == null ? '覆核店名' : '修改店名',
-                  sign.confirmedName == null
-                      ? 'Review sign name'
-                      : 'Edit sign name',
-                  () => _reviewSign(sign),
-                ),
-                _button(
-                  '略過店招',
-                  'Skip sign',
-                  () => _act(() => draft.reviewSign(sign.id, null)),
-                ),
-              ],
-            ),
-          ),
-        ),
-      _button(
-        '儲存路網',
-        'Save map',
-        readyToSave ? () => _act(_saveRecording) : null,
-        filled: true,
-      ),
-      _button(
-        '返回錄路',
-        'Back to recording',
-        () => setState(() => _reviewing = false),
-      ),
-    ];
-  }
-
-  Widget _body() {
-    final controls = Column(
-      children: [
-        SizedBox(
-          height: 4,
-          child: _busy ? const LinearProgressIndicator() : null,
-        ),
-        Expanded(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (_notice != null)
-                  Semantics(liveRegion: true, child: Text(_notice!)),
-                if (_reviewing)
-                  ..._review()
-                else
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: 8,
-                    children: _recording(),
+        for (final lift in draft.lifts)
+          Text(
+            lift.exitId == null
+                ? t(
+                    '${lift.group} 未配對，只存草稿。',
+                    '${lift.group} unpaired. Draft only.',
+                  )
+                : t(
+                    '${lift.group} 由 ${draft.floorLabel(lift.waitId)} 到 ${draft.floorLabel(lift.exitId!)}',
+                    '${lift.group} from ${draft.floorLabel(lift.waitId)} to ${draft.floorLabel(lift.exitId!)}',
                   ),
-              ],
+          ),
+        for (final exit in draft.exits)
+          if (draft.node(exit.gateStartId) case final gate?)
+            Text(
+              t('已核實戶外出口：${gate.name}', 'Verified outdoor exit: ${gate.name}'),
+            ),
+        for (final key in draft.unfinished.keys)
+          Text(
+            t(
+              '${draft.node(key)!.name} 有未完成草稿，唔會用嚟帶路。',
+              'Unfinished passage at ${draft.node(key)!.name}. Excluded from guidance.',
             ),
           ),
+        if (readyToSave)
+          Text(t('店招已覆核，可以儲存路網。', 'Signs are ready. You can save the map.')),
+        for (final sign in signs)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  ExcludeSemantics(
+                    child: Image.memory(sign.capture.frame.bytes, height: 110),
+                  ),
+                  Text(
+                    sign.confirmedName != null
+                        ? t(
+                            '已核對店名 ${sign.suggestion}',
+                            'Confirmed name ${sign.suggestion}',
+                          )
+                        : sign.suggestion.isEmpty
+                        ? t('未讀到文字，可補店名。', 'Enter a name for the sign.')
+                        : t(
+                            '相機讀到 ${sign.suggestion}',
+                            'Camera read ${sign.suggestion}',
+                          ),
+                  ),
+                  _button(
+                    sign.confirmedName == null ? '覆核店名' : '修改店名',
+                    sign.confirmedName == null
+                        ? 'Review sign name'
+                        : 'Edit sign name',
+                    () => _reviewSign(sign),
+                  ),
+                  _button(
+                    '略過店招',
+                    'Skip sign',
+                    () => _act(() => draft.reviewSign(sign.id, null)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+      actions: [
+        _button(
+          '儲存路網',
+          'Save map',
+          readyToSave ? () => _act(_saveRecording) : null,
+          filled: true,
+        ),
+        _button(
+          '返回錄路',
+          'Back to recording',
+          () => setState(() => _reviewing = false),
         ),
       ],
     );
-    if (_reviewing || !_camera.running) return controls;
+  }
+
+  Widget _body() {
+    final parts = _reviewing ? _review() : _recording();
     return LayoutBuilder(
-      builder: (context, constraints) {
-        final height = constraints.maxHeight;
-        final largeText = MediaQuery.textScalerOf(context).scale(16) > 22;
-        final fraction = largeText ? 0.45 : 0.65;
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-              child: MallPreview(
-                key: const ValueKey('mall-record-preview'),
-                height: ((height - 8) * fraction).clamp(0.0, height),
-                builder: widget.previewBuilder,
+      builder: (context, body) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            height: 4,
+            child: _busy ? const LinearProgressIndicator() : null,
+          ),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final preview = !_reviewing && _camera.running;
+                final compact =
+                    MediaQuery.textScalerOf(context).scale(16) > 22 ||
+                    body.maxWidth < 360;
+                // Keep the familiar camera-first layout when room permits;
+                // reserve the fixed dock first, then shrink the preview so
+                // the details can still scroll independently.
+                final previewHeight = (body.maxHeight * (compact ? .43 : .65))
+                    .clamp(
+                      0.0,
+                      (constraints.maxHeight - 72).clamp(
+                        0.0,
+                        constraints.maxHeight,
+                      ),
+                    );
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (preview && previewHeight >= 48)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+                        child: MallPreview(
+                          key: const ValueKey('mall-record-preview'),
+                          height: previewHeight,
+                          builder: widget.previewBuilder,
+                        ),
+                      ),
+                    Expanded(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          spacing: 8,
+                          children: [
+                            if (_notice != null)
+                              Semantics(
+                                liveRegion: true,
+                                child: Text(_notice!),
+                              ),
+                            ...parts.details,
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+          Material(
+            key: const ValueKey('mall-record-action-dock'),
+            color: Theme.of(context).colorScheme.surface,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 4,
+                children: parts.actions,
               ),
             ),
-            Expanded(child: controls),
-          ],
-        );
-      },
+          ),
+        ],
+      ),
     );
   }
 

@@ -10,6 +10,7 @@ import 'package:pathguide/tts/speech_coordinator.dart';
 import 'package:pathguide/ui/guide_scene_action.dart';
 
 import 'support/fake_menu.dart';
+import 'support/g15_capture.dart';
 
 class _NoRequests implements SceneBackend {
   int calls = 0;
@@ -73,6 +74,47 @@ void main() {
     expect(objectSpeech.last, isTrue);
     expect(backend.calls, 0);
     await tester.pumpWidget(const SizedBox());
+    await updates.close();
+  });
+  testWidgets('disabled scene has truthful label and never configures camera', (
+    t,
+  ) async {
+    final updates = StreamController<LiveSceneUpdate>.broadcast();
+    final toggles = <bool>[];
+    final theme = await g15CaptureTheme(t);
+    final handle = t.ensureSemantics();
+    await t.pumpWidget(
+      MaterialApp(
+        theme: theme,
+        home: Scaffold(
+          body: GuideSceneAction(
+            settings: AppSettings.memory(),
+            voice: SpeechCoordinator(MenuTestSpeaker()),
+            taskCurrent: () => true,
+            allowObjects: (_) {},
+            input: (
+              identity: Object(),
+              updates: updates.stream,
+              configure: (bool value) async {
+                toggles.add(value);
+                return true;
+              },
+              capture: () async => null as Uint8List?,
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('場景關閉'), findsOneWidget);
+    expect(
+      t.getSemantics(find.bySemanticsLabel('場景描述')).getSemanticsData().hint,
+      contains('未啟用'),
+    );
+    expect(t.widget<IconButton>(find.byType(IconButton)).onPressed, isNull);
+    expect(toggles, isEmpty);
+    handle.dispose();
+    await t.pumpWidget(const SizedBox());
     await updates.close();
   });
 }

@@ -3,6 +3,8 @@ import 'dart:async';
 import '../ui/guide_live_question.dart';
 import '../ui/app_theme.dart';
 import '../ui/guide_design.dart';
+import '../ui/guide_start_action.dart';
+import '../ui/guide_recognition_status.dart';
 import '../ui/guide_reading.dart';
 
 import 'package:flutter/material.dart';
@@ -428,6 +430,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       final accepted = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
+          scrollable: true,
           title: Text(tr('開啟場景描述？', 'Enable scene descriptions?')),
           content: Text(
             tr(
@@ -437,6 +440,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
           ),
           actions: [
             TextButton(
+              autofocus: true,
               onPressed: () => Navigator.pop(ctx, false),
               child: Text(tr('取消', 'Cancel')),
             ),
@@ -1243,6 +1247,12 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
             )
           : const ColoredBox(color: AppColors.background),
       title: Text(tr('戶外重行', 'Recorded walk')),
+      cameraStatusAction: guideRecognitionRetry(
+        session: _vision,
+        enabled: _recognize,
+        taskActive: _active,
+        language: settings.language,
+      ),
       guidance: Column(
         children: [
           Text(_routeName),
@@ -1292,17 +1302,29 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
             _audioButton(audioMark),
           ListenableBuilder(
             listenable: _vision,
-            builder: (_, _) => switch (_vision.frame) {
-              final frame? => Text(
-                _localized(
-                  resultSummary(
-                    frame.detections,
-                    minScore: settings.speakThreshold,
-                    modelMode: frame.modelMode,
-                  ),
+            builder: (_, _) {
+              final frame = _vision.frame;
+              return GuideRecognitionStatus(
+                phase: guideRecognitionPhase(
+                  _vision,
+                  enabled: _recognize,
+                  taskActive: _active,
+                  supported: _cameraSupported,
                 ),
-              ),
-              null => const SizedBox.shrink(),
+                language: settings.language,
+                detail: _vision.cameraHealthNotice == null
+                    ? null
+                    : _localized(_vision.cameraHealthNotice!),
+                summary: frame == null
+                    ? null
+                    : _localized(
+                        resultSummary(
+                          frame.detections,
+                          minScore: settings.speakThreshold,
+                          modelMode: frame.modelMode,
+                        ),
+                      ),
+              );
             },
           ),
           if (_guideAnswer case final answer? when answer.isCurrent())
@@ -1338,6 +1360,19 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       scene: GuideRoundAction(
         icon: _sceneRequested ? Icons.stop : Icons.center_focus_strong,
         size: GuideActionSize.camera,
+        semanticHint: !_sceneSupported
+            ? tr(
+                '此版本未啟用場景描述。',
+                'Scene descriptions are not enabled in this build.',
+              )
+            : !_sceneRequested && !_vision.ready
+            ? tr('相機尚未就緒。', 'Camera not ready.')
+            : null,
+        visibleLabel: !_sceneSupported
+            ? tr('場景關閉', 'Scene off')
+            : !_sceneRequested && !_vision.ready
+            ? tr('場景未就緒', 'Scene waiting')
+            : null,
         tone: _sceneRequested ? GuideTone.yellow : GuideTone.green,
         label: _sceneRequested
             ? tr('停止描述', 'Stop descriptions')
@@ -1455,6 +1490,17 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
             if (replay != null) PromptSettingsButton(settings: settings),
           ],
         ),
+        bottomNavigationBar: replay == null && _published
+            ? GuideStartAction(
+                key: const ValueKey('recorded-replay-start'),
+                onPressed: _validatingReturn ? null : _begin,
+                label: Text(
+                  _return
+                      ? tr('開始回程', 'Start return')
+                      : tr('開始重行', 'Start replay'),
+                ),
+              )
+            : null,
         body: SafeArea(
           child: ListView(
             padding: const EdgeInsets.all(20),
@@ -1499,15 +1545,6 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                       '回程核對已改變或無法確認，請返回路線列表重新選擇。',
                       'Return approval changed or could not be verified. Return to the route list and select again.',
                     ),
-                  ),
-                ),
-              if (replay == null && _published)
-                FilledButton(
-                  onPressed: _validatingReturn ? null : _begin,
-                  child: Text(
-                    _return
-                        ? tr('開始回程', 'Start return')
-                        : tr('開始重行', 'Start replay'),
                   ),
                 ),
               if (replay == null && _showStartNotes) _startClues(),

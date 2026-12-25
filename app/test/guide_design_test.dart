@@ -3,6 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/ui/app_theme.dart';
 import 'package:pathguide/ui/guide_design.dart';
 
+import 'support/g15_capture.dart';
+
 void main() {
   test('specified palette retains strong action and body contrast', () {
     double contrast(Color a, Color b) {
@@ -129,19 +131,23 @@ void main() {
         traversal,
         containsAllInOrder([
           '戶外導航',
-          if (large) ...['求助', '結束'],
           '先停低，正重新定位',
-          if (!large) ...['重聽', '暫停'],
+          '重聽',
+          '暫停',
           '問一下',
           '場景描述',
-          if (large) ...['重聽', '暫停'],
           '更多',
-          if (!large) ...['求助', '結束'],
+          '求助',
+          '結束',
         ]),
       );
 
       final question = find.byTooltip('問一下');
-      if (large) await tester.ensureVisible(question);
+      for (final label in ['結束', '求助', '重聽', '暫停', '問一下', '場景描述', '更多']) {
+        final control = find.byTooltip(label);
+        expect(control.hitTestable(), findsOneWidget);
+        expect(tester.getSize(control).shortestSide, greaterThanOrEqualTo(48));
+      }
       expect(question.hitTestable(), findsOneWidget);
       if (!large) {
         expect(tester.getCenter(question).dy, inInclusiveRange(540, 700));
@@ -153,6 +159,194 @@ void main() {
       expect(tester.takeException(), isNull);
       handle.dispose();
     });
+  }
+
+  for (final compact in [false, true]) {
+    for (final english in [false, true]) {
+      for (final withFeedback in [false, true]) {
+        testWidgets(
+          'all fixed camera controls initially hit-testable: compact=$compact english=$english feedback=$withFeedback',
+          (tester) async {
+            final theme = await g15CaptureTheme(tester) ?? buildAppTheme();
+            final size = compact ? const Size(320, 568) : const Size(430, 932);
+            tester.view.devicePixelRatio = 1;
+            tester.view.physicalSize = size;
+            addTearDown(tester.view.reset);
+            final handle = tester.ensureSemantics();
+            String t(String zh, String en) => english ? en : zh;
+            final labels = [
+              t('確認入口並結束', 'Confirm entrance and end'),
+              t('暫停導航並求助', 'Pause guidance and get help'),
+              t('重聽下一步', 'Repeat next instruction'),
+              t('重新定位並繼續', 'Recheck position and resume'),
+              t('問一下', 'Ask'),
+              t('場景描述', 'Scene descriptions'),
+              t('更多操作', 'More actions'),
+            ];
+            final pressed = <String>[];
+            GuideRoundAction action(
+              int index,
+              GuideActionSize size,
+              IconData icon, {
+              String? visible,
+              GuideTone tone = GuideTone.blue,
+            }) => GuideRoundAction(
+              icon: icon,
+              label: labels[index],
+              visibleLabel: visible,
+              size: size,
+              tone: tone,
+              boldLabel: true,
+              onPressed: () => pressed.add(labels[index]),
+            );
+            final manual = t('我已到達入口', 'I am at the entrance');
+            final feedback = t('記錄回饋', 'Record feedback');
+            final longStatus = List.filled(
+              10,
+              t(
+                '正重新核對位置及面向，請勿繼續行走。',
+                'Checking position and facing. Please stop walking.',
+              ),
+            ).join(' ');
+            await tester.pumpWidget(
+              MaterialApp(
+                debugShowCheckedModeBanner: false,
+                theme: theme,
+                home: Scaffold(
+                  body: MediaQuery(
+                    data: MediaQueryData(
+                      size: size,
+                      textScaler: TextScaler.linear(compact ? 2 : 1),
+                      padding: const EdgeInsets.only(top: 24, bottom: 20),
+                    ),
+                    child: GuideCameraStage(
+                      navigationStyle: true,
+                      preview: const ColoredBox(color: Color(0xff203d46)),
+                      title: GuideRouteHeading(
+                        title: t('戶外導航', 'Outdoor guidance'),
+                        destination: List.filled(
+                          3,
+                          t(
+                            '測試商場三樓目的地',
+                            'Recorded destination in shopping mall',
+                          ),
+                        ).join(' · '),
+                      ),
+                      guidance: Column(
+                        children: [
+                          GuideStatus(
+                            message: longStatus,
+                            icon: Icons.location_searching,
+                            navigationCard: true,
+                          ),
+                          OutlinedButton(
+                            onPressed: () => pressed.add(manual),
+                            child: Text(manual),
+                          ),
+                          Text(longStatus),
+                        ],
+                      ),
+                      statusRibbon: Text(longStatus),
+                      feedback: withFeedback
+                          ? OutlinedButton.icon(
+                              onPressed: () => pressed.add(feedback),
+                              icon: const Icon(Icons.flag_outlined),
+                              label: Text(feedback),
+                            )
+                          : null,
+                      end: action(
+                        0,
+                        GuideActionSize.compact,
+                        Icons.close,
+                        tone: GuideTone.secondary,
+                      ),
+                      help: action(
+                        1,
+                        GuideActionSize.compact,
+                        Icons.phone,
+                        visible: 'SOS',
+                        tone: GuideTone.help,
+                      ),
+                      repeat: action(
+                        2,
+                        GuideActionSize.primary,
+                        Icons.volume_up,
+                      ),
+                      pause: action(
+                        3,
+                        GuideActionSize.primary,
+                        Icons.my_location,
+                        tone: GuideTone.yellow,
+                      ),
+                      question: action(4, GuideActionSize.camera, Icons.mic),
+                      scene: action(
+                        5,
+                        GuideActionSize.camera,
+                        Icons.center_focus_strong,
+                        tone: GuideTone.green,
+                      ),
+                      more: action(
+                        6,
+                        GuideActionSize.primary,
+                        Icons.more_horiz,
+                        tone: GuideTone.guideMore,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+            await tester.pumpAndSettle();
+            expect(tester.takeException(), isNull);
+            final bounds = Rect.fromLTRB(0, 24, size.width, size.height - 20);
+            final rects = <String, Rect>{};
+            for (final label in labels) {
+              final finder = find.byTooltip(label);
+              expect(finder.hitTestable(), findsOneWidget, reason: label);
+              expect(
+                tester.getSize(finder).shortestSide,
+                greaterThanOrEqualTo(48),
+              );
+              expect(find.bySemanticsLabel(label), findsOneWidget);
+              final rect = tester.getRect(finder);
+              expect(bounds.contains(rect.center), isTrue);
+              rects[label] = rect;
+            }
+            for (var i = 0; i < labels.length; i++) {
+              for (var j = i + 1; j < labels.length; j++) {
+                expect(rects[labels[i]]!.overlaps(rects[labels[j]]!), isFalse);
+              }
+            }
+            await captureG15(
+              tester,
+              'u1-controls-${compact ? "compact" : "normal"}-${english ? "en" : "zh"}-${withFeedback ? "feedback" : "no-feedback"}',
+            );
+            final info = find.byKey(const ValueKey('guide-camera-scroll'));
+            await tester.ensureVisible(find.text(manual));
+            await tester.pumpAndSettle();
+            expect(find.text(manual).hitTestable(), findsOneWidget);
+            await tester.tap(find.text(manual));
+            expect(pressed, contains(manual));
+            if (withFeedback) {
+              await tester.ensureVisible(find.text(feedback));
+              await tester.pumpAndSettle();
+              expect(find.text(feedback).hitTestable(), findsOneWidget);
+            }
+            await tester.drag(info, const Offset(0, -160));
+            await tester.pumpAndSettle();
+            for (final label in labels) {
+              final finder = find.byTooltip(label);
+              expect(finder.hitTestable(), findsOneWidget);
+              expect(tester.getRect(finder), rects[label]);
+              await tester.tap(finder);
+            }
+            expect(pressed, containsAll(labels));
+            expect(tester.takeException(), isNull);
+            handle.dispose();
+          },
+        );
+      }
+    }
   }
 
   testWidgets('shortcut bar exposes only three prepared entries and more', (

@@ -402,10 +402,19 @@ void main() {
       expect(find.textContaining('補錄缺段屬自選'), findsOneWidget);
       await captureG15(t, 'g19-recording-review-fixture');
       final name = find.byType(TextField);
+      expect(find.text('保存路線').hitTestable(), findsOneWidget);
+      expect(find.text('部分路線有缺口，缺口內沒有錄路方向。').hitTestable(), findsOneWidget);
+      if (name.evaluate().isEmpty) {
+        await t.scrollUntilVisible(
+          name,
+          120,
+          scrollable: find.byType(Scrollable).first,
+        );
+      }
       await t.ensureVisible(name);
       await t.enterText(name, '可用部分路段');
       final save = find.text('保存路線');
-      await t.ensureVisible(save);
+      expect(save.hitTestable(), findsOneWidget);
       await t.tap(save);
       await t.pumpAndSettle();
       expect(store.snapshot!.document.outdoor!.toMap(), overview.track.toMap());

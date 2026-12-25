@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../ui/guide_design.dart';
+import '../ui/guide_start_action.dart';
 import '../ui/saved_route_actions.dart';
 
 import '../route_memory/route_package.dart';
@@ -1407,6 +1408,21 @@ class _MallSearchPageState extends State<_MallSearchPage> {
     final results = _map.search(_query);
     return Scaffold(
       appBar: AppBar(title: Text(_map.name)),
+      bottomNavigationBar: route != null && shop != null && start != null
+          ? GuideStartAction(
+              key: const ValueKey('indoor-preview-start'),
+              onPressed: _checkingMap || _mapUnavailable
+                  ? null
+                  : () => _guide(shop),
+              label: Text(
+                widget.planning
+                    ? t('選用這段室內路線', 'Use this indoor route')
+                    : doorCheck
+                    ? t('核對店門位置', 'Verify shop entrance')
+                    : t('開始導航', 'Start guidance'),
+              ),
+            )
+          : null,
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.all(16),
@@ -1575,18 +1591,6 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                     'Take lift ${lift.group} to ${_map.floors[shop.floorId]!.label}. Floor and facing will be checked automatically.',
                   ),
                 ),
-              FilledButton(
-                onPressed: _checkingMap || _mapUnavailable
-                    ? null
-                    : () => _guide(shop),
-                child: Text(
-                  widget.planning
-                      ? t('選用這段室內路線', 'Use this indoor route')
-                      : doorCheck
-                      ? t('核對店門位置', 'Verify shop entrance')
-                      : t('開始導航', 'Start guidance'),
-                ),
-              ),
               if (!widget.planning && !widget.management)
                 TextButton(
                   onPressed: () async {

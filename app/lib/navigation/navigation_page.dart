@@ -11,6 +11,8 @@ import '../ui/guide_live_question.dart';
 import '../ui/guide_scene_action.dart';
 import '../ui/app_theme.dart';
 import '../ui/guide_design.dart';
+import '../ui/guide_start_action.dart';
+import '../ui/guide_recognition_status.dart';
 import '../ui/guide_reading.dart';
 
 import 'dart:io' show Platform;
@@ -1790,7 +1792,37 @@ class _NavigationPageState extends State<NavigationPage>
       textAlign: TextAlign.center,
     );
     final result = _recognition.ready ? _recognition.frame : null;
-    final healthNotice = _recognition.cameraHealthNotice;
+    final taskActive = nav.walkingTask && !_blocked;
+    final cameraStarting =
+        camera != null &&
+        [
+          RouteCaptureStatus.starting,
+          RouteCaptureStatus.stopping,
+        ].contains(camera.status);
+    final cameraStatus = camera == null
+        ? null
+        : mallCameraStatus(widget.settings, camera.status);
+    final cameraFailure = camera != null && !camera.running && !cameraStarting
+        ? cameraStatus ??
+              _text('未能開啟相機，請重試。', 'Cannot start the camera. Retry.')
+        : null;
+    final phase = guideRecognitionPhase(
+      _recognition,
+      enabled: _recognize,
+      taskActive: taskActive,
+      supported:
+          widget.visionFactory != null ||
+          (!kIsWeb && (Platform.isIOS || Platform.isAndroid)),
+      routeViewBlocked: camera?.viewBlocked == true,
+      routeCameraStarting: cameraStarting,
+      routeCameraFailure: cameraFailure,
+    );
+    final canRetryCamera =
+        taskActive &&
+        camera != null &&
+        !camera.running &&
+        !cameraStarting &&
+        _target != null;
     return GuideCameraStage(
       feedback: widget.settings.feedbackEnabled
           ? CaptureFeedbackButton(trace: _feedback)
@@ -1800,17 +1832,50 @@ class _NavigationPageState extends State<NavigationPage>
         title: _text('戶外導航', 'Outdoor guidance'),
         destination: nav.destination?.name,
       ),
-      statusRibbon: healthNotice != null
-          ? AppText(healthNotice, textAlign: TextAlign.center)
-          : result == null
-          ? location
-          : AppText(
-              resultSummary(
-                result.detections,
-                minScore: widget.settings.speakThreshold,
-                modelMode: result.modelMode,
+      statusRibbon: GuideRecognitionStatus(
+        phase: phase,
+        language: widget.settings.language,
+        sharedRouteCameraRunning: camera?.running == true,
+        detail:
+            cameraFailure ??
+            cameraStatus ??
+            (_recognition.cameraHealthNotice == null
+                ? null
+                : appText(
+                    _recognition.cameraHealthNotice!,
+                    widget.settings.language,
+                  )),
+        summary: result == null
+            ? null
+            : appText(
+                resultSummary(
+                  result.detections,
+                  minScore: widget.settings.speakThreshold,
+                  modelMode: result.modelMode,
+                ),
+                widget.settings.language,
               ),
-              textAlign: TextAlign.center,
+      ),
+      cameraStatusAction: canRetryCamera
+          ? guideCameraRetryButton(
+              language: widget.settings.language,
+              camera: true,
+              stop: camera.status == RouteCaptureStatus.stopUnconfirmed,
+              onPressed: () {
+                if (camera.status == RouteCaptureStatus.stopUnconfirmed) {
+                  unawaited(camera.stop());
+                } else if (_target case final target?) {
+                  unawaited(
+                    camera.start(target.map.id, target.version, walking: true),
+                  );
+                }
+              },
+            )
+          : guideRecognitionRetry(
+              session: _recognition,
+              enabled: _recognize,
+              taskActive: taskActive,
+              language: widget.settings.language,
             ),
       preview: revealCamera
           ? ExcludeSemantics(
@@ -1837,15 +1902,15 @@ class _NavigationPageState extends State<NavigationPage>
             tone: recovery ? GuideTone.yellow : GuideTone.green,
             announce: context.needsLiveRegion,
           ),
-          if (result != null || healthNotice != null) location,
-          if (_linkNotice != null)
-            Semantics(liveRegion: true, child: Text(_linkNotice!)),
           if (_canManuallyCheckGate)
             OutlinedButton(
               key: const ValueKey('manual-entrance-check'),
               onPressed: () => _checkGate(_target!, _gate!, manual: true),
               child: Text(_text('我已到達入口', 'I am at the entrance')),
             ),
+          location,
+          if (_linkNotice != null)
+            Semantics(liveRegion: true, child: Text(_linkNotice!)),
           if (_nav.familiarRecorder case final recorder?)
             Semantics(
               liveRegion: true,
@@ -2255,16 +2320,6 @@ class _NavigationPageState extends State<NavigationPage>
                         ),
                       ),
                     for (final notice in route.notices) Text(notice),
-                    if (!hasTask)
-                      _button(
-                        previewReady ? '開始導航' : '重新取得路線',
-                        !_canChooseDestination
-                            ? null
-                            : previewReady
-                            ? _startLinkedTrip
-                            : nav.retryPreview,
-                        primary: true,
-                      ),
                     (widget.mapBuilder ?? _platform.map)(route, place),
                     if (nav.progress != null && hasTask) ...[
                       AppText(
@@ -2305,17 +2360,6 @@ class _NavigationPageState extends State<NavigationPage>
                                     : null,
                               ),
                         ],
-                      ),
-                  ] else ...[
-                    if (!hasTask)
-                      _button(
-                        previewReady ? '開始導航' : '重新取得路線',
-                        !_canChooseDestination
-                            ? null
-                            : previewReady
-                            ? _startLinkedTrip
-                            : nav.retryPreview,
-                        primary: true,
                       ),
                   ],
                   if (_via == null &&
@@ -2389,6 +2433,16 @@ class _NavigationPageState extends State<NavigationPage>
               ],
             ),
           ),
+          if (place != null && !hasTask)
+            GuideStartAction(
+              key: const ValueKey('outdoor-preview-start'),
+              label: AppText(previewReady ? '開始導航' : '重新取得路線'),
+              onPressed: !_canChooseDestination
+                  ? null
+                  : previewReady
+                  ? _startLinkedTrip
+                  : nav.retryPreview,
+            ),
         ],
       ),
     );

@@ -8,6 +8,7 @@ import 'package:pathguide/vision/vision_source.dart';
 
 import 'navigation_test.dart' as fixture;
 import 'recognition_session_test.dart' as vision;
+import 'support/g15_capture.dart';
 
 void main() {
   testWidgets('navigation owns one camera; pause and background release it', (
@@ -29,6 +30,8 @@ void main() {
     final cameras = <vision.Camera>[];
     await tester.pumpWidget(
       MaterialApp(
+        theme: await g15CaptureTheme(tester),
+        debugShowCheckedModeBanner: false,
         home: Scaffold(
           body: NavigationPage(
             settings: settings,
@@ -58,6 +61,8 @@ void main() {
     await tester.tap(find.text('關閉'));
     await tester.pumpAndSettle();
     expect(cameras.length, 1);
+    expect(find.text('等候最新辨識畫面'), findsOneWidget);
+    await captureG15(tester, 'u2-outdoor-waiting');
     const frame = VisionFrame(
       detections: [Detection(id: 7, score: .95, cx: .5, cy: .5, w: .2, h: .2)],
       inferenceMs: 2,
@@ -67,6 +72,7 @@ void main() {
     cameras.single.events.add(frame);
     await tester.pumpAndSettle();
     expect(speaker.words, isNot(contains('畫面中央，垃圾桶')));
+    expect(find.text('物件辨識運作中'), findsOneWidget);
     await settings.setObjectSpeech(true);
     cameras.single.events.add(frame);
     await tester.pumpAndSettle();
@@ -75,6 +81,12 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();
     expect(speaker.words.last, contains('結果已過期'));
+    expect(find.text('辨識畫面已過期'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('guide-camera-retry')).hitTestable(),
+      findsOneWidget,
+    );
+    await captureG15(tester, 'u2-outdoor-expired');
     await tester.tap(find.text('重播下一步'));
     await tester.pumpAndSettle();
     expect(speaker.words.last, contains('距離下一步'));

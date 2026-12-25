@@ -37,6 +37,23 @@ enum GuideTone {
   };
 }
 
+/// Compact camera controls reserve space for the fixed action dock without
+/// overriding the system text scaler or changing any action semantics.
+class _GuideControlDensity extends InheritedWidget {
+  const _GuideControlDensity({required this.compact, required super.child});
+  final bool compact;
+
+  static bool of(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<_GuideControlDensity>()
+          ?.compact ??
+      false;
+
+  @override
+  bool updateShouldNotify(_GuideControlDensity oldWidget) =>
+      compact != oldWidget.compact;
+}
+
 /// A single accessible target for an icon and its visible label, not two
 /// independently focusable controls. The label can grow below the circle.
 class GuideRoundAction extends StatelessWidget {
@@ -50,31 +67,67 @@ class GuideRoundAction extends StatelessWidget {
     this.selected,
     this.focusNode,
     this.visibleLabel,
+    this.semanticHint,
     this.boldLabel = false,
     this.labelPill = false,
     this.overlayIcon,
+    this.labelFontSize,
   });
 
   final IconData icon;
   final IconData? overlayIcon;
   final String label;
-  final String? visibleLabel;
+  final String? visibleLabel, semanticHint;
   final bool boldLabel, labelPill;
+
+  /// Optional smaller base label for a compact non-camera layout. System text
+  /// scaling is still applied; the full action label remains in semantics.
+  final double? labelFontSize;
   final VoidCallback? onPressed;
   final GuideActionSize size;
   final GuideTone tone;
   final bool? selected;
   final FocusNode? focusNode;
 
+  // Short visible labels keep the dock readable on narrow screens at 2×.
+  // The full label remains on the single button's tooltip and semantics.
+  String _visible(bool compact) =>
+      visibleLabel ??
+      (compact
+          ? switch (label) {
+              'Confirm entrance and finish' ||
+              'Confirm entrance and end' => 'End',
+              'Check entrance or finish' => 'Entry',
+              'Repeat next instruction' || 'Repeat next step' => 'Repeat',
+              'Repeat arrival message' => 'Repeat arrival',
+              'Locate again and resume' ||
+              'Recheck position and resume' ||
+              'Recheck position' ||
+              'Retry location' => 'Locate',
+              'Pause navigation' ||
+              'Pause indoor navigation' ||
+              'Pause recognition' => 'Pause',
+              'Resume navigation' || 'Resume recognition' => 'Resume',
+              'Scene descriptions' => 'Scene',
+              'Stop descriptions' => 'Stop scene',
+              'More actions' => 'More',
+              'Pause guidance and get help' => 'SOS',
+              _ => label,
+            }
+          : label);
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
+      final compact = _GuideControlDensity.of(context);
+      final preferred = compact ? 48.0 : size.diameter;
       final diameter = constraints.hasBoundedWidth
-          ? math.min(size.diameter, constraints.maxWidth)
-          : size.diameter;
+          ? math.min(preferred, constraints.maxWidth)
+          : preferred;
       return Semantics(
         button: true,
         label: label,
+        hint: semanticHint,
         enabled: onPressed != null,
         selected: selected,
         onTap: onPressed,
@@ -110,7 +163,7 @@ class GuideRoundAction extends StatelessWidget {
                 shape: const CircleBorder(),
               ),
             ),
-            const SizedBox(height: 6),
+            SizedBox(height: compact ? 3 : 6),
             GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: onPressed,
@@ -125,19 +178,22 @@ class GuideRoundAction extends StatelessWidget {
                       )
                     : null,
                 child: Text(
-                  visibleLabel ?? label,
+                  _visible(compact),
                   textAlign: TextAlign.center,
                   style: Theme.of(context).textTheme.bodyLarge?.copyWith(
                     fontWeight: boldLabel ? FontWeight.w800 : null,
                     fontSize:
-                        const {
-                          GuideActionSize.hero,
-                          GuideActionSize.homeSecondary,
-                          GuideActionSize.hubSearch,
-                          GuideActionSize.hubIndoor,
-                        }.contains(size)
-                        ? 21
-                        : null,
+                        labelFontSize ??
+                        (compact
+                            ? 12
+                            : const {
+                                GuideActionSize.hero,
+                                GuideActionSize.homeSecondary,
+                                GuideActionSize.hubSearch,
+                                GuideActionSize.hubIndoor,
+                              }.contains(size)
+                            ? 21
+                            : null),
                   ),
                 ),
               ),
@@ -258,9 +314,9 @@ class GuideRouteHeading extends StatelessWidget {
         child: Text(
           title,
           textAlign: TextAlign.center,
-          style: const TextStyle(
+          style: TextStyle(
             color: AppColors.text,
-            fontSize: 24,
+            fontSize: _GuideControlDensity.of(context) ? 13 : 24,
             fontWeight: FontWeight.w800,
             height: 1.12,
           ),
@@ -271,10 +327,10 @@ class GuideRouteHeading extends StatelessWidget {
         Text(
           name,
           textAlign: TextAlign.center,
-          style: const TextStyle(
+          style: TextStyle(
             color: AppColors.textMuted,
             fontWeight: FontWeight.w700,
-            fontSize: 15,
+            fontSize: _GuideControlDensity.of(context) ? 12 : 15,
           ),
         ),
       ],
@@ -299,6 +355,7 @@ class GuideCameraStage extends StatelessWidget {
     this.scene,
     this.navigationStyle = false,
     this.statusRibbon,
+    this.cameraStatusAction,
     this.feedback,
   });
 
@@ -314,6 +371,8 @@ class GuideCameraStage extends StatelessWidget {
   final Widget more;
   final bool navigationStyle;
   final Widget? statusRibbon;
+  // Optional real camera-owner retry remains outside the information scroll.
+  final Widget? cameraStatusAction;
   final Widget? feedback;
 
   @override
@@ -332,25 +391,57 @@ class GuideCameraStage extends StatelessWidget {
               child: widget,
             ),
           );
+          final height = limits.hasBoundedHeight
+              ? limits.maxHeight
+              : MediaQuery.sizeOf(context).height;
+          final compact =
+              height < 580 ||
+              limits.maxWidth < 350 ||
+              MediaQuery.textScalerOf(context).scale(16) > 24;
+          final horizontal = compact
+              ? 8.0
+              : navigationStyle
+              ? 24.0
+              : 12.0;
+
+          // The title alone can scroll when the destination is lengthy.
+          // End and help remain sibling fixed controls, never clipped by it.
           final visibleTitle = Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Flexible(
+              Expanded(
+                flex: compact ? 2 : 1,
                 child: Align(
                   alignment: Alignment.topLeft,
                   child: ordered(10, end),
                 ),
               ),
-              Expanded(flex: 2, child: Center(child: ordered(0, title))),
+              Expanded(
+                flex: compact ? 6 : 2,
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxHeight: compact ? 100 : 132),
+                    child: ordered(
+                      0,
+                      SingleChildScrollView(
+                        key: const ValueKey('guide-title-scroll'),
+                        primary: false,
+                        child: title,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
               if (help != null)
-                Flexible(
+                Expanded(
+                  flex: compact ? 2 : 1,
                   child: Align(
                     alignment: Alignment.topRight,
                     child: ordered(8, help!),
                   ),
                 )
               else
-                const Spacer(),
+                Spacer(flex: compact ? 2 : 1),
             ],
           );
           final primary = Row(
@@ -362,18 +453,9 @@ class GuideCameraStage extends StatelessWidget {
               Expanded(child: Center(child: ordered(7, more))),
             ],
           );
-          final bottom = feedback == null
-              ? primary
-              : Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Center(child: ordered(9, feedback!)),
-                    primary,
-                  ],
-                );
           final sides = Row(
+            key: const ValueKey('guide-secondary-controls'),
             crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               if (question != null)
                 Expanded(
@@ -384,22 +466,46 @@ class GuideCameraStage extends StatelessWidget {
                 )
               else
                 const Spacer(),
-              if (navigationStyle && statusRibbon != null)
+              // The status ribbon is bounded independently on normal screens.
+              // At large text it belongs to the scrollable information region,
+              // so its length cannot squeeze the two fixed side actions.
+              if ((!compact && navigationStyle && statusRibbon != null) ||
+                  cameraStatusAction != null)
                 Flexible(
                   flex: 2,
                   child: Center(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: AppColors.background,
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        child: ordered(2, statusRibbon!),
-                      ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (!compact && navigationStyle && statusRibbon != null)
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: AppColors.background,
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxHeight: 88,
+                                ),
+                                child: ordered(
+                                  2,
+                                  SingleChildScrollView(
+                                    key: const ValueKey('guide-status-scroll'),
+                                    primary: false,
+                                    child: statusRibbon!,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        if (cameraStatusAction != null)
+                          ordered(2.1, cameraStatusAction!),
+                      ],
                     ),
                   ),
                 ),
@@ -409,97 +515,110 @@ class GuideCameraStage extends StatelessWidget {
                     alignment: Alignment.topRight,
                     child: ordered(6, scene!),
                   ),
-                ),
+                )
+              else
+                const Spacer(),
             ],
           );
-          final largeText = MediaQuery.textScalerOf(context).scale(16) > 24;
-          final horizontal = navigationStyle ? 24.0 : 12.0;
-          if (!limits.hasBoundedHeight ||
-              limits.maxHeight < 580 ||
-              largeText ||
-              feedback != null) {
-            return Column(
-              children: [
-                Padding(
-                  padding: EdgeInsets.symmetric(horizontal: horizontal),
-                  child: visibleTitle,
-                ),
-                Expanded(
-                  child: SingleChildScrollView(
-                    key: const ValueKey('guide-camera-scroll'),
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (guidance != null) ...[
-                          const SizedBox(height: 8),
-                          ordered(1, guidance!),
-                        ],
-                        const SizedBox(height: 8),
-                        AspectRatio(
-                          aspectRatio: 1,
-                          child: ordered(11, preview),
+
+          // All camera controls share a fixed foreground layout. Only
+          // informational content can scroll, even if the guidance contains
+          // a long translated message, a manual entry confirmation, or
+          // feedback. The real preview remains mounted behind the viewport.
+          return _GuideControlDensity(
+            compact: compact,
+            child: SizedBox(
+              height: height,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  ordered(11, preview),
+                  const IgnorePointer(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            AppColors.background,
+                            Color(0x00071421),
+                            AppColors.background,
+                          ],
+                          stops: [0, .51, 1],
                         ),
-                        const SizedBox(height: 8),
-                        sides,
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      horizontal,
+                      compact
+                          ? 4
+                          : navigationStyle
+                          ? height * .065
+                          : 8,
+                      horizontal,
+                      compact
+                          ? 6
+                          : navigationStyle
+                          ? height * .10
+                          : 8,
+                    ),
+                    child: Column(
+                      children: [
+                        visibleTitle,
+                        Expanded(
+                          child: ordered(
+                            1,
+                            SingleChildScrollView(
+                              key: const ValueKey('guide-camera-scroll'),
+                              primary: false,
+                              padding: EdgeInsets.only(
+                                top: compact
+                                    ? 6
+                                    : navigationStyle
+                                    ? 30
+                                    : 8,
+                                bottom: 8,
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  if (guidance != null) ordered(1, guidance!),
+                                  if ((compact || !navigationStyle) &&
+                                      statusRibbon != null) ...[
+                                    const SizedBox(height: 8),
+                                    Center(child: ordered(2, statusRibbon!)),
+                                  ],
+                                  if (feedback != null) ...[
+                                    const SizedBox(height: 8),
+                                    Center(child: ordered(9, feedback!)),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (question != null ||
+                            scene != null ||
+                            cameraStatusAction != null ||
+                            (!compact &&
+                                navigationStyle &&
+                                statusRibbon != null))
+                          sides,
+                        SizedBox(
+                          height: compact
+                              ? 6
+                              : (height * (navigationStyle ? .167 : .22) - 112)
+                                    .clamp(12.0, navigationStyle ? 45.0 : 78.0),
+                        ),
+                        primary,
                       ],
                     ),
                   ),
-                ),
-                Padding(padding: const EdgeInsets.all(8), child: bottom),
-              ],
-            );
-          }
-          return Stack(
-            fit: StackFit.expand,
-            children: [
-              ordered(11, preview),
-              const IgnorePointer(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        AppColors.background,
-                        Color(0x00071421),
-                        AppColors.background,
-                      ],
-                      stops: [0, .51, 1],
-                    ),
-                  ),
-                ),
+                ],
               ),
-              Positioned(
-                top: navigationStyle ? limits.maxHeight * .065 : 8,
-                left: horizontal,
-                right: horizontal,
-                child: Column(
-                  children: [
-                    visibleTitle,
-                    if (guidance != null) ...[
-                      SizedBox(height: navigationStyle ? 30 : 8),
-                      ordered(1, guidance!),
-                    ],
-                  ],
-                ),
-              ),
-              Positioned(
-                left: horizontal,
-                right: horizontal,
-                bottom: math.max(
-                  120,
-                  limits.maxHeight * (navigationStyle ? .267 : .22),
-                ),
-                child: sides,
-              ),
-              Positioned(
-                left: horizontal,
-                right: horizontal,
-                bottom: navigationStyle ? limits.maxHeight * .10 : 8,
-                child: bottom,
-              ),
-            ],
+            ),
           );
         },
       ),

@@ -2067,10 +2067,15 @@ void main() {
   testWidgets('camera permission failure exposes explicit retry', (
     tester,
   ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(430, 932);
+    addTearDown(tester.view.reset);
     denyCamera = true;
-    await start(tester);
+    await start(tester, initialSection: AppSection.explore);
     expect(visionCalls.where((c) => c == 'startPreview'), hasLength(1));
     expect(find.text('重新嘗試'), findsOneWidget);
+    expect(find.text('未有相機權限，請檢查設定'), findsOneWidget);
+    await capture(tester, 'u2-standalone-permission');
     expect(find.byType(VisionPreview), findsNothing);
     expect(
       speechCalls.where(
@@ -2082,6 +2087,8 @@ void main() {
     await tester.tap(find.text('重新嘗試'));
     await flushAsync(tester);
     expect(visionCalls.where((c) => c == 'startPreview'), hasLength(2));
+    expect(find.text('等候最新辨識畫面'), findsOneWidget);
+    await capture(tester, 'u2-standalone-waiting');
     expect(find.text('暫停辨識'), findsOneWidget);
     await close(tester);
   });

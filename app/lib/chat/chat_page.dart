@@ -757,10 +757,10 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (!compactKeyboard)
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        if (!compactKeyboard)
                           _action(
                             t('拍攝相片', 'Take photo'),
                             Icons.camera_alt_outlined,
@@ -770,6 +770,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
                             key: const ValueKey('chat-camera'),
                             focusNode: _cameraFocus,
                           ),
+                        if (!compactKeyboard)
                           _action(
                             t('從相簿選取相片', 'Choose photo from library'),
                             Icons.photo_library_outlined,
@@ -779,50 +780,50 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
                             key: const ValueKey('chat-library'),
                             focusNode: _libraryFocus,
                           ),
+                        _action(
+                          _listening
+                              ? t('停止語音輸入', 'Finish dictation')
+                              : t('語音輸入問題', 'Dictate question'),
+                          _listening ? Icons.mic_off : Icons.mic_none,
+                          _listening
+                              ? () => unawaited(
+                                  _chat.finishListening().catchError((_) {}),
+                                )
+                              : _available && _reader.supported
+                              ? () => _voice()
+                              : null,
+                          key: const ValueKey('chat-mic'),
+                        ),
+                        _action(
+                          _reading
+                              ? t('停止朗讀', 'Stop reading')
+                              : _speechTail.isNotEmpty
+                              ? t('繼續朗讀', 'Continue reading')
+                              : t('重聽最新回答', 'Read latest answer'),
+                          _reading
+                              ? Icons.stop_circle_outlined
+                              : Icons.volume_up_outlined,
+                          _reading
+                              ? _stopReading
+                              : _speechTail.isNotEmpty && !busy
+                              ? () => _read(
+                                  _speechTail.first,
+                                  remaining: _speechTail,
+                                )
+                              : answer != null && !busy
+                              ? () => _read(answer.text)
+                              : null,
+                          key: const ValueKey('chat-speech'),
+                        ),
+                        if (busy)
                           _action(
-                            _listening
-                                ? t('停止語音輸入', 'Finish dictation')
-                                : t('語音輸入問題', 'Dictate question'),
-                            _listening ? Icons.mic_off : Icons.mic_none,
-                            _listening
-                                ? () => unawaited(
-                                    _chat.finishListening().catchError((_) {}),
-                                  )
-                                : _available && _reader.supported
-                                ? () => _voice()
-                                : null,
-                            key: const ValueKey('chat-mic'),
+                            t('取消目前操作', 'Cancel current operation'),
+                            Icons.close,
+                            _cancel,
+                            key: const ValueKey('chat-cancel'),
                           ),
-                          _action(
-                            _reading
-                                ? t('停止朗讀', 'Stop reading')
-                                : _speechTail.isNotEmpty
-                                ? t('繼續朗讀', 'Continue reading')
-                                : t('重聽最新回答', 'Read latest answer'),
-                            _reading
-                                ? Icons.stop_circle_outlined
-                                : Icons.volume_up_outlined,
-                            _reading
-                                ? _stopReading
-                                : _speechTail.isNotEmpty && !busy
-                                ? () => _read(
-                                    _speechTail.first,
-                                    remaining: _speechTail,
-                                  )
-                                : answer != null && !busy
-                                ? () => _read(answer.text)
-                                : null,
-                            key: const ValueKey('chat-speech'),
-                          ),
-                          if (busy)
-                            _action(
-                              t('取消目前操作', 'Cancel current operation'),
-                              Icons.close,
-                              _cancel,
-                              key: const ValueKey('chat-cancel'),
-                            ),
-                        ],
-                      ),
+                      ],
+                    ),
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
