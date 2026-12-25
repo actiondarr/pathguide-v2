@@ -255,6 +255,9 @@ class RouteObservationSource {
     required String routeId,
     required int routeVersion,
     bool trackWalking = false,
+    // Candidate recording uses the existing view-health monitor only; it
+    // never starts the walking/pedometer or object recognition feed.
+    bool monitorHealth = false,
   }) async {
     if (!supported) return RouteCaptureStatus.unsupported;
     if (_unconfirmedStop != null || _stopping != null) {
@@ -271,6 +274,7 @@ class RouteObservationSource {
       final value = await _invoke('start', {
         ...current.args(current.startRequest),
         if (trackWalking) 'trackWalking': true,
+        if (monitorHealth) 'monitorHealth': true,
       });
       if (_current != current) return RouteCaptureStatus.paused;
       if (value['status'] == 'running' && !current.matches(value)) {
@@ -388,6 +392,10 @@ class RouteObservationSource {
       return false;
     }
     final id = '${current.id}-${current.generation}-view-${++_request}';
+    // Native age is measured before the response crosses the platform channel.
+    // Conservatively charge the entire local monotonic round trip so a delayed
+    // "clear" header cannot authorize an old view or historical review.
+    final elapsed = Stopwatch()..start();
     try {
       final value = await _invoke('latestObservation', current.args(id));
       if (_current != current ||
@@ -397,6 +405,9 @@ class RouteObservationSource {
       }
       final latest = Map<String, Object?>.from(value['header'] as Map);
       return _validHeader(latest, current, id) &&
+          (latest['ageMs'] as num).toDouble() +
+                  elapsed.elapsedMicroseconds / 1000 <=
+              1000 &&
           latest['clockEpoch'] == old['clockEpoch'] &&
           latest['viewEpoch'] == view &&
           (latest['sequence'] as int) >= sequence &&

@@ -9,6 +9,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../mall/mall_map.dart';
 import '../outdoor_routes/outdoor_track.dart';
 import '../serial_queue.dart';
 import 'route_package.dart';
@@ -145,7 +146,9 @@ class EncryptedRouteStore {
                 ? DeviceRouteKeyVault.outdoor()
                 : DeviceRouteKeyVault()),
         limits ??
-            (outdoor
+            (mall
+                ? const RouteStoreLimits(viewsPerRoute: MallMap.maxReferences)
+                : outdoor
                 ? const RouteStoreLimits(documentBytes: 512 * 1024)
                 : const RouteStoreLimits()),
         checkpoint,
@@ -343,7 +346,11 @@ class EncryptedRouteStore {
           final media = info.value['media'];
           if (media != null) {
             if (media is! Map ||
-                media.length > 2 * RouteMediaBounds.viewsPerRoute) {
+                media.length >
+                    2 *
+                        (_mall
+                            ? MallMap.maxReferences
+                            : RouteMediaBounds.viewsPerRoute)) {
               throw const FormatException();
             }
             for (final blob in media.entries) {
@@ -850,7 +857,10 @@ class EncryptedRouteStore {
       for (final v in document.views) {
         perNode[v.nodeId] = (perNode[v.nodeId] ?? 0) + 1;
       }
-      if (document.views.length > limits.viewsPerRoute ||
+      final maxViews = _mall && document.source == RouteContentSource.mall
+          ? MallMap.maxReferences
+          : RouteMediaBounds.viewsPerRoute;
+      if (document.views.length > min(limits.viewsPerRoute, maxViews) ||
           perNode.values.any((n) => n > limits.viewsPerNode)) {
         throw const RouteStoreFailure(RouteProblem.capacity);
       }

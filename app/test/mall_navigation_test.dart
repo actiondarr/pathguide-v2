@@ -279,8 +279,19 @@ void main() {
       replay.see(fork.book.endViewId, 11);
       expect(nav.lastConfirmed?.name, 'KFC 分叉');
       expect(nav.cue.kind, MallCueKind.passageClosed);
-      replay.see(fork.corridor.endViewId, 11);
-      replay.see(fork.corridor.endViewId, 11);
+      // Closure replans only after fresh stationary aligned anchor proof.
+      replay.see(
+        fork.corridor.endViewId,
+        11,
+        aligned: true,
+        stationarySample: 1,
+      );
+      replay.see(
+        fork.corridor.endViewId,
+        11,
+        aligned: true,
+        stationarySample: 2,
+      );
       replay.see(fork.glasses.approachViewId, 14);
       expect(nav.cue.kind, MallCueKind.prepareTurn);
       expect(nav.cue.direction, MallDirection.left);

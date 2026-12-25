@@ -31,18 +31,19 @@ class MallDestination {
           (gate.accuracy <= 5 ? 0 : 1);
     }
 
-    int complexity(MallGate g) {
+    (int, int) complexity(MallGate g) {
       final path = map.itinerary(g.startId, shop.id);
-      if (path == null) return 0;
-      return path.before.length +
-          path.after.length +
-          (path.lift == null ? 0 : 1);
+      if (path == null) return (0, 0);
+      return (path.liftLegs.length, path.walkingSegments.length);
     }
 
     candidates.sort((a, b) {
       final order = rank(a).compareTo(rank(b));
       if (order != 0) return order;
-      final steps = complexity(a).compareTo(complexity(b));
+      final first = complexity(a), second = complexity(b);
+      final rides = first.$1.compareTo(second.$1);
+      if (rides != 0) return rides;
+      final steps = first.$2.compareTo(second.$2);
       if (steps != 0) return steps;
       return distances[a.startId]!.compareTo(distances[b.startId]!);
     });

@@ -149,6 +149,12 @@ void main() {
       await waitFor(tester, recent);
       await tapLabel(tester, '書店 · 第二商場 · 二樓');
       await waitFor(tester, find.text('開始導航'));
+      expect(find.text('目的地：書店 · 二樓'), findsOneWidget);
+      expect(find.text('唯一已錄步行起點'), findsNothing);
+      expect(find.byType(MallGuidancePage), findsNothing);
+      // The known-start alternative keeps the previous sole-start compact
+      // confirmation and explicit door-only check.
+      await tapLabel(tester, '使用已知起點');
       expect(find.text('去書店嘅路線已計好。'), findsOneWidget);
       expect(find.text('唯一已錄步行起點'), findsOneWidget);
       expect(find.byType(DropdownButtonFormField<String>), findsNothing);
@@ -189,6 +195,10 @@ void main() {
       expect(find.textContaining('第二商場入口'), findsNothing);
       await captureG15(tester, 'g24-indoor-familiar-selected-map');
       await tapLabel(tester, '收藏：書店 · 地下');
+      await waitFor(tester, find.text('開始導航'));
+      expect(find.byType(DropdownButtonFormField<String>), findsNothing);
+      expect(find.byType(MallGuidancePage), findsNothing);
+      await tapLabel(tester, '使用已知起點');
       await waitFor(tester, find.text('請選擇實際出發位置'));
       expect(find.text('開始導航'), findsNothing);
       await captureG15(tester, 'g111-indoor-multiple-starts');
@@ -307,6 +317,19 @@ void main() {
         );
         expect(tester.takeException(), isNull);
         await tapLabel(tester, '書店 · 測試商場 · 地下');
+        final autoStart = find.text(
+          language == AppLanguage.chinese ? '開始導航' : 'Start guidance',
+        );
+        await waitFor(tester, autoStart);
+        expect(autoStart.hitTestable(), findsOneWidget);
+        expect(find.byType(DropdownButtonFormField<String>), findsNothing);
+        expect(find.byType(MallGuidancePage), findsNothing);
+        await tapLabel(
+          tester,
+          language == AppLanguage.chinese
+              ? '使用已知起點'
+              : 'Use a recorded starting point',
+        );
         await waitFor(
           tester,
           find.text(

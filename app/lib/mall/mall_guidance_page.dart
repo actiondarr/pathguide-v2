@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import '../ui/guide_live_question.dart';
 import '../ui/guide_scene_action.dart';
@@ -32,6 +33,7 @@ import 'mall_camera.dart';
 import 'mall_map.dart';
 import 'mall_return_page.dart';
 import 'mall_navigation.dart';
+import 'mall_initial_localizer.dart';
 import 'mall_recording.dart';
 import 'mall_store.dart';
 import 'mall_widgets.dart';
@@ -48,12 +50,17 @@ class MallGuidancePage extends StatefulWidget {
     this.onExitVerified,
     this.previewBuilder,
     this.recognize = true,
+    this.automaticStart = false,
     this.visionFactory,
     this.sharedCamera,
     this.onEntranceVerified,
     this.onFinished,
   }) : assert((shopId == null) != (exitId == null)),
-       assert(exitId == null || onExitVerified != null);
+       assert(exitId == null || onExitVerified != null),
+       assert(
+         !automaticStart ||
+             (shopId != null && exitId == null && onEntranceVerified == null),
+       );
 
   final AppSettings settings;
   final MallStore store;
@@ -67,6 +74,7 @@ class MallGuidancePage extends StatefulWidget {
   onExitVerified;
   final WidgetBuilder? previewBuilder;
   final bool recognize;
+  final bool automaticStart;
   final MallCamera? sharedCamera;
   final VoidCallback? onEntranceVerified, onFinished;
   final VisionSource Function(RouteObjectFeed)? visionFactory;
@@ -78,7 +86,7 @@ class MallGuidancePage extends StatefulWidget {
 class _MallGuidancePageState extends State<MallGuidancePage>
     with WidgetsBindingObserver, RouteSpeech<MallGuidancePage> {
   late final MallSavedMap _saved = widget.saved;
-  late final _navigation = MallNavigation(
+  late MallNavigation _navigation = MallNavigation(
     _saved.map,
     startId: widget.startId,
     verifyEntrance: widget.onEntranceVerified != null,
@@ -86,6 +94,10 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     exitId: widget.exitId,
   );
   late final _camera = widget.sharedCamera ?? MallCamera();
+  late bool _autoSeeking = widget.automaticStart;
+  MallInitialLocalizer? _initialLocator;
+  String? _autoNotice, _replanNotice;
+  bool _choosingAnchor = false, _choosingDestination = false;
   late final _feedback = FeedbackTrace(settings, 'indoorNavigation');
   bool _entered = false, _invalidRoute = false;
   bool _startAnnounced = false;
@@ -263,6 +275,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       !_ending &&
       !_exitTransferring &&
       !_planningReturn &&
+      !_choosingAnchor &&
+      !_choosingDestination &&
       _foreground;
   AppSettings get settings => widget.settings;
   bool get _outward => widget.exitId != null;
@@ -272,10 +286,10 @@ class _MallGuidancePageState extends State<MallGuidancePage>
           '出口：${_saved.map.exitName(widget.exitId!)!}',
           'Exit: ${_saved.map.exitName(widget.exitId!)!}',
         )
-      : _saved.map.shops[widget.shopId]!.name;
+      : _saved.map.shops[_navigation.shopId]!.name;
   String get _destinationFloor => _outward
       ? _saved.map.anchorNode(_exit!.arrivalSegmentId)!.floorId
-      : _saved.map.shops[widget.shopId]!.floorId;
+      : _saved.map.shops[_navigation.shopId]!.floorId;
   bool _exitTransferring = false;
   String? _exitNotice;
   String t(String zh, String en) => mallText(settings, zh, en);
@@ -292,7 +306,13 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       for (final id in _navigation.referenceIds)
         id: _saved.media[features[id]]!,
     };
+    if (_autoSeeking) _initialLocator = MallInitialLocalizer(_saved.map);
     final doorViews = {
+      for (final anchor in {
+        ..._saved.map.starts.keys,
+        ..._saved.map.segments.keys,
+      })
+        _saved.map.anchorView(anchor)!,
       if (widget.onEntranceVerified != null || _outward)
         _saved.map.anchorView(widget.startId)!,
       for (final lift in _saved.map.lifts.values)
@@ -350,20 +370,28 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     }
     _wasRunning = true;
     _syncVision();
-    _navigation.seekPosition(restartCamera: true, now: _camera.now);
+    _seekPosition(restartCamera: true);
     _walkingStatus = null;
     _refresh(force: true);
+  }
+
+  void _seekPosition({bool restartCamera = false}) {
+    _initialLocator?.reset();
+    _autoNotice = null;
+    _navigation.seekPosition(restartCamera: restartCamera, now: _camera.now);
   }
 
   void _cameraChanged() {
     if (!mounted) return;
     _feedback.cameraState(_diagnosticCameraState);
     if (_wasRunning && !_camera.running && !_ending) {
+      _initialLocator?.reset();
       _navigation.cameraPaused();
       _refresh();
     }
     if (_camera.running && _camera.viewBlocked && !_viewBlocked && !_ending) {
       _viewBlocked = true;
+      _initialLocator?.reset();
       _navigation.cameraPaused();
       unawaited(_voice.stop());
       _refresh(force: true);
@@ -373,7 +401,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         !_ending) {
       _viewBlocked = false;
       // New position/facing evidence must be captured after this recovery.
-      _navigation.seekPosition(now: _camera.now);
+      _seekPosition();
       _refresh(force: true);
     } else if (!_camera.running) {
       _viewBlocked = false;
@@ -388,6 +416,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     if (state == AppLifecycleState.inactive) return;
     _foreground = state == AppLifecycleState.resumed;
     if (!_foreground) {
+      _initialLocator?.reset();
       unawaited(_voice.stop());
       _syncVision();
     }
@@ -421,6 +450,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         !_camera.running ||
         _ending ||
         _exitTransferring ||
+        _choosingAnchor ||
+        _choosingDestination ||
         _invalidRoute) {
       return;
     }
@@ -435,7 +466,10 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         _references,
         entranceImages: _entranceImages,
         hasSigns: _navigation.hasSigns,
-        verifyingFloor: _navigation.checkingLift,
+        verifyingFloor:
+            _navigation.checkingLift ||
+            _navigation.requiresStationaryAnchor ||
+            _autoSeeking,
       );
       if (!mounted || _ending || !_camera.running || result == null) return;
       final previousWarning = _walkingWarning;
@@ -447,7 +481,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         setState(() => _walkingStatus = status);
       }
       if (_walkingWarning != previousWarning) {
-        _navigation.seekPosition(now: _camera.now);
+        _seekPosition();
         _refresh(force: true);
         return;
       }
@@ -487,7 +521,123 @@ class _MallGuidancePageState extends State<MallGuidancePage>
           !_camera.running) {
         return;
       }
+      if (_choosingAnchor ||
+          _choosingDestination ||
+          !_foreground ||
+          _viewBlocked) {
+        return;
+      }
+      if (_autoSeeking) {
+        final located = _initialLocator?.observe(
+          result.observation,
+          now: _camera.now,
+        );
+        if (located == null) return;
+        final generation = _camera.generation;
+        final current = await _mapStillCurrent();
+        if (!mounted ||
+            _ending ||
+            !_foreground ||
+            !_autoSeeking ||
+            _camera.generation != generation ||
+            !_camera.running ||
+            _viewBlocked ||
+            _choosingAnchor ||
+            _choosingDestination) {
+          return;
+        }
+        if (!current) {
+          await _stopForChangedMap();
+          return;
+        }
+        if (!await _camera.observationStillCurrent(
+              result.frame,
+              located.second.capturedAt,
+            ) ||
+            !mounted ||
+            _ending ||
+            !_autoSeeking ||
+            !_foreground ||
+            _viewBlocked ||
+            _camera.generation != generation ||
+            _choosingAnchor ||
+            _choosingDestination ||
+            _camera.now - located.first.capturedAt >
+                MallNavigation.maximumFrameAge) {
+          return;
+        }
+        // Retain only verified legal routes; position is not the destination.
+        if (_saved.map.itinerary(located.anchorId, _navigation.shopId!) ==
+            null) {
+          _autoNotice = t(
+            '已辨認錄製位置，但未有通往目的地嘅已核對路線。可選擇已知起點或請同行者協助。',
+            'Recorded position matched, but no verified route leads to the destination. Choose a recorded starting point or ask a companion.',
+          );
+          _refresh(force: true);
+          return;
+        }
+        final candidate = MallNavigation(
+          _saved.map,
+          startId: located.anchorId,
+          shopId: _navigation.shopId,
+          requireStationaryStart: true,
+        );
+        candidate.observe(located.first, now: _camera.now);
+        candidate.observe(located.second, now: _camera.now);
+        if (!candidate.confirmedStart) return;
+        _navigation = candidate;
+        _autoSeeking = false;
+        _initialLocator = null;
+        _autoNotice = null;
+        _entered = true;
+        _refresh(force: true);
+        return;
+      }
+      if (_navigation.requiresStationaryAnchor) {
+        final generation = _camera.generation;
+        final current = await _mapStillCurrent();
+        if (!mounted ||
+            _ending ||
+            !_foreground ||
+            !_camera.running ||
+            _viewBlocked ||
+            _camera.generation != generation ||
+            _choosingAnchor ||
+            _choosingDestination) {
+          return;
+        }
+        if (!current) {
+          await _stopForChangedMap();
+          return;
+        }
+        if (!await _camera.observationStillCurrent(
+              result.frame,
+              result.observation.capturedAt,
+            ) ||
+            !mounted ||
+            _ending ||
+            !_foreground ||
+            _camera.generation != generation ||
+            _choosingAnchor ||
+            _choosingDestination) {
+          return;
+        }
+      }
+      final oldShop = _navigation.shopId;
       _navigation.observe(result.observation, now: _camera.now);
+      if (!_navigation.requiresStationaryAnchor) _replanNotice = null;
+      if (oldShop != _navigation.shopId) {
+        _startAnnounced = false;
+        _pendingStartSpeech = null;
+        _replanNotice = null;
+        if (_navigation.shopId case final shop?) {
+          unawaited(
+            settings.rememberIndoorDestination(
+              jsonEncode([_saved.map.id, shop]),
+            ),
+          );
+        }
+      }
       if (!_entered && _navigation.confirmedStart) {
         _entered = true;
         widget.onEntranceVerified?.call();
@@ -502,6 +652,190 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     } finally {
       _polling = false;
     }
+  }
+
+  Future<bool> _mapStillCurrent() async {
+    try {
+      return await widget.store.isCurrent(_saved);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _stopForChangedMap() async {
+    if (!mounted) return;
+    setState(() => _invalidRoute = true);
+    _initialLocator?.reset();
+    _navigation.cameraPaused();
+    unawaited(_voice.stop());
+    _refresh(force: true);
+    await _camera.stop();
+    if (mounted) unawaited(say(_invalidMessage));
+  }
+
+  Future<String?> _chooseRecordedLocation({
+    required String title,
+    required String explanation,
+    required List<(String, String)> choices,
+  }) => Navigator.of(context).push<String>(
+    MaterialPageRoute<String>(
+      fullscreenDialog: true,
+      builder: (page) => Scaffold(
+        body: SafeArea(
+          child: Column(
+            children: [
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.all(16),
+                  children: [
+                    Semantics(
+                      header: true,
+                      child: Text(
+                        title,
+                        style: Theme.of(page).textTheme.headlineSmall,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(explanation),
+                    for (final (id, label) in choices)
+                      ListTile(
+                        title: Text(label),
+                        onTap: () => Navigator.pop(page, id),
+                      ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.pop(page),
+                    child: Text(t('取消', 'Cancel')),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+
+  Future<void> _chooseKnownAnchor() async {
+    if (!_autoSeeking ||
+        _choosingAnchor ||
+        _ending ||
+        _invalidRoute ||
+        _navigation.shopId == null ||
+        _outward ||
+        widget.onEntranceVerified != null) {
+      return;
+    }
+    final destination = _navigation.shopId!;
+    _initialLocator?.reset();
+    setState(() => _choosingAnchor = true);
+    await _voice.stop();
+    if (!mounted) return;
+    final anchors = _saved.map.startingApproaches
+        .where((anchor) => _saved.map.itinerary(anchor, destination) != null)
+        .toList(growable: false);
+    final chosen = await _chooseRecordedLocation(
+      title: t('選擇已知起點', 'Choose a recorded starting point'),
+      explanation: t(
+        '請同行者核對實際位置同面向；選擇後仍需重新拍攝核對。',
+        'Ask a companion to confirm the actual position and facing. Fresh images are still required.',
+      ),
+      choices: [
+        for (final anchor in anchors)
+          (anchor, mallStartLabel(settings, _saved.map, anchor)),
+      ],
+    );
+    if (!mounted) return;
+    final current = chosen == null || await _mapStillCurrent();
+    if (!mounted) return;
+    setState(() => _choosingAnchor = false);
+    if (!current) {
+      await _stopForChangedMap();
+      return;
+    }
+    if (chosen != null && anchors.contains(chosen) && !_ending && _foreground) {
+      _navigation = MallNavigation(
+        _saved.map,
+        startId: chosen,
+        shopId: destination,
+        requireStationaryStart: true,
+      );
+      _autoSeeking = false;
+      _initialLocator = null;
+    }
+    _seekPosition();
+    _refresh(force: true);
+  }
+
+  bool get _canReplan =>
+      !_outward &&
+      widget.onEntranceVerified == null &&
+      !_autoSeeking &&
+      !_navigation.checkingLift &&
+      _navigation.currentAnchorId != null &&
+      !_ending &&
+      !_invalidRoute &&
+      !_choosingDestination &&
+      !_choosingAnchor;
+
+  Future<void> _changeDestination() async {
+    if (!_canReplan || _navigation.pendingShopId != null) return;
+    final old = _navigation.shopId!;
+    setState(() => _choosingDestination = true);
+    _navigation.cameraPaused();
+    _refresh(force: true);
+    await _voice.stop();
+    if (!mounted) return;
+    final chosen = await _chooseRecordedLocation(
+      title: t('更改目的地', 'Change destination'),
+      explanation: t(
+        '方向已暫停。揀新店舖後要重新核對目前位置；取消則保留原目的地。',
+        'Directions paused. A new destination needs a fresh position check. Cancel to keep your original destination.',
+      ),
+      choices: [
+        for (final shop in _saved.map.shops.values)
+          if (shop.id != old)
+            (
+              shop.id,
+              '${shop.name} · ${_saved.map.floors[shop.floorId]!.label}',
+            ),
+      ],
+    );
+    if (!mounted) return;
+    final current = await _mapStillCurrent();
+    if (!mounted) return;
+    setState(() => _choosingDestination = false);
+    if (!current) {
+      await _stopForChangedMap();
+      return;
+    }
+    if (_ending ||
+        !_foreground ||
+        !_camera.running ||
+        _viewBlocked ||
+        chosen == null) {
+      _navigation.cancelReplan(now: _camera.now);
+      _replanNotice = null;
+    } else if (!_navigation.beginReplan(
+      _navigation.effectiveMap,
+      destinationId: chosen,
+      now: _camera.now,
+    )) {
+      _navigation.cancelReplan(now: _camera.now);
+      _replanNotice = t(
+        '未有去新目的地嘅已核實開放路線。保留原目的地，重新核對位置後先恢復。',
+        'No verified open route to the new destination. Keeping the original destination; rechecking position before resuming.',
+      );
+    } else {
+      _replanNotice = null;
+    }
+    _refresh(force: true);
   }
 
   Future<void> _transferExit(RouteKeyframe frame, Duration capturedAt) async {
@@ -704,9 +1038,14 @@ class _MallGuidancePageState extends State<MallGuidancePage>
           '路網已改變或無法讀取，已停方向。請返回路線選擇再核對返程。',
           'Map changed or unavailable. Directions stopped. Return to route selection and check the return trip.',
         )
-      : t(
+      : widget.onEntranceVerified != null
+      ? t(
           '路網已改變或無法讀取，已停方向。請返回戶外行程重新規劃。',
           'Map changed or unavailable. Directions stopped. Return to the outdoor trip and replan.',
+        )
+      : t(
+          '路網已改變或無法讀取，已停方向。原目的地保留；請返回室內路線選擇，重新核對路網。',
+          'Map changed or unavailable. Directions stopped. Original destination retained; return to indoor route selection and verify the map.',
         );
 
   String _message(MallCue cue) {
@@ -719,18 +1058,50 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       return _walkingWarning!;
     }
     final point = cue.landmark;
-    String startLabel() => mallStartLabel(settings, _saved.map, widget.startId);
+    String startLabel() =>
+        mallStartLabel(settings, _saved.map, _navigation.startId);
+    if (_autoSeeking &&
+        (cue.kind == MallCueKind.seeking ||
+            cue.kind == MallCueKind.alignmentHelp ||
+            cue.kind == MallCueKind.unmapped)) {
+      return _autoNotice ??
+          (cue.kind == MallCueKind.alignmentHelp
+              ? t(
+                  '未核對到已錄位置。請企定、保持鏡頭向前，或者選擇已知起點。',
+                  'Recorded position is not confirmed. Stand still, face forward or choose a known starting point.',
+                )
+              : t(
+                  '正自動核對已錄位置同面向。請企定，保持鏡頭向前。',
+                  'Checking your recorded position and facing. Stand still with the camera facing forward.',
+                ));
+    }
+    if (_replanNotice != null && _navigation.requiresStationaryAnchor) {
+      return _replanNotice!;
+    }
+    if (_navigation.pendingShopId case final pending?) {
+      if (cue.kind != MallCueKind.cameraPaused) {
+        final name = _saved.map.shops[pending]!.name;
+        return t(
+          '暫停方向，正重新核對位置去 $name；確認到可行路線先會更改。',
+          'Directions paused. Rechecking position for $name. Destination changes only after a verified route.',
+        );
+      }
+    }
+    final liftFloor = _navigation.liftTargetFloorId;
+    final liftLabel = liftFloor == null
+        ? t('已錄目的層', 'recorded target floor')
+        : _saved.map.floors[liftFloor]!.label;
     final turn = cue.direction == null
         ? ''
         : mallDirection(settings, cue.direction!);
     return switch (cue.kind) {
       MallCueKind.lift => t(
-        '已到 $point。請搭 ${_navigation.liftGroup} 升降機去 ${_saved.map.floors[_destinationFloor]!.label}。步行提示已停，出𨋢後請企定核對樓層同面向。',
-        'At $point. Take lift ${_navigation.liftGroup} to ${_saved.map.floors[_destinationFloor]!.label}. Walking directions paused. Stand still at the exit for a floor and facing check.',
+        '已到 $point。請搭 ${_navigation.liftGroup} 升降機去 $liftLabel。步行提示已停，出𨋢後請企定核對樓層同面向。',
+        'At $point. Take lift ${_navigation.liftGroup} to $liftLabel. Walking directions paused. Stand still at the exit for a floor and facing check.',
       ),
       MallCueKind.checkExit => t(
-        '未確認 ${_saved.map.floors[_destinationFloor]!.label} 嘅出口同面向。請對準出口樓層標示，方向提示已停。',
-        'Exit and facing on ${_saved.map.floors[_destinationFloor]!.label} unconfirmed. Face the floor sign. Directions paused.',
+        '未確認 $liftLabel 嘅出口同面向。請對準出口樓層標示，方向提示已停。',
+        'Exit and facing on $liftLabel unconfirmed. Face the floor sign. Directions paused.',
       ),
       MallCueKind.cameraPaused => t(
         '方向提示已暫停，相機已中斷。請停低，按「重新定位並繼續」重新開始核對。',
@@ -777,17 +1148,17 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       ),
       MallCueKind.turn => t(
         '到 $point，喺呢度$turn。',
-        'At $point. ${turn.substring(0, 1).toUpperCase()}${turn.substring(1)} here.',
+        'At $point. ${turn.isEmpty ? 'Follow the recorded passage' : turn.substring(0, 1).toUpperCase() + turn.substring(1)} here.',
       ),
       MallCueKind.rerouted =>
         settings.detailedNavigation
             ? t(
                 '已確認 $point，改用另一條已錄路線去 $_destinationName。喺呢度$turn。',
-                'Confirmed $point. Using another recorded route to $_destinationName. ${turn.substring(0, 1).toUpperCase()}${turn.substring(1)} here.',
+                'Confirmed $point. Using another recorded route to $_destinationName. ${turn.isEmpty ? 'Follow the recorded passage' : turn.substring(0, 1).toUpperCase() + turn.substring(1)} here.',
               )
             : t(
                 '已確認 $point，改用另一條已錄路線。喺呢度$turn。',
-                'Confirmed $point. Using another recorded route. ${turn.substring(0, 1).toUpperCase()}${turn.substring(1)} here.',
+                'Confirmed $point. Using another recorded route. ${turn.isEmpty ? 'Follow the recorded passage' : turn.substring(0, 1).toUpperCase() + turn.substring(1)} here.',
               ),
       MallCueKind.unmapped =>
         point == null
@@ -832,8 +1203,20 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   }
 
   void _block(String id) {
+    if (_ending ||
+        _invalidRoute ||
+        _navigation.checkingLift ||
+        _navigation.currentAnchorId == null ||
+        _choosingDestination ||
+        _choosingAnchor) {
+      return;
+    }
+    // Revoke the old directional cue immediately. This is a trip-only,
+    // conservative overlay; it never writes a map or authorizes a new turn.
+    // The stationary recheck in _poll independently verifies the persisted
+    // revision and fresh frame before any new route cue can be accepted.
     _navigation.blockPassage(id, now: _camera.now);
-    _refresh();
+    _refresh(force: true);
   }
 
   Future<void> _readDuringTrip() async {
@@ -889,7 +1272,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
 
   bool _planningReturn = false;
   Future<void> _planReturnFromArrival() async {
-    final departureShop = widget.shopId;
+    final departureShop = _navigation.shopId;
     if (_outward ||
         departureShop == null ||
         _planningReturn ||
@@ -1092,13 +1475,17 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         icon: recover ? Icons.my_location : Icons.pause,
         tone: recover ? GuideTone.yellow : GuideTone.blue,
         label: recover
-            ? t('重新辨認位置', 'Recheck position')
+            ? (_autoSeeking
+                  ? t('選擇已知起點', 'Choose a recorded starting point')
+                  : t('重新辨認位置', 'Recheck position'))
             : t('暫停室內導航', 'Pause indoor navigation'),
         onPressed: recover
-            ? () {
-                _navigation.seekPosition(now: _camera.now);
-                _refresh(force: true);
-              }
+            ? (_autoSeeking
+                  ? _chooseKnownAnchor
+                  : () {
+                      _seekPosition();
+                      _refresh(force: true);
+                    })
             : () => _camera.stop(reason: RouteCaptureStatus.paused),
       ),
       more: GuideRoundAction(
@@ -1133,10 +1520,37 @@ class _MallGuidancePageState extends State<MallGuidancePage>
               ),
             ),
             NavigationDetailControl(settings: settings),
+            if (_autoSeeking)
+              OutlinedButton(
+                onPressed: () {
+                  Navigator.pop(sheetContext);
+                  unawaited(_chooseKnownAnchor());
+                },
+                child: Text(t('選擇已知起點', 'Choose a recorded starting point')),
+              ),
+            if (_canReplan && _navigation.pendingShopId == null)
+              OutlinedButton(
+                onPressed: () {
+                  Navigator.pop(sheetContext);
+                  unawaited(_changeDestination());
+                },
+                child: Text(t('更改目的地', 'Change destination')),
+              ),
+            if (_navigation.pendingShopId != null)
+              OutlinedButton(
+                onPressed: () {
+                  Navigator.pop(sheetContext);
+                  _navigation.cancelReplan(now: _camera.now);
+                  _refresh(force: true);
+                },
+                child: Text(
+                  t('取消更改，保留原目的地', 'Cancel change, keep original destination'),
+                ),
+              ),
             OutlinedButton(
               onPressed: () {
                 Navigator.pop(sheetContext);
-                _navigation.seekPosition(now: _camera.now);
+                _seekPosition();
                 _refresh(force: true);
               },
               child: Text(t('重新辨認位置', 'Recheck position')),
@@ -1288,8 +1702,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                 ),
               if (arrived &&
                   !_outward &&
-                  widget.shopId != null &&
-                  mallHasReturnFrom(_saved.map, widget.shopId!))
+                  _navigation.shopId != null &&
+                  mallHasReturnFrom(_saved.map, _navigation.shopId!))
                 OutlinedButton(
                   onPressed: _planningReturn || _ending
                       ? null
@@ -1301,7 +1715,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                   focusNode: _recoveryFocus,
                   onPressed: recoverWithCamera
                       ? () {
-                          _navigation.seekPosition(now: _camera.now);
+                          _seekPosition();
                           _refresh(force: true);
                         }
                       : _camera.status == RouteCaptureStatus.stopUnconfirmed
@@ -1364,7 +1778,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                   if (!recoverWithCamera)
                     OutlinedButton(
                       onPressed: () {
-                        _navigation.seekPosition(now: _camera.now);
+                        _seekPosition();
                         _refresh(force: true);
                       },
                       child: Text(t('重新辨認位置', 'Recheck position')),

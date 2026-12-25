@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show StringCharacters;
 
 import '../mall/mall_map.dart';
+import '../mall/mall_segment_evidence.dart';
 import '../outdoor_routes/outdoor_track.dart';
 import 'cross_floor_contract.dart';
 import 'route_media.dart';
@@ -212,6 +213,20 @@ class RouteDocument {
                 (view.featureSha == null ||
                     !images.add(view.imageSha) ||
                     !features.add(view.featureSha!)))) {
+          throw const RouteStoreFailure(RouteProblem.invalid);
+        }
+      }
+      final byId = {for (final view in views) view.viewId: view};
+      for (final edge in map.segments.values) {
+        // Schema-10 maps without ordered extras keep their independent
+        // manual retake semantics. New multi-view groups must retain the
+        // recorded capture chronology, not a reconstructed view history.
+        if (edge.intermediateViewIds.isNotEmpty &&
+            !orderedMallCaptureEvidence(
+              [for (final view in edge.orderedViewIds) byId[view]!],
+              routeId: id,
+              candidateCount: edge.intermediateViewIds.length + 1,
+            )) {
           throw const RouteStoreFailure(RouteProblem.invalid);
         }
       }

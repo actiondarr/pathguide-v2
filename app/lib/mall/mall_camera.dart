@@ -8,6 +8,7 @@ import '../vision/camera_health.dart';
 import '../route_memory/route_landmark_client.dart';
 import '../route_memory/route_observation_source.dart';
 import 'mall_navigation.dart';
+import 'mall_candidate_recording.dart';
 import 'mall_entrance_alignment.dart';
 import 'mall_recording.dart';
 
@@ -43,6 +44,8 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
   int _epoch = 0;
   int get generation => _epoch;
   bool _capturing = false, _disposed = false;
+  int _candidateEpoch = 0;
+  Future<MallCandidateFrame?>? _candidate;
   Future<bool>? _stopping;
 
   RouteObjectFeed objectFeed() => _source.objectFeed();
@@ -58,7 +61,12 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  Future<void> start(String id, int version, {bool walking = false}) async {
+  Future<void> start(
+    String id,
+    int version, {
+    bool walking = false,
+    bool monitorHealth = false,
+  }) async {
     if (_disposed ||
         running ||
         _stopping != null ||
@@ -73,6 +81,7 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
       routeId: id,
       routeVersion: version,
       trackWalking: walking,
+      monitorHealth: monitorHealth,
     );
     if (_disposed || epoch != _epoch) return;
     if (next == RouteCaptureStatus.running) {
@@ -102,6 +111,50 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
     return stopped;
   }
 
+  // Candidate work shares the existing capture latch and mailbox. Manual
+  // capture waits for cancellation to drain rather than overlapping Vision.
+  Future<MallCandidateFrame?> captureCandidate() {
+    if (_candidate != null || _capturing || !running) return Future.value(null);
+    final token = ++_candidateEpoch;
+    final generation = _epoch;
+    final task = _capture(
+      (capture, _) async => MallCandidateFrame(
+        capture: capture,
+        generation: generation,
+        thumbnail: await MallCandidateFrame.smallLuma(capture.frame.bytes),
+      ),
+      candidate: true,
+    );
+    _candidate = task;
+    return task
+        .then(
+          (value) => token == _candidateEpoch && generation == _epoch && running
+              ? value
+              : null,
+        )
+        .whenComplete(() {
+          if (identical(_candidate, task)) _candidate = null;
+        });
+  }
+
+  Future<void> cancelCandidate() async {
+    final task = _candidate;
+    ++_candidateEpoch;
+    if (task == null) return;
+    await Future.wait([_source.cancelCapture(), _analyzer.cancel()]);
+    await task;
+  }
+
+  // Historical candidates already passed age/quality at capture. At review
+  // require the original live camera generation and a fresh clear view epoch,
+  // not a fake timestamp on the historical picture.
+  Future<bool> candidateViewCurrent(MallCandidateFrame candidate) async {
+    final epoch = _epoch;
+    if (!running || _disposed || candidate.generation != epoch) return false;
+    final current = await _source.isCurrentView(candidate.capture.frame);
+    return current && running && !_disposed && epoch == _epoch;
+  }
+
   Future<MallCapture?> photograph({bool includeText = false}) =>
       _capture((capture, _) async => capture, includeText: includeText);
 
@@ -117,15 +170,16 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
     return _capture(
       (capture, at) async {
         if (now - at > MallNavigation.maximumFrameAge) return null;
-        final distances = await _analyzer.compare(
+        // The full mall reference set, including other floors and negative
+        // rivals, must be compared from one live frame before any match.
+        // Each native comparison remains capped at 64; a stale/missing batch
+        // invalidates the whole observation and never emits a partial best.
+        final byView = await _analyzer.compareMallGlobal(
           capture.analysis.feature,
-          references.values.toList(growable: false),
+          references,
+          isCurrent: () => observationStillCurrent(capture.frame, at),
         );
         final fields = capture.frame.observation;
-        final byView = Map<String, double>.fromIterables(
-          references.keys,
-          distances,
-        );
         final motion = fields['stationaryHostSeconds'],
             captured = fields['capturedHostSeconds'];
         final still =
@@ -139,13 +193,15 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
             : null;
         String? aligned;
         if (still != null) {
-          final (id, _) = MallNavigation.matchViews(
-            byView,
-            entranceImages.keys,
-          );
-          if (id != null) {
+          // Do not spend alignment work on a local entrance winner if
+          // another floor/view is the global best or a competing rival.
+          final (id, _) = MallNavigation.matchViews(byView, byView.keys);
+          final image = id == null ? null : entranceImages[id];
+          if (id != null &&
+              image != null &&
+              await observationStillCurrent(capture.frame, at)) {
             final layout = _entranceLayouts[id] ??=
-                await MallEntranceAlignment.decode(entranceImages[id]!);
+                await MallEntranceAlignment.decode(image);
             final live = await MallEntranceAlignment.decode(
               capture.frame.bytes,
             );
@@ -197,21 +253,31 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
     bool includeText = false,
     bool navigation = false,
     bool verifyingFloor = false,
+    bool candidate = false,
   }) async {
     if (_disposed || !running || _capturing) return null;
     final epoch = _epoch;
+    final candidateEpoch = _candidateEpoch;
+    bool active() =>
+        _epoch == epoch && (!candidate || candidateEpoch == _candidateEpoch);
     _capturing = true;
     final requestedAt = now;
     try {
       final result = await _source.capture();
       final frame = result.keyframe;
-      if (_epoch != epoch || frame == null) return null;
+      if (!active() || frame == null) return null;
+      if (candidate &&
+          (frame.observation['rotationDegrees'] != 90 ||
+              frame.observation['cameraHealth'] != 'clear' ||
+              frame.observation['viewEpoch'] is! int)) {
+        return null;
+      }
       final age = (frame.observation['ageMs'] as num).toDouble();
       // The request duration is a conservative upper bound on delivery time.
       final capturedAt =
           requestedAt - Duration(microseconds: (age * 1000).ceil());
       final usable = await RouteFrameQuality.usable(frame);
-      if (_epoch != epoch) return null;
+      if (!active()) return null;
       if (navigation) {
         final native = CameraViewIssue.parse(frame.observation['cameraHealth']);
         final issue = native != null && native != CameraViewIssue.clear
@@ -228,7 +294,8 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
       }
       if (!usable) return null;
       final readyAt = now;
-      if (navigation && readyAt - capturedAt > MallNavigation.maximumFrameAge) {
+      if ((navigation || candidate) &&
+          readyAt - capturedAt > MallNavigation.maximumFrameAge) {
         return null;
       }
       var readText = includeText;
@@ -242,12 +309,13 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
         if (readText) _lastTextAt = readyAt;
       }
       final analysis = await _analyzer.analyze(frame, includeText: readText);
-      if (_epoch != epoch) return null;
+      if (!active()) return null;
       final value = await use(MallCapture(frame, analysis), capturedAt);
-      if (navigation && !await observationStillCurrent(frame, capturedAt)) {
+      if ((navigation || candidate) &&
+          !await observationStillCurrent(frame, capturedAt)) {
         return null;
       }
-      return _epoch == epoch && !_disposed ? value : null;
+      return active() && !_disposed ? value : null;
     } catch (_) {
       return null;
     } finally {

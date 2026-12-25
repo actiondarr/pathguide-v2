@@ -15,17 +15,31 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
-  testWidgets('timeout from cancelled start cannot stop a newer camera session', (t) async {
-    final native=RouteNativeFixture()..delayStart=true;native.attach();
-    final source=RouteObservationSource(supported:true);
-    final old=source.start(routeId:'old',routeVersion:1);
-    await t.pump();
-    await source.stop();native.delayStart=false;
-    expect(await source.start(routeId:'new',routeVersion:1),RouteCaptureStatus.running);
-    await t.pump(const Duration(seconds:9));await old;
-    expect((await t.runAsync(source.capture))!.status,RouteCaptureStatus.captured);
-    await source.stop();native.startReply!.complete(null);native.detach();
-  });
+  testWidgets(
+    'timeout from cancelled start cannot stop a newer camera session',
+    (t) async {
+      final native = RouteNativeFixture()..delayStart = true;
+      native.attach();
+      final source = RouteObservationSource(supported: true);
+      final old = source.start(routeId: 'old', routeVersion: 1);
+      await t.pump();
+      await source.stop();
+      native.delayStart = false;
+      expect(
+        await source.start(routeId: 'new', routeVersion: 1),
+        RouteCaptureStatus.running,
+      );
+      await t.pump(const Duration(seconds: 9));
+      await old;
+      expect(
+        (await t.runAsync(source.capture))!.status,
+        RouteCaptureStatus.captured,
+      );
+      await source.stop();
+      native.startReply!.complete(null);
+      native.detach();
+    },
+  );
   testWidgets(
     'unanswered start and stop are bounded and never report hardware stopped',
     (t) async {
@@ -125,37 +139,93 @@ void main() {
     });
   }
 
-  test('walking is opt-in and signals must match the current session', () async {
+  test('recording view health is opt-in independently of walking', () async {
     final native = RouteNativeFixture()..attach();
-    final camera = RouteObservationSource(supported: true);
-    final received = <RouteCaptureStatus>[];
-    final subscription = camera.events.listen(received.add);
     addTearDown(native.detach);
-    addTearDown(subscription.cancel);
-
+    final camera = RouteObservationSource(supported: true);
     expect(
-      await camera.start(routeId: 'same-route', routeVersion: 1),
+      await camera.start(
+        routeId: 'mall-recording',
+        routeVersion: 1,
+        monitorHealth: true,
+      ),
       RouteCaptureStatus.running,
     );
-    final old = Map<String, Object?>.from(native.current!);
-    expect(old.containsKey('trackWalking'), isFalse);
+    expect(native.current!['monitorHealth'], true);
+    expect(native.current!.containsKey('trackWalking'), isFalse);
     expect(await camera.stop(), RouteCaptureStatus.stopped);
     expect(
-      await camera.start(routeId: 'same-route', routeVersion: 2, trackWalking: true),
+      await camera.start(routeId: 'mall-recording', routeVersion: 2),
       RouteCaptureStatus.running,
     );
-    final current = native.current!;
-    expect(current['trackWalking'], isTrue);
-    native.current = old;
-    native.sendEvent('paused');
-    native.current = {...current, 'routeVersion': 1};
-    native.sendEvent('stopped');
-    native.current = current;
-    native.sendEvent('interrupted');
-    await Future<void>.delayed(Duration.zero);
-    expect(received, [RouteCaptureStatus.paused]);
+    expect(native.current!.containsKey('monitorHealth'), isFalse);
+    expect(native.current!.containsKey('trackWalking'), isFalse);
     expect(await camera.stop(), RouteCaptureStatus.stopped);
   });
+
+  test('latest current view charges delayed RPC against existing one second age limit', () async {
+    final native = RouteNativeFixture()..attach();
+    addTearDown(native.detach);
+    final camera = RouteObservationSource(supported: true);
+    expect(
+      await camera.start(routeId: 'mall', routeVersion: 1, monitorHealth: true),
+      RouteCaptureStatus.running,
+    );
+    final capture = await camera.capture();
+    final frame = capture.keyframe!;
+    expect(await camera.isCurrentView(frame), isTrue);
+    // Native header still claims 100ms, but transport delayed the reply.
+    // It must never authorize a direction or candidate review.
+    native.latestDelay = const Duration(milliseconds: 1000);
+    expect(await camera.isCurrentView(frame), isFalse);
+    native.latestDelay = Duration.zero;
+    expect(await camera.isCurrentView(frame), isTrue);
+    native.latestViewEpoch = 2;
+    expect(await camera.isCurrentView(frame), isFalse);
+    native.latestViewEpoch = 1;
+    native.latestViewHealth = 'shake';
+    expect(await camera.isCurrentView(frame), isFalse);
+    expect(await camera.stop(), RouteCaptureStatus.stopped);
+  });
+
+  test(
+    'walking is opt-in and signals must match the current session',
+    () async {
+      final native = RouteNativeFixture()..attach();
+      final camera = RouteObservationSource(supported: true);
+      final received = <RouteCaptureStatus>[];
+      final subscription = camera.events.listen(received.add);
+      addTearDown(native.detach);
+      addTearDown(subscription.cancel);
+
+      expect(
+        await camera.start(routeId: 'same-route', routeVersion: 1),
+        RouteCaptureStatus.running,
+      );
+      final old = Map<String, Object?>.from(native.current!);
+      expect(old.containsKey('trackWalking'), isFalse);
+      expect(await camera.stop(), RouteCaptureStatus.stopped);
+      expect(
+        await camera.start(
+          routeId: 'same-route',
+          routeVersion: 2,
+          trackWalking: true,
+        ),
+        RouteCaptureStatus.running,
+      );
+      final current = native.current!;
+      expect(current['trackWalking'], isTrue);
+      native.current = old;
+      native.sendEvent('paused');
+      native.current = {...current, 'routeVersion': 1};
+      native.sendEvent('stopped');
+      native.current = current;
+      native.sendEvent('interrupted');
+      await Future<void>.delayed(Duration.zero);
+      expect(received, [RouteCaptureStatus.paused]);
+      expect(await camera.stop(), RouteCaptureStatus.stopped);
+    },
+  );
 
   test('late cancelled photo cannot clear the next pending photo', () async {
     final native = RouteNativeFixture()..delayCapture = true;

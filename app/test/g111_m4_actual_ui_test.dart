@@ -1,0 +1,620 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pathguide/mall/mall_guidance_page.dart';
+import 'package:pathguide/mall/mall_map.dart';
+import 'package:pathguide/mall/mall_page.dart';
+import 'package:pathguide/mall/mall_recording.dart';
+import 'package:pathguide/mall/mall_store.dart';
+import 'package:pathguide/mall/mall_widgets.dart';
+import 'package:pathguide/navigation/navigation_models.dart';
+import 'package:pathguide/settings/app_settings.dart';
+import 'package:pathguide/ui/guide_design.dart';
+
+import 'captured_route_store_test.dart' show TestVault;
+import 'mall_lift_test.dart' show recordLift;
+import 'mall_page_test.dart' show analyzeReply, photoReply, waitFor;
+import 'route_camera_fixture.dart';
+import 'support/g15_capture.dart';
+import 'support/mall_fixture.dart';
+
+typedef _Frame = ({
+  int ref,
+  int steps,
+  bool stationary,
+  int? ambiguousRef,
+  List<String> words,
+  bool wrongLayout,
+});
+
+class _ActualIndoorHost {
+  _ActualIndoorHost(this.t, {this.english = false, this.compact = false});
+
+  final WidgetTester t;
+  final bool english, compact;
+  final f = MallFork();
+  late final MallStore store;
+  late final MallSavedMap saved;
+  late final AppSettings settings;
+  late final RouteNativeFixture native;
+  late final MallShop chosenShop;
+  _Frame? next;
+  late _Frame current;
+  int sequence = 0, compared = 0, captured = 0;
+  final grid = File('test/fixtures/route_camera/synthetic-detail-grid.jpg')
+      .readAsBytesSync();
+  final alt = File('test/fixtures/route_camera/synthetic-detail-grid-alt.jpg')
+      .readAsBytesSync();
+  final comparedRefs = <String>{};
+
+  String label(String zh, String en) => english ? en : zh;
+  int get leases => native.calls.where((c) => c == 'start').length;
+  GuideStatus get status => t.widget<GuideStatus>(
+    find.byWidgetPredicate((w) => w is GuideStatus && w.navigationCard),
+  );
+  String get goal =>
+      t.widget<GuideRouteHeading>(find.byType(GuideRouteHeading)).destination!;
+  bool get directional => [
+    Icons.turn_left_rounded,
+    Icons.turn_right_rounded,
+    Icons.arrow_upward_rounded,
+  ].contains(status.icon);
+
+  Future<void> setup({bool layers = false, bool linked = false}) async {
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    settings = AppSettings.memory(
+      language: english ? AppLanguage.english : AppLanguage.chinese,
+    );
+    await settings.setNavigationRecognition(false);
+    addTearDown(settings.dispose);
+    final root = (await t.runAsync(
+      () => Directory.systemTemp.createTemp('g111-m4-actual-'),
+    ))!;
+    addTearDown(() => root.delete(recursive: true));
+    final stores = (await t.runAsync(() async {
+      final store = await MallStore.open(root: root, vault: TestVault());
+      if (!layers) {
+        if (linked) {
+          f.recording.continueFrom(f.start.id);
+          f.recording.connectGate(
+            MallGate(
+              f.start.id,
+              const Coordinate(22.3, 114.1),
+              accuracy: 3,
+              stepFree: true,
+            ),
+          );
+        }
+        return (store, await store.saveRecording(f.recording));
+      }
+      final first = await recordLift(store, f);
+      final mid = MallRecording(
+        id: first.map.id,
+        name: first.map.name,
+        floor: const MallFloor('upper', 'L7'),
+        existing: first,
+      );
+      final exit = first.map.lifts.values.single.exitId!;
+      mid.continueFrom(exit);
+      mid.beginSegment(MallDirection.left);
+      mid.recordApproach(mallCapture(mid.id, 17));
+      final wait = mid.finishSegment(
+        name: 'East lobby',
+        capture: mallCapture(mid.id, 18),
+      );
+      mid.recordLiftWait('East');
+      final intermediate = await store.saveRecording(mid);
+      final top = MallRecording(
+        id: intermediate.map.id,
+        name: intermediate.map.name,
+        floor: const MallFloor('top', 'L9'),
+        existing: intermediate,
+      );
+      top.recordStart(
+        name: 'East exit',
+        facing: 'atrium',
+        capture: mallCapture(top.id, 19),
+      );
+      top.pairLift(wait.id, 'L9');
+      top.beginSegment(MallDirection.straight);
+      top.recordApproach(mallCapture(top.id, 20));
+      top.finishSegment(
+        name: 'Top shop door',
+        capture: mallCapture(top.id, 21),
+        door: const MallDoorDetails(name: 'Top Shop', side: MallSide.right),
+      );
+      return (store, await store.saveRecording(top));
+    }))!;
+    store = stores.$1;
+    saved = stores.$2;
+    chosenShop = layers ? saved.map.search('Top Shop').single : f.bookShop;
+    await settings.rememberIndoorDestination(
+      jsonEncode([saved.map.id, chosenShop.id]),
+      favorite: true,
+    );
+
+    native = RouteNativeFixture()
+      ..changeCapture = (result) {
+        final frame = next;
+        if (frame == null) return {'status': 'no_frame'};
+        next = null;
+        current = frame;
+        captured++;
+        final reply = photoReply(
+          result,
+          frame.wrongLayout ? alt : grid,
+          ++sequence,
+          steps: frame.steps,
+        );
+        final header = reply['header'] as Map;
+        if (frame.stationary) {
+          header['stationaryHostSeconds'] = 100.0 + sequence - .05;
+        } else {
+          header.remove('stationaryHostSeconds');
+        }
+        return reply;
+      };
+    native.attach();
+    addTearDown(native.detach);
+    const channel = MethodChannel('hk.pathguide/route_landmark');
+    native.messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'cancel') return null;
+      final args = Map<String, Object?>.from(call.arguments as Map);
+      if (call.method == 'analyze') {
+        return analyzeReply(
+          args,
+          Uint8List.fromList(utf8.encode('feature ${current.ref}')),
+          text: current.words,
+        );
+      }
+      compared++;
+      final refs = (args['references'] as List).cast<Uint8List>();
+      comparedRefs.addAll(refs.map(utf8.decode));
+      return {
+        ...args,
+        'status': 'ok',
+        'distances': [
+          for (final ref in refs)
+            if (listEquals(ref, args['query'] as Uint8List))
+              2.0
+            else if (current.ambiguousRef != null &&
+                utf8.decode(ref) == 'feature ${current.ambiguousRef}')
+              3.0
+            else
+              20.0,
+        ],
+      };
+    });
+    addTearDown(() => native.messenger.setMockMethodCallHandler(channel, null));
+    t.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(
+          accessibleNavigation: true,
+          supportsAnnounce: true,
+        );
+    addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
+  }
+
+  Future<void> open() async {
+    final theme = await g15CaptureTheme(t);
+    t.view.physicalSize = compact ? const Size(320, 568) : const Size(430, 932);
+    t.view.devicePixelRatio = 1;
+    if (compact) t.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(t.view.reset);
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    await t.pumpWidget(
+      MaterialApp(
+        theme: theme,
+        debugShowCheckedModeBanner: false,
+        home: MallPage(
+          settings: settings,
+          openStore: () async => store,
+          management: false,
+          previewBuilder: (_) => Image.memory(grid, fit: BoxFit.cover),
+        ),
+      ),
+    );
+    final favorite =
+        '${chosenShop.name} · ${saved.map.name} · ${saved.map.floors[chosenShop.floorId]!.label}';
+    await waitFor(t, find.text(favorite));
+    await tap(favorite);
+    await waitFor(t, find.text(label('開始導航', 'Start guidance')));
+    expect(leases, 0);
+    expect(
+      find.textContaining(
+        label('請選擇實際出發位置', 'Choose your actual starting point'),
+      ),
+      findsNothing,
+    );
+    await captureG15(t, 'g111-m4-auto-ready-${english ? 'en-compact' : 'zh'}');
+    await tap(label('開始導航', 'Start guidance'));
+    await waitFor(t, find.byType(MallGuidancePage));
+    await waitFor(t, find.byType(GuideRouteHeading));
+    expect(leases, 1);
+    expect(goal, contains(chosenShop.name));
+    expect(directional, isFalse);
+  }
+
+  Future<void> openLinked(VoidCallback onVerified) async {
+    final theme = await g15CaptureTheme(t);
+    t.view.physicalSize = const Size(430, 932);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      MaterialApp(
+        theme: theme,
+        home: MallGuidancePage(
+          settings: settings,
+          store: store,
+          saved: saved,
+          startId: f.start.id,
+          shopId: chosenShop.id,
+          onEntranceVerified: onVerified,
+          previewBuilder: (_) => Image.memory(grid, fit: BoxFit.cover),
+        ),
+      ),
+    );
+    await waitFor(t, find.byType(GuideRouteHeading));
+  }
+
+  /// Tap actual enabled visible widget; scroll a mounted dialog/list if needed
+  /// rather than tapping a clipped target or bypassing the real UI callback.
+  Future<void> tap(String text, {Finder? within}) async {
+    final target = within == null
+        ? find.text(text)
+        : find.descendant(of: within, matching: find.text(text));
+    if (target.evaluate().isEmpty) {
+      final viewport = within == null
+          ? find.byType(Scrollable)
+          : find.descendant(of: within, matching: find.byType(Scrollable));
+      await t.scrollUntilVisible(
+        target,
+        100,
+        scrollable: viewport.first,
+        maxScrolls: 14,
+      );
+    }
+    final rows = find.ancestor(of: target, matching: find.byType(ListTile));
+    final control = rows.evaluate().isNotEmpty ? rows.first : target.first;
+    await t.ensureVisible(control);
+    await t.pumpAndSettle();
+    expect(
+      control.hitTestable(),
+      findsOneWidget,
+      reason: 'Control must remain reachable: $text',
+    );
+    await t.tap(control.hitTestable());
+    await t.pump(const Duration(milliseconds: 350));
+  }
+
+  Future<void> tapRound(String text) async {
+    final target = find.byTooltip(text);
+    expect(target.hitTestable(), findsOneWidget);
+    await t.tap(target);
+    await t.pumpAndSettle();
+  }
+
+  Future<void> more() async {
+    await tapRound(label('更多操作', 'More actions'));
+    await waitFor(t, find.byType(BottomSheet));
+  }
+
+  Future<void> frame(
+    int ref, {
+    bool stationary = true,
+    int steps = 0,
+    int? ambiguousRef,
+    List<String> words = const [],
+    bool wrongLayout = false,
+  }) async {
+    final expected = compared + 1;
+    next = (
+      ref: ref,
+      steps: steps,
+      stationary: stationary,
+      ambiguousRef: ambiguousRef,
+      words: words,
+      wrongLayout: wrongLayout,
+    );
+    await t.pump(const Duration(milliseconds: 801));
+    for (var i = 0; i < 160 && compared < expected; i++) {
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 2)),
+      );
+      await t.pump(const Duration(milliseconds: 20));
+    }
+    expect(
+      compared,
+      expected,
+      reason: 'Actual frame must reach landmark comparison',
+    );
+    for (var i = 0; i < 35; i++) {
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 2)),
+      );
+      await t.pump(const Duration(milliseconds: 10));
+    }
+  }
+
+  Future<void> captureGuide(String name) async {
+    final decoded = find.byWidgetPredicate(
+      (w) => w is RawImage && w.image != null,
+    );
+    for (var i = 0; i < 60 && decoded.evaluate().isEmpty; i++) {
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 15)),
+      );
+      await t.pump(const Duration(milliseconds: 16));
+    }
+    expect(
+      decoded,
+      findsWidgets,
+      reason: 'Synthetic fixture preview must actually decode',
+    );
+    await captureG15(t, name);
+  }
+
+  Future<void> mutateRevision() async {
+    bool done = false;
+    Object? error;
+    unawaited(() async {
+      try {
+        await store.setPassageStatus(saved, f.glasses.id, blocked: true);
+      } catch (e) {
+        error = e;
+      } finally {
+        done = true;
+      }
+    }());
+    for (var i = 0; i < 1000 && !done; i++) {
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 2)),
+      );
+      await t.pump(const Duration(milliseconds: 20));
+    }
+    expect(done, isTrue);
+    expect(error, isNull);
+  }
+
+  Future<void> close() async {
+    await t.pumpWidget(const SizedBox());
+    await t.pumpAndSettle();
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
+    expect(t.takeException(), isNull);
+  }
+}
+
+void main() {
+  testWidgets(
+    'ordinary auto start uses actual arrival, replan restricted to fresh same anchor; stale map stops',
+    (t) async {
+      final h = _ActualIndoorHost(t);
+      await h.setup();
+      try {
+        await h.open();
+        await t.pump(const Duration(seconds: 2));
+        expect(h.directional, isFalse);
+        await h.frame(3, stationary: false);
+        expect(h.directional, isFalse);
+        await h.frame(3);
+        expect(h.directional, isFalse);
+        await h.frame(3, ambiguousRef: 1);
+        expect(h.directional, isFalse);
+        await h.frame(3, words: ['2/F']);
+        expect(h.directional, isFalse);
+        // A valid recorded arrival with no directed route to the selected
+        // shop must not be substituted for a route or declared reached.
+        await h.frame(8);
+        await h.frame(8);
+        await waitFor(t, find.textContaining('未有通往目的地嘅已核對路線'));
+        expect(h.goal, contains('書店'));
+        expect(h.directional, isFalse);
+        await h.frame(3);
+        expect(h.directional, isFalse);
+        await h.frame(3);
+        await waitFor(t, find.textContaining('到 KFC 分叉，喺呢度右轉'));
+        expect(h.status.icon, Icons.turn_right_rounded);
+        expect(h.goal, contains('書店'));
+        expect(
+          h.comparedRefs,
+          containsAll([
+            for (final view in h.saved.views)
+              utf8.decode(h.saved.media[view.featureSha]!),
+          ]),
+        );
+        await h.captureGuide('g111-m4-auto-corridor-zh');
+        // Pause old direction immediately, cancel keeps original goal and needs
+        // fresh proof before another turn is spoken.
+        await h.more();
+        await h.tap('更改目的地', within: find.byType(BottomSheet));
+        await waitFor(t, find.text('更改目的地'));
+        expect(find.textContaining('方向已暫停'), findsWidgets);
+        expect(find.byType(GuideRouteHeading), findsNothing);
+        await h.tap('取消');
+        expect(h.goal, contains('書店'));
+        await h.frame(3);
+        expect(h.directional, isFalse);
+        await h.frame(3);
+        expect(h.status.icon, Icons.turn_right_rounded);
+
+        await h.more();
+        await h.tap('更改目的地', within: find.byType(BottomSheet));
+        await waitFor(t, find.text('更改目的地'));
+        await h.tap('眼鏡舖 · 地下');
+        await waitFor(t, find.textContaining('正重新核對位置去 眼鏡舖'));
+        expect(h.goal, contains('書店'));
+        expect(h.directional, isFalse);
+        // A different valid recorded anchor isn't the last confirmed arrival.
+        await h.frame(1);
+        await h.frame(1);
+        expect(h.goal, contains('書店'));
+        expect(h.directional, isFalse);
+        await h.frame(3);
+        expect(h.goal, contains('書店'));
+        await h.frame(3);
+        expect(h.goal, contains('眼鏡舖'));
+        expect(h.status.icon, Icons.arrow_upward_rounded);
+        expect(h.leases, 1);
+        await h.captureGuide('g111-m4-retarget-zh');
+
+        // Map changes while destination dialog is open. No replan may substitute
+        // a stale target or keep drawing walking directions.
+        await h.more();
+        await h.tap('更改目的地', within: find.byType(BottomSheet));
+        await waitFor(t, find.text('更改目的地'));
+        await h.mutateRevision();
+        await h.tap('書店 · 地下');
+        await waitFor(t, find.textContaining('路網已改變或無法讀取'));
+        expect(find.byType(GuideRouteHeading), findsNothing);
+        expect(h.native.calls, contains('stop'));
+        expect(h.leases, 1);
+      } finally {
+        await h.close();
+      }
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
+  testWidgets(
+    'compact English automatic timeout, known-start fallback same camera and fresh restricted anchor',
+    (t) async {
+      final h = _ActualIndoorHost(t, english: true, compact: true);
+      await h.setup();
+      try {
+        await h.open();
+        await h.frame(3, stationary: false);
+        await h.frame(3, ambiguousRef: 1);
+        expect(h.directional, isFalse);
+        // Existing production clock is monotonic. A fake pump may advance it on
+        // some executors; otherwise wait only the actual 12s alignment window.
+        await t.pump(const Duration(seconds: 13));
+        if (!find
+            .textContaining('Recorded position is not confirmed')
+            .evaluate()
+            .any((_) => true)) {
+          await t.runAsync(
+            () => Future<void>.delayed(const Duration(seconds: 13)),
+          );
+          await t.pump(const Duration(milliseconds: 801));
+        }
+        await waitFor(
+          t,
+          find.textContaining('Recorded position is not confirmed'),
+        );
+        expect(h.directional, isFalse);
+        expect(find.text('Known start').hitTestable(), findsOneWidget);
+        expect(
+          find.byTooltip('Repeat next instruction').hitTestable(),
+          findsOneWidget,
+        );
+        expect(
+          find.byTooltip('Choose a recorded starting point').hitTestable(),
+          findsOneWidget,
+        );
+        expect(find.byTooltip('More actions').hitTestable(), findsOneWidget);
+        await h.captureGuide('g111-m4-auto-timeout-en-compact');
+        await h.tapRound('Choose a recorded starting point');
+        await waitFor(t, find.text('Choose a recorded starting point'));
+        final actual = mallStartLabel(h.settings, h.saved.map, h.f.corridor.id);
+        await h.tap(actual);
+        await waitFor(t, find.textContaining('Checking the recorded start'));
+        expect(h.goal, contains('書店'));
+        expect(h.leases, 1);
+        await h.frame(1);
+        await h.frame(1);
+        expect(h.directional, isFalse);
+        await h.frame(3);
+        expect(h.directional, isFalse);
+        await h.frame(3);
+        await waitFor(t, find.textContaining('At KFC 分叉. Turn right here.'));
+        expect(h.status.icon, Icons.turn_right_rounded);
+        expect(h.leases, 1);
+        await h.captureGuide('g111-m4-fallback-confirmed-en-compact');
+      } finally {
+        await h.close();
+      }
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
+  testWidgets(
+    'actual daily multiple lifts announce intermediate floor and prohibit replan while riding',
+    (t) async {
+      final h = _ActualIndoorHost(t);
+      await h.setup(layers: true);
+      try {
+        await h.open();
+        await h.frame(3);
+        await h.frame(3);
+        expect(h.status.icon, Icons.turn_left_rounded);
+        await h.frame(11, stationary: false, steps: 3);
+        await h.frame(12, stationary: false, steps: 6);
+        await waitFor(t, find.textContaining('升降機去 L7'));
+        expect(h.status.message, isNot(contains('升降機去 L9')));
+        expect(h.directional, isFalse);
+        expect(h.goal, contains('L9'));
+        await h.more();
+        expect(find.text('更改目的地'), findsNothing);
+        Navigator.of(t.element(find.byType(BottomSheet))).pop();
+        await t.pumpAndSettle();
+        await h.frame(13, steps: 6, words: ['L9']);
+        expect(h.directional, isFalse);
+        await h.frame(13, steps: 6, words: ['L7']);
+        expect(h.directional, isFalse);
+        await h.frame(13, steps: 6, words: ['L7']);
+        expect(h.status.icon, Icons.turn_left_rounded);
+        await h.frame(17, stationary: false, steps: 9);
+        await h.frame(18, stationary: false, steps: 12);
+        await waitFor(t, find.textContaining('升降機去 L9'));
+        expect(h.directional, isFalse);
+        await h.captureGuide('g111-m4-second-lift-zh');
+        await h.frame(19, steps: 12, words: ['L9']);
+        expect(h.directional, isFalse);
+        await h.frame(19, steps: 12, words: ['L9']);
+        await waitFor(t, find.textContaining('已確認 East exit。沿已錄通道直行'));
+        expect(h.status.message, contains('沿已錄通道直行'));
+        expect(h.leases, 1);
+      } finally {
+        await h.close();
+      }
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+  testWidgets(
+    'linked outdoor gate cannot accept arbitrary arrival or offer ordinary destination change',
+    (t) async {
+      final h = _ActualIndoorHost(t);
+      await h.setup(linked: true);
+      var transferred = 0;
+      try {
+        await h.openLinked(() => transferred++);
+        expect(h.leases, 1);
+        await h.frame(3);
+        await h.frame(3);
+        expect(transferred, 0);
+        expect(h.directional, isFalse);
+        await h.more();
+        expect(find.text('選擇已知起點'), findsNothing);
+        expect(find.text('更改目的地'), findsNothing);
+        Navigator.of(t.element(find.byType(BottomSheet))).pop();
+        await t.pumpAndSettle();
+        await h.frame(1);
+        expect(transferred, 0);
+        await h.frame(1);
+        expect(transferred, 1);
+        expect(h.leases, 1);
+        await h.more();
+        expect(find.text('更改目的地'), findsNothing);
+      } finally {
+        await h.close();
+      }
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+}

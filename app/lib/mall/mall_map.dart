@@ -1,5 +1,3 @@
-import 'dart:collection';
-
 import '../navigation/navigation_models.dart' show Coordinate;
 
 enum MallDirection { left, right, straight }
@@ -48,8 +46,9 @@ class MallStart {
   );
 }
 
-/// Each segment was walked and checked in this direction. Positions along it
-/// are represented by two views, in the order they are encountered.
+/// Each segment was walked and checked in this direction. Earlier optional
+/// observations precede the existing approach and arrival, which keep their
+/// original roles. A middle observation is never an anchor/arrival.
 class MallSegment {
   const MallSegment(
     this.id,
@@ -58,24 +57,52 @@ class MallSegment {
     this.approachViewId,
     this.endViewId, {
     this.blocked = false,
-  });
+  }) : intermediateViewIds = const [];
+
+  MallSegment.withIntermediateViews(
+    this.id,
+    this.fromId,
+    this.toId,
+    this.approachViewId,
+    this.endViewId, {
+    required Iterable<String> intermediateViewIds,
+    this.blocked = false,
+  }) : intermediateViewIds = List.unmodifiable(intermediateViewIds) {
+    if (this.intermediateViewIds.length > maxIntermediateViews) {
+      throw const FormatException('Too many intermediate views');
+    }
+  }
+
+  static const maxIntermediateViews = 2;
   final String id, fromId, toId, approachViewId, endViewId;
   final bool blocked;
+  final List<String> intermediateViewIds;
+
+  Iterable<String> get orderedViewIds sync* {
+    yield* intermediateViewIds;
+    yield approachViewId;
+    yield endViewId;
+  }
 
   Map<String, Object> toMap() => {
     'id': id,
     'from': fromId,
     'to': toId,
+    if (intermediateViewIds.isNotEmpty)
+      'intermediateViews': intermediateViewIds,
     'approachView': approachViewId,
     'endView': endViewId,
     'blocked': blocked,
   };
-  factory MallSegment.fromMap(Map value) => MallSegment(
+  factory MallSegment.fromMap(Map value) => MallSegment.withIntermediateViews(
     value['id'] as String,
     value['from'] as String,
     value['to'] as String,
     value['approachView'] as String,
     value['endView'] as String,
+    intermediateViewIds: value.containsKey('intermediateViews')
+        ? (value['intermediateViews'] as List).cast<String>()
+        : const [],
     blocked: value['blocked'] as bool,
   );
 }
@@ -172,11 +199,49 @@ class MallLift {
   );
 }
 
-typedef MallItinerary = ({
-  List<MallSegment> before,
-  MallLift? lift,
-  List<MallSegment> after,
-});
+sealed class MallItineraryLeg {
+  const MallItineraryLeg();
+}
+
+final class MallWalkLeg extends MallItineraryLeg {
+  const MallWalkLeg(this.segment);
+  final MallSegment segment;
+}
+
+final class MallLiftLeg extends MallItineraryLeg {
+  const MallLiftLeg(this.lift, this.targetFloorId);
+  final MallLift lift;
+  final String targetFloorId;
+  String get exitId => lift.exitId!;
+}
+
+/// Ordered verified transitions between direction-specific arrival poses.
+/// Legacy before/lift/after accessors remain compatible for existing
+/// zero/single-lift consumers. Multi-lift direction must use the typed legs.
+class MallItinerary {
+  MallItinerary(Iterable<MallItineraryLeg> legs)
+    : legs = List.unmodifiable(legs);
+  final List<MallItineraryLeg> legs;
+
+  List<MallSegment> get walkingSegments => List.unmodifiable([
+    for (final leg in legs.whereType<MallWalkLeg>()) leg.segment,
+  ]);
+  List<MallLiftLeg> get liftLegs =>
+      List.unmodifiable(legs.whereType<MallLiftLeg>());
+  List<MallSegment> get before => List.unmodifiable(
+    legs
+        .takeWhile((leg) => leg is MallWalkLeg)
+        .cast<MallWalkLeg>()
+        .map((leg) => leg.segment),
+  );
+  MallLift? get lift => liftLegs.firstOrNull?.lift;
+  List<MallSegment> get after => List.unmodifiable(
+    legs
+        .skipWhile((leg) => leg is MallWalkLeg)
+        .whereType<MallWalkLeg>()
+        .map((leg) => leg.segment),
+  );
+}
 
 /// A companion-verified outdoor coordinate for one recorded inward pose.
 class MallGate {
@@ -222,6 +287,9 @@ class MallExit {
 }
 
 class MallMap {
+  static const maxReferences = 128;
+  static const maxFloorReferences = 64;
+
   MallMap({
     required this.id,
     required this.name,
@@ -288,8 +356,9 @@ class MallMap {
       add(start.viewId, start.id);
     }
     for (final segment in segments.values) {
-      add(segment.approachViewId, segment.id);
-      add(segment.endViewId, segment.id);
+      for (final viewId in segment.orderedViewIds) {
+        add(viewId, segment.id);
+      }
     }
     for (final sign in signs.values) {
       add(sign.viewId, sign.id);
@@ -403,7 +472,10 @@ class MallMap {
     if (unfinished.keys.any((id) => anchorNode(id) == null)) {
       throw const FormatException('Invalid unfinished passage');
     }
-    if (viewOwners.length > 64) {
+    if (viewOwners.length > maxReferences ||
+        floors.keys.any(
+          (floor) => localizationViews(floor).length > maxFloorReferences,
+        )) {
       throw const FormatException('Too many mall references');
     }
   }
@@ -437,10 +509,7 @@ class MallMap {
     for (final start in starts.values)
       if (nodes[start.nodeId]?.floorId == floorId) start.viewId,
     for (final edge in segments.values)
-      if (nodes[edge.fromId]?.floorId == floorId) ...[
-        edge.approachViewId,
-        edge.endViewId,
-      ],
+      if (nodes[edge.fromId]?.floorId == floorId) ...edge.orderedViewIds,
     for (final sign in signs.values)
       if (nodes[sign.nodeId]?.floorId == floorId) sign.viewId,
   ];
@@ -624,7 +693,7 @@ class MallMap {
     }).toList();
   }
 
-  /// BFS is over arrivals because a verified turn belongs to a particular
+  /// Search is over arrivals because a verified turn belongs to a particular
   /// pair of incoming and outgoing segments. A closed incoming corridor can
   /// still be the last confirmed arrival, but never a new step of the route.
   List<MallSegment>? route(
@@ -633,7 +702,7 @@ class MallMap {
     bool includeBlocked = false,
   }) {
     final path = itinerary(incomingId, shopId, includeBlocked: includeBlocked);
-    return path == null ? null : [...path.before, ...path.after];
+    return path?.walkingSegments;
   }
 
   MallItinerary? itinerary(
@@ -694,7 +763,7 @@ class MallMap {
       exitId,
       includeBlocked: includeBlocked,
     );
-    return path == null ? null : [...path.before, ...path.after];
+    return path?.walkingSegments;
   }
 
   MallItinerary? _itineraryTo(
@@ -703,60 +772,65 @@ class MallMap {
     Set<String> arrivals,
     bool includeBlocked,
   ) {
-    final floor = anchorNode(incomingId)?.floorId;
-    if (floor == null) return null;
-    if (floor == targetFloor) {
-      final walk = _walk(incomingId, arrivals, includeBlocked);
-      return walk == null
-          ? null
-          : (before: walk, lift: null, after: const <MallSegment>[]);
+    if (anchorNode(incomingId) == null) return null;
+    // Lexicographic positive weights prefer fewer lift transfers, then fewer
+    // recorded walking segments. IDs identify arrived direction, never merely
+    // a node: only an explicitly verified turn can add a walking transition.
+    final cost = <String, (int, int)>{incomingId: (0, 0)};
+    final previous = <String, (String, MallItineraryLeg)>{};
+    final frontier = <String>[incomingId];
+    int compare((int, int) a, (int, int) b) {
+      final lifts = a.$1.compareTo(b.$1);
+      return lifts == 0 ? a.$2.compareTo(b.$2) : lifts;
     }
-    MallItinerary? best;
-    for (final lift in lifts.values) {
-      final exit = lift.exitId;
-      if (exit == null ||
-          anchorNode(lift.waitId)!.floorId != floor ||
-          anchorNode(exit)!.floorId != targetFloor) {
-        continue;
-      }
-      final before = _walk(incomingId, {lift.waitId}, includeBlocked);
-      if (before == null) continue;
-      final after = _walk(exit, arrivals, includeBlocked);
-      if (after == null || after.isEmpty) continue;
-      if (best == null ||
-          before.length + after.length <
-              best.before.length + best.after.length) {
-        best = (before: before, lift: lift, after: after);
-      }
-    }
-    return best;
-  }
 
-  List<MallSegment>? _walk(
-    String incomingId,
-    Set<String> arrivals,
-    bool includeBlocked,
-  ) {
-    final previous = <String, String?>{incomingId: null};
-    final queue = Queue<String>()..add(incomingId);
-    while (queue.isNotEmpty) {
-      final current = queue.removeFirst();
+    final settled = <String>{};
+    void add(String from, String to, MallItineraryLeg leg, (int, int) next) {
+      if (settled.contains(to)) return;
+      final old = cost[to];
+      if (old != null && compare(next, old) >= 0) return;
+      cost[to] = next;
+      previous[to] = (from, leg);
+      if (!frontier.contains(to)) frontier.add(to);
+    }
+
+    while (frontier.isNotEmpty) {
+      // Stable ID tie-break gives deterministic route choice independent of
+      // serialization / insertion order. Every state is settled at most once.
+      frontier.sort((a, b) {
+        final c = compare(cost[a]!, cost[b]!);
+        return c == 0 ? a.compareTo(b) : c;
+      });
+      final current = frontier.removeAt(0);
+      if (!settled.add(current)) continue;
       if (arrivals.contains(current) &&
+          anchorNode(current)?.floorId == targetFloor &&
           (includeBlocked || segments[current]?.blocked == false)) {
-        final steps = <MallSegment>[];
-        for (
-          String? step = current;
-          previous[step] != null;
-          step = previous[step]
-        ) {
-          steps.add(segments[step]!);
+        final result = <MallItineraryLeg>[];
+        for (var id = current; previous[id] != null;) {
+          final (from, leg) = previous[id]!;
+          result.add(leg);
+          id = from;
         }
-        return steps.reversed.toList(growable: false);
+        return MallItinerary(result.reversed);
       }
+      final c = cost[current]!;
       for (final segment in outgoing(current, includeBlocked: includeBlocked)) {
-        if (previous.containsKey(segment.id)) continue;
-        previous[segment.id] = current;
-        queue.add(segment.id);
+        add(current, segment.id, MallWalkLeg(segment), (c.$1, c.$2 + 1));
+      }
+      final lift = lifts[current];
+      final exit = lift?.exitId;
+      if (lift != null &&
+          exit != null &&
+          (includeBlocked || segments[current]?.blocked == false)) {
+        final floor = anchorNode(exit)?.floorId;
+        // Validation also requires an explicit floor sign and an actual start
+        // pose at the exit. Do not fabricate any reverse or unpaired ride.
+        if (floor != null &&
+            lift.floorSign != null &&
+            starts.containsKey(exit)) {
+          add(current, exit, MallLiftLeg(lift, floor), (c.$1 + 1, c.$2));
+        }
       }
     }
     return null;
@@ -774,12 +848,13 @@ class MallMap {
       segments: [
         for (final edge in segments.values)
           if (edge.id == segmentId)
-            MallSegment(
+            MallSegment.withIntermediateViews(
               edge.id,
               edge.fromId,
               edge.toId,
               edge.approachViewId,
               edge.endViewId,
+              intermediateViewIds: edge.intermediateViewIds,
               blocked: blocked,
             )
           else

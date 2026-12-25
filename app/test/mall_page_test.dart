@@ -175,6 +175,10 @@ void main() {
         isTrue,
       );
       await tapLabel(tester, label);
+      await waitFor(tester, find.text('開始導航'));
+      expect(find.byType(DropdownButtonFormField<String>), findsNothing);
+      expect(find.byType(MallGuidancePage), findsNothing);
+      await tapLabel(tester, '使用已知起點');
       await waitFor(tester, find.text('請選擇實際出發位置'));
       expect(find.text('開始導航'), findsNothing);
       await openPositionMenu(tester);

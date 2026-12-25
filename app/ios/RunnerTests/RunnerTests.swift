@@ -844,6 +844,32 @@ class RunnerTests: XCTestCase {
     XCTAssertEqual(coordinator.currentStatus, .idle)
   }
 
+  func testMallRecordHealthMailboxOptInAndInvalidatesOldEpoch() throws {
+    let mailbox = RouteFrameMailbox()
+    let first = RouteCaptureContext(requestID: "first", session: "record", generation: 1,
+      routeID: "mall", routeVersion: 1)
+    let second = RouteCaptureContext(requestID: "second", session: "record", generation: 2,
+      routeID: "mall", routeVersion: 1)
+    let pixels = try routePixels(), stamp = CMTime(seconds: 10, preferredTimescale: 1000)
+    mailbox.activate(first, monitorHealth: true)
+    mailbox.put(pixels, pts: stamp, hostTime: stamp, epoch: first.epoch)
+    let monitored = try XCTUnwrap(mailbox.snapshot(epoch: first.epoch))
+    // Simulator cannot prove motion/pose; even unavailable is explicit
+    // monitored evidence, not fabricated clear health.
+    XCTAssertNotNil(monitored.health)
+    XCTAssertGreaterThanOrEqual(monitored.viewEpoch, 0)
+    mailbox.activate(second)
+    mailbox.put(pixels, pts: stamp, hostTime: stamp, epoch: first.epoch)
+    XCTAssertNil(mailbox.snapshot(epoch: first.epoch))
+    XCTAssertNil(mailbox.snapshot(epoch: second.epoch))
+    mailbox.put(pixels, pts: stamp, hostTime: stamp, epoch: second.epoch)
+    let manual = try XCTUnwrap(mailbox.snapshot(epoch: second.epoch))
+    XCTAssertNil(manual.health)
+    XCTAssertLessThan(manual.viewEpoch, 0)
+    mailbox.invalidate()
+    XCTAssertNil(mailbox.snapshot(epoch: second.epoch))
+  }
+
   func testRouteLatestMailboxBindsMetadataAndNeverEncodesUnrequestedFrames() throws {
     let driver = RouteTestDriver()
     var encodes = 0
@@ -2171,6 +2197,43 @@ private final class NavigationTestLocationManager: CLLocationManager {
 
 
 extension RunnerTests {
+  func testMallLandmarkTransportRetains64NativeCapAndSameQueryAcrossBatches() throws {
+    let plugin = RouteLandmarkPlugin()
+    let jpeg = RouteLandmarkProbe.fixtureJPEG()
+    let analysis = try RouteLandmarkAnalyzer.analyze(jpeg: jpeg, width: 320, height: 240,
+      includeText: false, cancelled: { false }, publish: { _ in })
+    let query = FlutterStandardTypedData(bytes: analysis.feature)
+    let hash = SHA256.hash(data: analysis.feature).map { String(format: "%02x", $0) }.joined()
+    func compare(_ id: String, count: Int, valid: Bool) {
+      let done = expectation(description: id)
+      plugin.handle(FlutterMethodCall(methodName: "compare", arguments: [
+        "requestId": id, "inputSha": hash, "query": query,
+        "references": Array(repeating: query, count: count),
+        "featureRevision": RouteLandmarkAnalyzer.featureRevision,
+        "preprocessRevision": RouteLandmarkAnalyzer.preprocessRevision
+      ])) { value in
+        let reply = value as? [String: Any]
+        XCTAssertEqual(reply?["requestId"] as? String, id)
+        XCTAssertEqual(reply?["inputSha"] as? String, hash)
+        XCTAssertEqual(reply?["status"] as? String, valid ? "ok" : "invalid")
+        if valid {
+          let distances = reply?["distances"] as? [Double]
+          XCTAssertEqual(distances?.count, count)
+          XCTAssertTrue(distances?.allSatisfy { $0.isFinite && $0 >= 0 } == true)
+        } else {
+          XCTAssertNil(reply?["distances"])
+        }
+        done.fulfill()
+      }
+      wait(for: [done], timeout: 15)
+    }
+    // Native still limits one operation to 64. Mall's Dart aggregator
+    // must consume both complete batches of the exact same query feature.
+    compare("first-64", count: 64, valid: true)
+    compare("second-64", count: 64, valid: true)
+    compare("non-mall-65", count: 65, valid: false)
+  }
+
   func testLandmarkChannelBindsIdentityAndRejectsInvalidHash() {
     let plugin = RouteLandmarkPlugin()
     let done = expectation(description: "invalid image hash replied")

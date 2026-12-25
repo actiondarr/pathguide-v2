@@ -104,6 +104,8 @@ class GuideRoundAction extends StatelessWidget {
               'Recheck position and resume' ||
               'Recheck position' ||
               'Retry location' => 'Locate',
+              'Choose a recorded starting point' => 'Known start',
+              '選擇已知起點' => '已知起點',
               'Pause navigation' ||
               'Pause indoor navigation' ||
               'Pause recognition' => 'Pause',

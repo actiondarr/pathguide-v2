@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -7,6 +8,7 @@ import '../route_memory/route_media.dart';
 import '../route_memory/route_observation_source.dart';
 import '../route_memory/route_token.dart';
 import 'mall_map.dart';
+import 'mall_segment_evidence.dart';
 
 class MallCapture {
   MallCapture(this.frame, this.analysis, {DateTime? capturedAt})
@@ -89,6 +91,7 @@ class MallRecording {
        _nodes = {...?existing?.map.nodes},
        _starts = {...?existing?.map.starts},
        _segments = {...?existing?.map.segments},
+       _committedSegmentIds = {...?existing?.map.segments.keys},
        _turns = {...?existing?.map.turns},
        _shops = {...?existing?.map.shops},
        _gates = {...?existing?.map.gates},
@@ -113,6 +116,7 @@ class MallRecording {
   final Map<String, MallNode> _nodes;
   final Map<String, MallStart> _starts;
   final Map<String, MallSegment> _segments;
+  final Set<String> _committedSegmentIds;
   final Map<MallPassage, MallDirection> _turns;
   final Map<String, MallShop> _shops;
   final Map<String, MallSign> _signs;
@@ -196,8 +200,87 @@ class MallRecording {
 
   final Map<String, MallDirection> _unfinished;
   Map<String, MallDirection> get unfinished => Map.unmodifiable(_unfinished);
-  int get remainingViews =>
-      RouteMediaBounds.viewsPerRoute - _views.length - _pendingSigns.length;
+  int get _floorViews =>
+      _starts.values
+          .where((start) => _nodes[start.nodeId]?.floorId == floor.id)
+          .length +
+      _segments.values
+          .where((edge) => _nodes[edge.fromId]?.floorId == floor.id)
+          .fold<int>(0, (count, edge) => count + edge.orderedViewIds.length) +
+      _signs.values
+          .where((sign) => _nodes[sign.nodeId]?.floorId == floor.id)
+          .length;
+
+  int get _availableViews => math.min(
+    MallMap.maxReferences - _views.length - _pendingSigns.length,
+    MallMap.maxFloorReferences - _floorViews - _pendingSigns.length,
+  );
+
+  // Pending signs and the complete approach/end group are reserved before
+  // accepting extra candidates. Total and current-floor limits both apply.
+  int get remainingViews => math.max(
+    0,
+    _availableViews - (_direction == null ? 0 : 2 + _intermediate.length),
+  );
+
+  int get newIntermediateCount => _segments.values
+      .where((edge) => !_committedSegmentIds.contains(edge.id))
+      .fold<int>(0, (count, edge) => count + edge.intermediateViewIds.length);
+
+  /// Called only by MallStore after a confirmed save. This draft may no longer
+  /// discard any of the just-persisted photographs as optional new extras.
+  void markCommitted() => _committedSegmentIds.addAll(_segments.keys);
+
+  /// Explicit fallback after a capacity error. Remove only uncommitted extra
+  /// views; preserve the manual approach, arrival, turns, signs, shops, floor
+  /// and gate connections, and all referenced media from prior saved versions.
+  void discardNewIntermediateViews() {
+    if (_direction != null || _pendingSigns.isNotEmpty) {
+      throw const FormatException('Finish pending passage first');
+    }
+    final current = build();
+    final drop = <String>{
+      for (final edge in _segments.values)
+        if (!_committedSegmentIds.contains(edge.id))
+          ...edge.intermediateViewIds,
+    };
+    if (drop.isEmpty) return;
+    final removed = _views.where((v) => drop.contains(v.viewId)).toList();
+    if (removed.length != drop.length ||
+        removed.any((v) => current.viewOwners[v.viewId] != v.nodeId)) {
+      throw const FormatException('Invalid mall reference');
+    }
+    final replacements = <String, MallSegment>{
+      for (final edge in _segments.values)
+        if (!_committedSegmentIds.contains(edge.id) &&
+            edge.intermediateViewIds.isNotEmpty)
+          edge.id: MallSegment(
+            edge.id,
+            edge.fromId,
+            edge.toId,
+            edge.approachViewId,
+            edge.endViewId,
+            blocked: edge.blocked,
+          ),
+    };
+    final remaining = _views.where((v) => !drop.contains(v.viewId)).toList();
+    final retainedHashes = <String>{
+      for (final v in remaining) ...[
+        v.imageSha,
+        if (v.featureSha != null) v.featureSha!,
+      ],
+    };
+    final removeHashes = <String>{
+      for (final v in removed) ...[
+        v.imageSha,
+        if (v.featureSha != null) v.featureSha!,
+      ],
+    }..removeAll(retainedHashes);
+    _segments.addAll(replacements);
+    _views.removeWhere((v) => drop.contains(v.viewId));
+    _media.removeWhere((sha, _) => removeHashes.contains(sha));
+  }
+
   int get segmentCount => _segments.length;
   int get shopCount => _shops.length;
   Iterable<String> get references =>
@@ -211,13 +294,25 @@ class MallRecording {
     for (final edge in _segments.values) {
       if (node(edge.id)?.floorId != floor.id) continue;
       final label = '${_nodes[edge.fromId]!.name} → ${node(edge.id)!.name}';
+      if (edge.intermediateViewIds.contains(id)) return (label, 'intermediate');
       if (edge.approachViewId == id) return (label, 'approach');
       if (edge.endViewId == id) return (label, 'end');
     }
     return null;
   }
 
+  bool canRetakeReference(String viewId) =>
+      referenceLabel(viewId) != null &&
+      !_segments.values.any(
+        (edge) =>
+            edge.intermediateViewIds.isNotEmpty &&
+            edge.orderedViewIds.contains(viewId),
+      );
+
   void replaceReference(String viewId, MallCapture capture) {
+    if (!canRetakeReference(viewId) && referenceLabel(viewId) != null) {
+      throw const FormatException('Retake ordered passage together');
+    }
     if (_direction != null || referenceLabel(viewId) == null) {
       throw const FormatException('Invalid reference');
     }
@@ -240,10 +335,12 @@ class MallRecording {
   String? _incomingId;
   MallDirection? _direction;
   MallCapture? _approach;
+  List<MallCapture> _intermediate = const [];
 
   String? get incomingId => _incomingId;
   MallDirection? get direction => _direction;
   bool get hasApproach => _approach != null;
+  int get pendingIntermediateCount => _intermediate.length;
   bool get hasStart => _starts.isNotEmpty;
   Iterable<MallNode> get floorNodes =>
       _nodes.values.where((node) => node.floorId == floor.id);
@@ -285,8 +382,7 @@ class MallRecording {
   }
 
   void _ensureRoom(int captureCount) {
-    if (_views.length + _pendingSigns.length + captureCount >
-        RouteMediaBounds.viewsPerRoute) {
+    if (captureCount > _availableViews) {
       throw const FormatException('Mall reference limit');
     }
   }
@@ -376,11 +472,85 @@ class MallRecording {
     _ensureRoom(2);
     _ensureDistinct(capture.reference(id, id));
     _approach = capture;
+    _intermediate = const [];
+  }
+
+  MallCapture _frozenCandidate(MallCapture capture) => MallCapture(
+    RouteKeyframe(
+      Uint8List.fromList(capture.frame.bytes).asUnmodifiableView(),
+      capture.frame.width,
+      capture.frame.height,
+      capture.frame.observation,
+    ),
+    capture.analysis,
+    capturedAt: capture.capturedAt,
+  );
+
+  void _validateSelectedMedia(List<MallCapture> captures) {
+    final images = <String>{
+      for (final view in _views) view.imageSha,
+      for (final sign in _pendingSigns.values) sign.capture.analysis.imageSha,
+    };
+    final features = <String>{
+      for (final view in _views)
+        if (view.featureSha != null) view.featureSha!,
+      for (final sign in _pendingSigns.values)
+        sha256.convert(sign.capture.analysis.feature).toString(),
+    };
+    for (final capture in captures) {
+      final reference = capture.reference(id, id);
+      if (sha256.convert(capture.frame.bytes).toString() !=
+              reference.imageSha ||
+          !images.add(reference.imageSha) ||
+          !features.add(reference.featureSha!)) {
+        throw const FormatException('Repeated position image');
+      }
+    }
+  }
+
+  /// Approve ordered earlier candidate views only for the selected directed
+  /// passage. Commit nothing until a real manual endpoint is also recorded.
+  /// Failure leaves the previous manual/selected approach untouched.
+  void recordSelectedApproaches(
+    MallCapture approach, {
+    List<MallCapture> intermediate = const [],
+  }) {
+    if (_direction == null || _incomingId == null) {
+      throw const FormatException('Choose a direction');
+    }
+    if (intermediate.isEmpty) {
+      recordApproach(approach);
+      return;
+    }
+    if (intermediate.length > MallSegment.maxIntermediateViews) {
+      throw const FormatException('Invalid ordered candidates');
+    }
+    try {
+      _ensureRoom(2 + intermediate.length);
+    } on FormatException {
+      throw const FormatException('Mall candidate limit');
+    }
+    final captures = [
+      for (final capture in intermediate) _frozenCandidate(capture),
+      _frozenCandidate(approach),
+    ];
+    _validateSelectedMedia(captures);
+    if (!orderedMallCaptureEvidence(
+      [for (final capture in captures) capture.reference(id, id)],
+      routeId: id,
+      routeVersion: baseRevision + 1,
+      candidateCount: captures.length,
+    )) {
+      throw const FormatException('Invalid ordered candidates');
+    }
+    _intermediate = List.unmodifiable(captures.take(captures.length - 1));
+    _approach = captures.last;
   }
 
   void cancelSegment() {
     _direction = null;
     _approach = null;
+    _intermediate = const [];
     _segmentSigns.clear();
   }
 
@@ -410,11 +580,30 @@ class MallRecording {
             (before['capturedHostSeconds'] as num)) {
       throw const FormatException('Interrupted segment');
     }
-    _ensureRoom(2);
+    _ensureRoom(2 + _intermediate.length);
+    if (_intermediate.isNotEmpty) {
+      final captures = [..._intermediate, approach, capture];
+      _validateSelectedMedia(captures);
+      if (!orderedMallCaptureEvidence(
+        [for (final item in captures) item.reference(id, id)],
+        routeId: id,
+        routeVersion: baseRevision + 1,
+        candidateCount: _intermediate.length + 1,
+      )) {
+        throw const FormatException('Invalid ordered candidates');
+      }
+    }
     final from = node(incoming)!;
     final end = _checkedNode(name, existingNodeId);
     if (from.id == end.id) throw const FormatException('Same position');
-    final edge = MallSegment(newId(), from.id, end.id, newId(), newId());
+    final edge = MallSegment.withIntermediateViews(
+      newId(),
+      from.id,
+      end.id,
+      newId(),
+      newId(),
+      intermediateViewIds: [for (final _ in _intermediate) newId()],
+    );
     final mid = approach.reference(edge.id, edge.approachViewId);
     final finish = capture.reference(edge.id, edge.endViewId);
     _ensureDistinct(finish);
@@ -454,6 +643,10 @@ class MallRecording {
     _segments[edge.id] = edge;
     _turns[(incomingId: incoming, outgoingId: edge.id)] = direction;
     if (shop != null) _shops[shop.id] = shop;
+    for (var i = 0; i < _intermediate.length; i++) {
+      final item = _intermediate[i];
+      _attach(item.reference(edge.id, edge.intermediateViewIds[i]), item);
+    }
     _attach(mid, approach);
     _attach(finish, capture);
     for (var i = 0; i < _segmentSigns.length; i++) {
@@ -469,7 +662,7 @@ class MallRecording {
   MallSignDraft recordSign(MallCapture capture) {
     final near = _incomingId == null ? null : node(_incomingId!);
     if (near == null) throw const FormatException('Record the start first');
-    _ensureRoom(_direction == null ? 1 : 3);
+    _ensureRoom(_direction == null ? 1 : 3 + _intermediate.length);
     final sign = MallSignDraft._(newId(), near.id, capture);
     _pendingSigns[sign.id] = sign;
     if (_direction != null) _segmentSigns.add(sign);
@@ -523,6 +716,20 @@ class MallRecording {
         'Finish or discard the pending segment and review signs',
       );
     }
+    return _mapSnapshot();
+  }
+
+  /// Review only: a completed graph may be previewed before the remaining
+  /// sign decisions are committed. Pending signs and unfinished photos are
+  /// not navigation references. Never mutate draft, media or storage.
+  MallMap previewMap() {
+    if (_direction != null) {
+      throw const FormatException('Finish or discard the pending segment');
+    }
+    return _mapSnapshot();
+  }
+
+  MallMap _mapSnapshot() {
     return MallMap(
       id: id,
       name: name,

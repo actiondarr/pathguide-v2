@@ -66,8 +66,16 @@ class MallStore {
     );
   }
 
-  Future<MallSavedMap> saveRecording(MallRecording draft) =>
-      _save(draft.build(), draft.baseRevision, draft.views, draft.media);
+  Future<MallSavedMap> saveRecording(MallRecording draft) async {
+    final saved = await _save(
+      draft.build(),
+      draft.baseRevision,
+      draft.views,
+      draft.media,
+    );
+    draft.markCommitted();
+    return saved;
+  }
 
   Future<MallSavedMap> setPassageStatus(
     MallSavedMap saved,

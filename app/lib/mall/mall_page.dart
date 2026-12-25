@@ -1045,7 +1045,48 @@ class _MallSearchPageState extends State<_MallSearchPage> {
   late String? _shop = widget.initialPlan?.shopId ?? widget.preferredShopId;
   String? _deliberateStart;
   bool _changingStart = false;
+  // Daily navigation normally verifies the actual recorded anchor after a
+  // deliberate Start. The existing manual selection is an explicit fallback;
+  // expanding its dropdown is a separate UI choice.
+  bool _manualLocation = false;
+  bool get _automaticAllowed => widget.familiar && widget.initialPlan == null;
+  final _selectionScroll = ScrollController();
+  final _manualStartFocus = FocusNode(
+    debugLabel: 'Mall manual starting position',
+  );
+  final _manualStartPanel = GlobalKey();
+  final _automaticStartPanel = GlobalKey();
   late String? _start = _initialStart();
+
+  @override
+  void dispose() {
+    _selectionScroll.dispose();
+    _manualStartFocus.dispose();
+    super.dispose();
+  }
+
+  // An explicit switch replaces a fairly long auto/manual panel. On a small
+  // screen the old scroll offset could otherwise leave the newly selected
+  // control above the viewport. Reveal just the newly requested panel.
+  void _revealLocationPanel(GlobalKey panel) {
+    if (_selectionScroll.hasClients) {
+      _selectionScroll.jumpTo(_selectionScroll.position.minScrollExtent);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final target = panel.currentContext;
+      if (mounted && target != null) {
+        Scrollable.ensureVisible(
+          target,
+          alignment: .2,
+          duration: Duration.zero,
+        );
+        if (identical(panel, _manualStartPanel) &&
+            _manualStartFocus.context != null) {
+          _manualStartFocus.requestFocus();
+        }
+      }
+    });
+  }
 
   String? _initialStart() {
     final plan = widget.initialPlan;
@@ -1132,6 +1173,7 @@ class _MallSearchPageState extends State<_MallSearchPage> {
         _start = null;
         _deliberateStart = null;
         _changingStart = false;
+        _manualLocation = false;
         _familiarNotice = t(
           '商場路網已更改，請重新選店舖及起點。',
           'Mall map changed. Choose your shop and start again.',
@@ -1145,6 +1187,7 @@ class _MallSearchPageState extends State<_MallSearchPage> {
           _start = null;
           _deliberateStart = null;
           _changingStart = false;
+          _manualLocation = false;
           _mapUnavailable = true;
           _familiarNotice = t(
             '未能核對現有商場路網。請返回商場列表再試。',
@@ -1262,8 +1305,38 @@ class _MallSearchPageState extends State<_MallSearchPage> {
     );
   }
 
-  Future<void> _guide(MallShop shop) async {
-    final start = _start;
+  Widget _favoriteButton(MallShop shop) => TextButton(
+    onPressed: _checkingMap || _mapUnavailable
+        ? null
+        : () async {
+            final key = _shopKey(_map.id, shop.id);
+            if (widget.settings.indoorFavorites.contains(key)) {
+              await widget.settings.forgetIndoorFavorite(key);
+            } else {
+              await widget.settings.rememberIndoorDestination(
+                key,
+                favorite: true,
+              );
+            }
+            if (mounted) setState(() {});
+          },
+    child: Text(
+      widget.settings.indoorFavorites.contains(_shopKey(_map.id, shop.id))
+          ? t('取消收藏室內目的地', 'Remove indoor favourite')
+          : t('收藏室內目的地', 'Favourite indoor destination'),
+    ),
+  );
+
+  String _liftDescription(MallLiftLeg leg) => t(
+    '乘搭 ${leg.lift.group} 升降機到 ${_map.floors[leg.targetFloorId]!.label}，出𨋢後核對樓層同面向。',
+    'Take lift ${leg.lift.group} to ${_map.floors[leg.targetFloorId]!.label}. Floor and facing will be checked at the exit.',
+  );
+
+  Future<void> _guide(MallShop shop, {bool automatic = false}) async {
+    if (automatic && (!_automaticAllowed || _manualLocation)) return;
+    // A nominal reachable start satisfies the existing constructor only. It
+    // is neither shown nor treated as the person's position in auto mode.
+    final start = automatic ? _startsFor(shop).firstOrNull : _start;
     if (start == null || !_startsFor(shop).contains(start)) return;
     if (widget.planning) {
       final MallPlan plan = (
@@ -1281,7 +1354,8 @@ class _MallSearchPageState extends State<_MallSearchPage> {
       return;
     }
     if (widget.familiar && (!await _confirmCurrentMap() || !mounted)) return;
-    if (_start != start ||
+    if ((!automatic && _start != start) ||
+        (automatic && (!_automaticAllowed || _manualLocation)) ||
         _shop != shop.id ||
         !_startsFor(shop).contains(start)) {
       return;
@@ -1297,6 +1371,7 @@ class _MallSearchPageState extends State<_MallSearchPage> {
           saved: _saved,
           startId: start,
           shopId: shop.id,
+          automaticStart: automatic,
           previewBuilder: widget.previewBuilder,
           onFinished: widget.onFinished,
         ),
@@ -1372,28 +1447,35 @@ class _MallSearchPageState extends State<_MallSearchPage> {
     final start = _start;
     final starts = shop == null ? <String>[] : _startsFor(shop);
     final walking = shop == null ? <String>[] : _walkingStarts(shop, starts);
+    final autoReady =
+        _automaticAllowed &&
+        !_manualLocation &&
+        shop != null &&
+        starts.isNotEmpty;
     final uniqueWalking =
         !_changingStart && walking.length == 1 && start == walking.single;
     final doorCheck =
         start != null &&
         shop != null &&
         _map.route(start, shop.id)?.isEmpty == true;
-    final route = shop == null || start == null
+    final itinerary = shop == null || start == null || autoReady
         ? null
-        : _map.route(start, shop.id);
+        : _map.itinerary(start, shop.id);
+    final route = itinerary?.walkingSegments;
     final results = _map.search(_query);
     return Scaffold(
       appBar: AppBar(title: Text(_map.name)),
-      bottomNavigationBar: route != null && shop != null && start != null
+      bottomNavigationBar:
+          shop != null && (autoReady || (route != null && start != null))
           ? GuideStartAction(
               key: const ValueKey('indoor-preview-start'),
               onPressed: _checkingMap || _mapUnavailable
                   ? null
-                  : () => _guide(shop),
+                  : () => _guide(shop, automatic: autoReady),
               label: Text(
                 widget.planning
                     ? t('選用這段室內路線', 'Use this indoor route')
-                    : doorCheck
+                    : doorCheck && !autoReady
                     ? t('核對店門位置', 'Verify shop entrance')
                     : t('開始導航', 'Start guidance'),
               ),
@@ -1401,6 +1483,7 @@ class _MallSearchPageState extends State<_MallSearchPage> {
           : null,
       body: SafeArea(
         child: ListView(
+          controller: _selectionScroll,
           padding: const EdgeInsets.all(16),
           children: [
             if (widget.initialPlan != null)
@@ -1453,8 +1536,62 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                 _shop = null;
               }),
             ),
-            if (uniqueWalking)
+            if (autoReady) ...[
               Semantics(
+                key: _automaticStartPanel,
+                header: true,
+                child: Text(
+                  t(
+                    '目的地：${_shopLabel(shop)}',
+                    'Destination: ${_shopLabel(shop)}',
+                  ),
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+              ),
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  t(
+                    '開始後先自動核對你嘅已錄位置同面向；未核實前唔會提供方向。',
+                    'Guidance first checks your recorded location and facing. No directions before verification.',
+                  ),
+                ),
+              ),
+              TextButton(
+                onPressed: _checkingMap || _mapUnavailable
+                    ? null
+                    : () {
+                        setState(() {
+                          _manualLocation = true;
+                          _changingStart = false;
+                          _start = _chooseFamiliarStart(shop, starts);
+                        });
+                        _revealLocationPanel(_manualStartPanel);
+                      },
+                child: Text(t('使用已知起點', 'Use a recorded starting point')),
+              ),
+              _favoriteButton(shop),
+            ] else if (_automaticAllowed && shop != null && starts.isNotEmpty)
+              TextButton(
+                onPressed: _checkingMap || _mapUnavailable
+                    ? null
+                    : () {
+                        setState(() {
+                          _manualLocation = false;
+                          _changingStart = false;
+                          _deliberateStart = null;
+                          _start = _chooseFamiliarStart(shop, starts);
+                        });
+                        _revealLocationPanel(_automaticStartPanel);
+                      },
+                child: Text(
+                  t('改為自動核對位置', 'Switch to automatic location check'),
+                ),
+              ),
+            if (!autoReady && uniqueWalking)
+              Semantics(
+                key: _manualStartPanel,
+                liveRegion: true,
                 container: true,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1474,7 +1611,10 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                       TextButton(
                         onPressed: _checkingMap || _mapUnavailable
                             ? null
-                            : () => setState(() => _changingStart = true),
+                            : () {
+                                setState(() => _changingStart = true);
+                                _revealLocationPanel(_manualStartPanel);
+                              },
                         child: Text(
                           t(
                             '更改起點／已在店門',
@@ -1485,50 +1625,57 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                   ],
                 ),
               )
-            else if (shop != null && starts.isNotEmpty)
-              DropdownButtonFormField<String>(
-                key: ValueKey((shop.id, _start)),
-                initialValue: starts.contains(start) ? start : null,
-                isExpanded: true,
-                hint: Text(
-                  t('請選擇實際出發位置', 'Choose your actual starting position'),
-                ),
-                decoration: InputDecoration(
-                  labelText: t('你由邊度出發？', 'Where will you start?'),
-                ),
-                selectedItemBuilder: (_) => [
-                  for (final start in starts)
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                        _startLabel(start),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
+            else if (!autoReady && shop != null && starts.isNotEmpty)
+              KeyedSubtree(
+                key: _manualStartPanel,
+                child: DropdownButtonFormField<String>(
+                  key: ValueKey((shop.id, _start)),
+                  focusNode: _manualStartFocus,
+                  initialValue: starts.contains(start) ? start : null,
+                  isExpanded: true,
+                  hint: Text(
+                    t('請選擇實際出發位置', 'Choose your actual starting position'),
+                  ),
+                  decoration: InputDecoration(
+                    labelText: t('你由邊度出發？', 'Where will you start?'),
+                  ),
+                  selectedItemBuilder: (_) => [
+                    for (final start in starts)
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          _startLabel(start),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
-                    ),
-                ],
-                items: [
-                  for (final start in starts)
-                    DropdownMenuItem(
-                      value: start,
-                      child: Text(
-                        _map.route(start, shop.id)?.isEmpty == true
-                            ? t(
-                                '${_startLabel(start)}（已在店門，只核對位置）',
-                                '${_startLabel(start)} (already at entrance, verify location only)',
-                              )
-                            : _startLabel(start),
+                  ],
+                  items: [
+                    for (final start in starts)
+                      DropdownMenuItem(
+                        value: start,
+                        child: Text(
+                          _map.route(start, shop.id)?.isEmpty == true
+                              ? t(
+                                  '${_startLabel(start)}（已在店門，只核對位置）',
+                                  '${_startLabel(start)} (already at entrance, verify location only)',
+                                )
+                              : _startLabel(start),
+                        ),
                       ),
-                    ),
-                ],
-                onChanged: _checkingMap || _mapUnavailable
-                    ? null
-                    : (value) => setState(() {
-                        _start = value;
-                        _deliberateStart = value;
-                      }),
+                  ],
+                  onChanged: _checkingMap || _mapUnavailable
+                      ? null
+                      : (value) => setState(() {
+                          _start = value;
+                          _deliberateStart = value;
+                        }),
+                ),
               ),
-            if (shop != null && starts.isNotEmpty && start == null)
+            if (!autoReady &&
+                shop != null &&
+                starts.isNotEmpty &&
+                start == null)
               Text(
                 t(
                   walking.isEmpty
@@ -1540,7 +1687,10 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                 ),
               ),
             const SizedBox(height: 12),
-            if (route != null && shop != null && start != null) ...[
+            if (!autoReady &&
+                route != null &&
+                shop != null &&
+                start != null) ...[
               Semantics(
                 liveRegion: true,
                 child: Text(
@@ -1556,46 +1706,23 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
               ),
-              if (_map.itinerary(start, shop.id)?.lift case final lift?)
-                Text(
-                  t(
-                    '乘搭 ${lift.group} 升降機到 ${_map.floors[shop.floorId]!.label}，出𨋢後自動核對樓層同面向。',
-                    'Take lift ${lift.group} to ${_map.floors[shop.floorId]!.label}. Floor and facing will be checked automatically.',
-                  ),
-                ),
-              if (!widget.planning && !widget.management)
-                TextButton(
-                  onPressed: () async {
-                    final key = _shopKey(_map.id, shop.id);
-                    if (widget.settings.indoorFavorites.contains(key)) {
-                      await widget.settings.forgetIndoorFavorite(key);
-                    } else {
-                      await widget.settings.rememberIndoorDestination(
-                        key,
-                        favorite: true,
-                      );
-                    }
-                    if (mounted) setState(() {});
-                  },
-                  child: Text(
-                    widget.settings.indoorFavorites.contains(
-                          _shopKey(_map.id, shop.id),
-                        )
-                        ? t('取消收藏室內目的地', 'Remove indoor favourite')
-                        : t('收藏室內目的地', 'Favourite indoor destination'),
-                  ),
-                ),
+              for (final leg in itinerary!.liftLegs)
+                Text(_liftDescription(leg)),
+              if (!widget.planning && !widget.management) _favoriteButton(shop),
               ExpansionTile(
                 key: ValueKey((shop.id, _start)),
                 title: Text(t('路線詳情', 'Route details')),
                 children: [
-                  for (final segment in route)
-                    Text(
-                      t(
-                        '經 ${_map.nodes[segment.toId]!.name}',
-                        'Via ${_map.nodes[segment.toId]!.name}',
+                  for (final leg in itinerary.legs)
+                    switch (leg) {
+                      MallWalkLeg(:final segment) => Text(
+                        t(
+                          '經 ${_map.nodes[segment.toId]!.name}',
+                          'Via ${_map.nodes[segment.toId]!.name}',
+                        ),
                       ),
-                    ),
+                      MallLiftLeg() => Text(_liftDescription(leg)),
+                    },
                 ],
               ),
             ],

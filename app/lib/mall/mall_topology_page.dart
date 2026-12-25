@@ -14,10 +14,12 @@ class MallTopologyPage extends StatelessWidget {
     super.key,
     required this.map,
     required this.settings,
+    this.unsaved = false,
   });
 
   final MallMap map;
   final AppSettings settings;
+  final bool unsaved;
 
   String t(String zh, String en) => mallText(settings, zh, en);
 
@@ -137,9 +139,16 @@ class MallTopologyPage extends StatelessWidget {
                   ),
                 ),
                 subtitle: Text(
-                  edge.blocked
-                      ? t('已封閉，唔可通行', 'Closed; not usable')
-                      : t('已錄，箭嘴代表記錄方向', 'Recorded in this direction'),
+                  [
+                    edge.blocked
+                        ? t('已封閉，唔可通行', 'Closed; not usable')
+                        : t('已錄，箭嘴代表記錄方向', 'Recorded in this direction'),
+                    if (edge.intermediateViewIds.isNotEmpty)
+                      t(
+                        '${edge.intermediateViewIds.length} 張較早沿途參照（進度證據，唔係終點）',
+                        '${edge.intermediateViewIds.length} earlier reference views (progress only, not arrival)',
+                      ),
+                  ].join(' · '),
                 ),
               ),
             ExpansionTile(
@@ -174,7 +183,26 @@ class MallTopologyPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(t('路網示意圖', 'Recorded topology'))),
+    appBar: AppBar(
+      title: Text(
+        unsaved
+            ? t('路網覆核（未儲存）', 'Unsaved map review')
+            : t('路網示意圖', 'Recorded topology'),
+      ),
+    ),
+    bottomNavigationBar: !unsaved
+        ? null
+        : SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+              child: FilledButton(
+                key: const ValueKey('mall-topology-return-review'),
+                style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
+                onPressed: () => Navigator.pop(context),
+                child: Text(t('返回錄路覆核', 'Return to recording review')),
+              ),
+            ),
+          ),
     body: SafeArea(
       child: ListView(
         padding: const EdgeInsets.all(16),
@@ -186,6 +214,16 @@ class MallTopologyPage extends StatelessWidget {
               style: Theme.of(context).textTheme.headlineSmall,
             ),
           ),
+          if (unsaved)
+            Semantics(
+              header: true,
+              child: Text(
+                t(
+                  '未儲存嘅路網覆核。新路段暫未可用於正式導航；未決定嘅店招留待覆核。返回後先可確認儲存。',
+                  'Uncommitted map review. New passages are not available for guidance yet. Pending signs remain for review. Return to confirm saving.',
+                ),
+              ),
+            ),
           Text(
             t(
               '只顯示已錄位置及連接。此圖並非實際平面圖，唔代表真實距離、方向或可行路線；未錄轉向唔會自動連接。',

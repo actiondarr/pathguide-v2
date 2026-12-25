@@ -773,6 +773,7 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
     stopScene()
     objects = nil
     walkingRequested = args["trackWalking"] as? Bool == true
+    let monitorHealth = walkingRequested || args["monitorHealth"] as? Bool == true
     let previous = access
     walking?.stop()
     walking = nil
@@ -816,7 +817,7 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
         guard allowed else {
           self.publish("permission"); reply.finish(self.failure("permission")); client.cancel(); return
         }
-        self.mailbox.activate(next, monitorHealth: self.driver is AVRouteCaptureDriver && self.walkingRequested)
+        self.mailbox.activate(next, monitorHealth: self.driver is AVRouteCaptureDriver && monitorHealth)
         self.sessionQueue.async {
           guard DispatchQueue.main.sync(execute: { client.isCurrent && self.isActive() }) else {
             DispatchQueue.main.async { reply.finish(["status": "paused"]); client.cancel() }
