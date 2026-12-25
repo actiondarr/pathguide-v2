@@ -1974,7 +1974,7 @@ class _NavigationPageState extends State<NavigationPage>
       ),
       question: GuideRoundAction(
         icon: Icons.mic,
-        label: _text('問一下', 'Ask'),
+        label: _text('問目前畫面', 'Ask about the view'),
         size: GuideActionSize.camera,
         labelPill: true,
         boldLabel: true,
@@ -1983,6 +1983,7 @@ class _NavigationPageState extends State<NavigationPage>
       scene: GuideSceneAction(
         onCameraStage: true,
         input: _guideSceneInput,
+        cameraPermissionDenied: guidePermissionFailure(_recognition.failureNotice ?? ''),
         settings: widget.settings,
         voice: _voiceOutput,
         taskCurrent: () =>

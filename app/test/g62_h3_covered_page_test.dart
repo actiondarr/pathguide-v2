@@ -299,7 +299,7 @@ void main() {
         // No GPS fix can authorize the independently recorded covered gap alone.
         await walk(18, 60, speed: 0);
         await walk(20, 60, speed: 0);
-        expect(find.textContaining('已核對出口地標'), findsNothing);
+        expect(find.textContaining('已認到出口地標'), findsNothing);
         Future<void> pollUntil(bool Function() done) async {
           for (var i = 0; i < 100 && !done(); i++) {
             await t.pump(const Duration(milliseconds: 200));
@@ -389,7 +389,7 @@ void main() {
         stage = 1;
         steps = 4;
         time = 21;
-        await pollUntil(() => delivered('已核對出口地標，請企定等候精確 GPS'));
+        await pollUntil(() => delivered('已認到出口地標。請企定，等手機確認戶外位置同下一步方向。聽到方向提示先再行。'));
 
         expect(native.calls.where((c) => c == 'start'), hasLength(1));
         if (mode == 'normal') {
@@ -416,14 +416,14 @@ void main() {
             expect(stopCount(), 2);
           }
           final exitCount = speech.spoken
-              .where((s) => s.contains('已核對出口地標，請企定等候精確 GPS'))
+              .where((s) => s.contains('已認到出口地標。請企定，等手機確認戶外位置同下一步方向。聽到方向提示先再行。'))
               .length;
           stage = 1;
           await pollUntil(
             () => ax
-                ? delivered('已核對出口地標，請企定等候精確 GPS')
+                ? delivered('已認到出口地標。請企定，等手機確認戶外位置同下一步方向。聽到方向提示先再行。')
                 : speech.spoken
-                          .where((s) => s.contains('已核對出口地標，請企定等候精確 GPS'))
+                          .where((s) => s.contains('已認到出口地標。請企定，等手機確認戶外位置同下一步方向。聽到方向提示先再行。'))
                           .length >
                       exitCount,
           );

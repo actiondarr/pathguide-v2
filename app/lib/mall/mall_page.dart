@@ -359,7 +359,7 @@ class _MallPageState extends State<MallPage> {
           builder: (dialog) => AlertDialog(
             scrollable: true,
             title: _guidedDialogLabel(
-              '正式路網已儲存',
+              '路線已儲存',
               'Map already published',
               'Map saved',
             ),
@@ -1280,7 +1280,14 @@ class _MallSetupDialogState extends State<_MallSetupDialog> {
   Widget _label(TextEditingController controller, String label) =>
       TextFormField(
         controller: controller,
-        decoration: InputDecoration(labelText: label),
+        decoration: InputDecoration(
+          labelText: label,
+          suffixIcon: controller != _floor ? null : MallLabelSuggestions(
+            label: t('揀常見樓層名稱', 'Choose a common floor label'),
+            options: [t('地下', 'G/F'), 'L1', 'L2', 'L3'],
+            onPick: (v) => controller.text = v,
+          ),
+        ),
         maxLength: 120,
         validator: (value) {
           final label = value!.trim();
@@ -1330,6 +1337,7 @@ class _MallSetupDialogState extends State<_MallSetupDialog> {
               ),
             ],
             if (_floorId == null) _label(_floor, t('樓層名稱', 'Floor name')),
+            Text(t('請對照現場樓層牌。揀名稱唔代表已定位。', 'Check the floor sign here. Choosing a label does not locate you.')),
           ],
         ),
       ),
@@ -1626,19 +1634,16 @@ class _MallSearchPageState extends State<_MallSearchPage> {
     final available = _startsFor(shop);
     final walkingCount = _walkingStarts(shop, available).length;
     final hasDoorCheck = walkingCount < available.length;
+    // A shop door can be verified without a walk. Do not count that check as
+    // another recorded walking start, even outside the familiar route list.
     final coverage = available.isEmpty
         ? t('未有已核實開放路線。', 'No verified open route.')
-        : widget.familiar
-        ? [
+        : [
             if (walkingCount > 0)
-              t('$walkingCount 個步行可達起點', '$walkingCount walking starts'),
+              t('已錄製 $walkingCount 個可用起點', walkingCount == 1 ? '1 recorded starting point' : '$walkingCount recorded starting points'),
             if (hasDoorCheck)
               t('可核對店門', 'Shop entrance verification available'),
-          ].join(' · ')
-        : t(
-            '${available.length} 個可達起點',
-            '${available.length} available starts',
-          );
+          ].join(' · ');
     return ListTile(
       title: Text(_shopLabel(shop)),
       subtitle: Text(coverage),
@@ -1833,7 +1838,7 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                 liveRegion: true,
                 child: Text(
                   t(
-                    '戶外導航已結束。請核對商場、樓層及起點。按開始導航後會重新辨認位置同面向。',
+                    '戶外導航已結束。請核對商場、樓層及起點。按開始導航後會重新確認位置同面向。',
                     'Outdoor guidance ended. Check the mall, floor and start. Start guidance to verify your position and facing again.',
                   ),
                 ),
@@ -1912,7 +1917,7 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                         });
                         _revealLocationPanel(_manualStartPanel);
                       },
-                child: Text(t('使用已知起點', 'Use a recorded starting point')),
+                child: Text(t('選擇我身處嘅位置', 'Choose my known location')),
               ),
               _favoriteButton(shop),
             ] else if (_automaticAllowed && shop != null && starts.isNotEmpty)

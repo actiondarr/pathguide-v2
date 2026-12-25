@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/mall/mall_draft_journal.dart';
 import 'package:pathguide/mall/mall_record_page.dart';
 
+import 'mall_page_test.dart' show field;
 import 'support/g15_capture.dart';
 import 'support/g60_guided_fixture.dart';
 
@@ -56,6 +57,13 @@ Future<void> chooseFloor(G60GuidedHost h, String floor) async {
 Future<void> fillExit(G60GuidedHost h, List<String> ocr) async {
   h.ocr = ocr;
   await h.press('拍攝升降機出口');
+  final name = field('起點名稱');
+  await h.wait(name);
+  expect(
+    h.t.widget<TextField>(name).controller!.text,
+    ocr.contains('L1') && ocr.contains('A出口') ? 'A出口' : '',
+    reason: 'Use the confirmed floor to separate its sign from the only remaining name. Do not propose an ambiguous name.',
+  );
   await h.enter('起點名稱', 'A出口');
   await h.press('右');
   await h.wait(find.text('確認同一組升降機 A組 嘅出口及面向'));
@@ -143,6 +151,23 @@ void main() {
         expect(missing.snapshot.views.length, originViews);
         expect(h.sequence, sequenceAtWait + 2);
 
+        // A correctly photographed floor sign confirms only the floor.
+        // Without a landmark name, even pressing Confirm cannot pair or save.
+        h.ocr = ['L1'];
+        await h.press('拍攝升降機出口');
+        await h.wait(field('起點名稱'));
+        expect(h.t.widget<TextField>(field('起點名稱')).controller!.text, isEmpty);
+        expect(h.t.widget<TextField>(field('現場樓層牌文字')).controller!.text, 'L1');
+        await h.press('確認出口樓層及面向');
+        await h.wait(find.text('請填寫'));
+        expect(
+          (await h.persisted()).snapshot.map!.lifts.values.single.exitId,
+          isNull,
+        );
+        expect((await h.persisted()).snapshot.views, hasLength(originViews));
+        await h.press('取消');
+        await h.wait(find.text('拍攝升降機出口'));
+
         await fillExit(h, ['L1', 'A出口']);
         await confirmSign(h, 'L1');
         await h.wait(find.textContaining('已配對 A組'));
@@ -156,11 +181,30 @@ void main() {
         expect(exitNode.name, 'A出口');
         expect(paired.snapshot.map!.starts, hasLength(2));
         expect(paired.snapshot.views.length, originViews + 1);
-        expect(h.sequence, sequenceAtWait + 3);
+        expect(h.sequence, sequenceAtWait + 4);
         expect(h.leases, 2);
         expect(await h.t.runAsync(h.store.list), isEmpty);
         await captureG15(t, 'g60-p2-verified-paired-lift');
         expect(find.text('直行'), findsOneWidget);
+        // At the next lift wait, a saved group name can be reused or changed.
+        // Merely selecting a suggestion must not record another lift.
+        await h.press('直行');
+        await h.press('拍攝接近相片');
+        await h.fork('另一個候梯點');
+        await h.press('記錄升降機候梯點');
+        final groups = find.byTooltip('揀已錄升降機組別');
+        await h.wait(groups);
+        await t.ensureVisible(groups);
+        await t.tap(groups);
+        await t.pumpAndSettle();
+        await h.press('A組');
+        expect(t.widget<TextField>(field('升降機組別')).controller!.text, 'A組');
+        expect((await h.persisted()).snapshot.map!.lifts, hasLength(1));
+        await h.enter('升降機組別', 'B組');
+        expect(t.widget<TextField>(field('升降機組別')).controller!.text, 'B組');
+        await h.press('取消');
+        expect((await h.persisted()).snapshot.map!.lifts, hasLength(1));
+        await h.expectNoPublished();
         await h.keepAndLeave();
         await h.expectNoPublished();
         expect(t.takeException(), isNull);

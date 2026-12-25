@@ -196,7 +196,7 @@ void main() {
       for (final (time, east) in [(28, 120), (31, 126), (34, 132), (37, 138)]) {
         await go(time, east);
       }
-      await tap(t, find.text('結束錄製並覆核'));
+      await tap(t, find.text('完成錄製，檢查路線'));
       expect(location.stops, greaterThanOrEqualTo(1));
       final review = find.byType(OutdoorRouteOverview);
       final old = t.widget<OutdoorRouteOverview>(review).track;
@@ -238,7 +238,7 @@ void main() {
       await captureG15(t, 'g61-fresh-gap-reviewed');
       await saveTap(
         t,
-        find.widgetWithText(FilledButton, '保存路線'),
+        find.widgetWithText(FilledButton, '儲存路線'),
         find.byType(OutdoorRecordingPage),
       );
       var rows = (await disk(t, store.list)).routes;

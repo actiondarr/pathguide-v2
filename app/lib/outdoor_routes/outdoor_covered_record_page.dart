@@ -59,6 +59,7 @@ class _OutdoorCoveredRecordPageState extends State<OutdoorCoveredRecordPage>
   final _name = TextEditingController(),
       _level = TextEditingController(),
       _facing = TextEditingController();
+  final _levelFocus = FocusNode();
   final _anchors = <OutdoorCoveredAnchor>[];
   final _views = <CapturedRouteView>[];
   final _media = <String, Uint8List>{};
@@ -332,6 +333,51 @@ class _OutdoorCoveredRecordPageState extends State<OutdoorCoveredRecordPage>
     OutdoorCoveredAction.exit => t('出口', 'Exit'),
   };
 
+  Widget _steps() {
+    final (title, hint) = _interrupted
+        ? (
+            t('錄製已中斷', 'Recording interrupted'),
+            t(
+              '保留已拍相片。未核對嘅路段唔會提供方向。',
+              'Keep the photos already taken. Unverified passages will not give directions.',
+            ),
+          )
+        : _exitCaptured
+        ? (
+            t('第 3 步：出口', 'Step 3: exit'),
+            t(
+              '出口相片已記低。返回戶外錄路，喺出口等 GPS 回復。未核對前唔會接返戶外路線。',
+              'Exit photo recorded. Return to outdoor recording and wait at the exit for GPS. The outdoor route does not resume until GPS is verified.',
+            ),
+          )
+        : _anchors.isEmpty
+        ? (
+            t('第 1 步：入口', 'Step 1: entrance'),
+            t(
+              '喺入口企定，揀一個唔會移動嘅地標。先拍入口，再拍沿路地標，最後拍出口。',
+              'Stand at the entrance and choose a fixed landmark. Record the entrance, then landmarks along the way, then the exit.',
+            ),
+          )
+        : (
+            t('第 2 步：沿路地標', 'Step 2: landmarks along the way'),
+            t(
+              '到固定地標或轉彎位先拍。到出口就揀「拍攝並確認出口」。',
+              'Capture a fixed landmark or turn when you reach it. At the exit, choose Capture and confirm exit.',
+            ),
+          );
+    return Semantics(
+      header: true,
+      liveRegion: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: Theme.of(context).textTheme.titleLarge),
+          Text(hint),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final canCapture =
@@ -355,6 +401,7 @@ class _OutdoorCoveredRecordPageState extends State<OutdoorCoveredRecordPage>
               child: ListView(
                 padding: const EdgeInsets.all(12),
                 children: [
+                  _steps(),
                   Text(
                     t(
                       '同行者請核對實際層級、固定地標及朝向；唔好依賴 GPS 推斷橋上橋下。',
@@ -401,6 +448,7 @@ class _OutdoorCoveredRecordPageState extends State<OutdoorCoveredRecordPage>
                     ),
                     TextField(
                       controller: _level,
+                      focusNode: _levelFocus,
                       maxLength: 120,
                       enabled: !_busy,
                       onChanged: (_) => setState(() => _confirmed = false),
@@ -409,6 +457,28 @@ class _OutdoorCoveredRecordPageState extends State<OutdoorCoveredRecordPage>
                           '實際層級（橋上／地面等）',
                           'Actual level (bridge / ground etc.)',
                         ),
+                        suffixIcon: _busy
+                            ? null
+                            : MallLabelSuggestions(
+                                label: t(
+                                  '揀現場位置類型，或自訂',
+                                  'Choose the level you are on, or type another',
+                                ),
+                                options: [
+                                  t('地面', 'Ground level'),
+                                  t('天橋上', 'On a footbridge'),
+                                  t('其他，自行輸入', 'Other, type a level'),
+                                ],
+                                onPick: (v) {
+                                  final other =
+                                      v == t('其他，自行輸入', 'Other, type a level');
+                                  setState(() {
+                                    _confirmed = false;
+                                    _level.text = other ? '' : v;
+                                  });
+                                  if (other) _levelFocus.requestFocus();
+                                },
+                              ),
                       ),
                     ),
                     TextField(
@@ -418,12 +488,22 @@ class _OutdoorCoveredRecordPageState extends State<OutdoorCoveredRecordPage>
                       onChanged: (_) => setState(() => _confirmed = false),
                       decoration: InputDecoration(
                         labelText: t('鏡頭面向', 'Camera facing'),
+                        hintText: t(
+                          '例如：鏡頭向住出口牌',
+                          'For example, facing the exit sign',
+                        ),
                       ),
                     ),
                     DropdownButtonFormField<OutdoorCoveredAction>(
+                      key: ValueKey(_anchors.length),
                       initialValue: _action,
                       decoration: InputDecoration(
                         labelText: t('由此行進方向', 'Walking direction from here'),
+                        helperText: t(
+                          '由呢個地標起步點行，唔係鏡頭望邊。',
+                          'Where to walk from this landmark, not where the camera points.',
+                        ),
+                        helperMaxLines: 4,
                       ),
                       items: [
                         for (final action in OutdoorCoveredAction.values.where(
@@ -506,6 +586,7 @@ class _OutdoorCoveredRecordPageState extends State<OutdoorCoveredRecordPage>
     _camera.removeListener(_cameraChanged);
     _camera.dispose();
     _name.dispose();
+    _levelFocus.dispose();
     _level.dispose();
     _facing.dispose();
     super.dispose();

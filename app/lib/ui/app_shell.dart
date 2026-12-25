@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 
 import '../settings/app_settings.dart';
+import '../settings/recognition_copy.dart';
 import '../feedback/feedback_page.dart';
 import 'app_theme.dart';
 import 'demo_page.dart';
@@ -629,18 +630,20 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 SwitchListTile(
                   key: const ValueKey('settings-object-speech'),
-                  title: const AppText('自動播報物件'),
+                  title: Text(RecognitionCopy(settings.language).objects),
+                  subtitle: Text(RecognitionCopy(settings.language).objectsHint),
                   value: settings.objectSpeech,
                   onChanged: settings.setObjectSpeech,
                 ),
                 SwitchListTile(
                   key: const ValueKey('settings-walking-recognition'),
-                  title: const AppText('導航時辨識'),
+                  title: Text(RecognitionCopy(settings.language).navigation),
+                  subtitle: Text(RecognitionCopy(settings.language).navigationHint),
                   value: settings.navigationRecognition,
                   onChanged: settings.setNavigationRecognition,
                 ),
                 ListTile(
-                  title: const AppText('場景描述詳略'),
+                  title: Text(RecognitionCopy(settings.language).sceneDetail),
                   subtitle: DropdownButton<SceneDetail>(
                     isExpanded: true,
                     value: settings.sceneDetail,
@@ -649,19 +652,12 @@ class _SettingsPageState extends State<SettingsPage> {
                         unawaited(settings.setSceneDetail(value));
                       }
                     },
-                    items: const [
-                      DropdownMenuItem(
-                        value: SceneDetail.quick,
-                        child: AppText('簡短'),
-                      ),
-                      DropdownMenuItem(
-                        value: SceneDetail.concise,
-                        child: AppText('一般'),
-                      ),
-                      DropdownMenuItem(
-                        value: SceneDetail.detailed,
-                        child: AppText('詳細'),
-                      ),
+                    items: [
+                      for (final detail in SceneDetail.values)
+                        DropdownMenuItem(
+                          value: detail,
+                          child: Text(RecognitionCopy(settings.language).detailChoice(detail)),
+                        ),
                     ],
                   ),
                 ),

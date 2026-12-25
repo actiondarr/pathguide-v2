@@ -180,7 +180,7 @@ void main() {
       await waitFor(tester, find.text('開始導航'));
       expect(find.byType(DropdownButtonFormField<String>), findsNothing);
       expect(find.byType(MallGuidancePage), findsNothing);
-      await tapLabel(tester, '使用已知起點');
+      await tapLabel(tester, '選擇我身處嘅位置');
       await waitFor(tester, find.text('請選擇實際出發位置'));
       expect(find.text('開始導航'), findsNothing);
       await openPositionMenu(tester);
@@ -356,7 +356,7 @@ void main() {
       await waitFor(tester, find.text('已記低 萬寧'));
       expect(find.text('記錄起點'), findsNothing);
       expect(find.text('揀下一段要行嘅方向。以目前記錄嘅面向為準。'), findsOneWidget);
-      expect(find.text('完成本次錄製'), findsOneWidget);
+      expect(find.text('完成錄製，檢查路線'), findsOneWidget);
 
       Future<void> more(String action) async {
         await tapLabel(tester, '更多操作');
@@ -367,7 +367,7 @@ void main() {
         await tapLabel(tester, direction);
         expect(find.text('拍攝固定位置／分叉'), findsNothing);
         expect(find.text('拍攝目的地店門'), findsNothing);
-        expect(find.text('完成本次錄製'), findsNothing);
+        expect(find.text('完成錄製，檢查路線'), findsNothing);
         await captureG15(tester, '13-indoor-record-approach');
         await tapLabel(tester, '拍攝接近相片');
         await waitFor(tester, find.text('拍攝固定位置／分叉'));
@@ -396,8 +396,7 @@ void main() {
         await waitFor(tester, find.text('已記錄目的地：$name'));
         expect(find.text('由目前位置繼續錄路'), findsOneWidget);
         expect(find.text('到達已錄位置後繼續'), findsOneWidget);
-        expect(find.text('完成本次錄製並儲存路網'), findsOneWidget);
-        expect(find.text('完成本次錄製'), findsNothing);
+        expect(find.text('完成錄製，檢查路線'), findsOneWidget); // one finish action
         expect(cameraSequence, capturesBefore + 1);
       }
 
@@ -451,7 +450,7 @@ void main() {
       expect(find.text('錄製方向 左轉'), findsOneWidget);
       expect(find.text('取消呢段'), findsNothing);
       await more('取消呢段');
-      expect(find.text('完成本次錄製'), findsOneWidget);
+      expect(find.text('完成錄製，檢查路線'), findsOneWidget);
       recognized = ['書局 OCR'];
       await more('拍沿路店招');
       await waitFor(tester, field('店名'));
@@ -492,7 +491,7 @@ void main() {
       await approach('直行');
       recognized = [];
       await door('眼鏡舖', '左邊');
-      await tapLabel(tester, '完成本次錄製並儲存路網');
+      await tapLabel(tester, '完成錄製，檢查路線');
       await waitFor(tester, find.text('相機讀到 書局 OCR'));
       expect(find.textContaining('尚有 1 個店招未覆核').hitTestable(), findsOneWidget);
       expect(
@@ -501,7 +500,7 @@ void main() {
       );
       expect(
         tester
-            .widget<FilledButton>(find.widgetWithText(FilledButton, '儲存路網'))
+            .widget<FilledButton>(find.widgetWithText(FilledButton, '儲存路線'))
             .onPressed,
         isNull,
       );
@@ -512,7 +511,7 @@ void main() {
       tester.platformDispatcher.textScaleFactorTestValue = 2;
       await tester.pumpAndSettle();
       expect(find.textContaining('尚有 1 個店招未覆核').hitTestable(), findsOneWidget);
-      expect(find.text('儲存路網').hitTestable(), findsOneWidget);
+      expect(find.text('儲存路線').hitTestable(), findsOneWidget);
       expect(tester.takeException(), isNull);
       await captureG15(tester, 'g111-s6-indoor-review-compact-zh');
       tester.view.physicalSize = const Size(450, 900);
@@ -536,14 +535,14 @@ void main() {
       await waitFor(tester, find.text('接駁已錄走廊'));
       await tapLabel(tester, '接駁已錄走廊');
       await tapLabel(tester, '左轉，接往 書店');
-      await tapLabel(tester, '完成本次錄製');
+      await tapLabel(tester, '完成錄製，檢查路線');
       await waitFor(tester, find.text('相機讀到 書局 OCR'));
       await waitFor(tester, find.text('已核對店名 書局'));
       await tapLabel(tester, '覆核店名');
       await fill(tester, '店名', '書店');
       await tapLabel(tester, '採用店名');
       expect(find.textContaining('個店招未覆核'), findsNothing);
-      await tapLabel(tester, '儲存路網');
+      await tapLabel(tester, '儲存路線');
       await waitFor(tester, find.text('測試商場'));
 
       // Dispose the application and its store owner, then reopen from disk.
@@ -618,7 +617,7 @@ void main() {
 
   for (final english in [false, true]) {
     testWidgets(
-      'a destination saves directly with no signs to review (English: $english)',
+      'a simple destination stays unsaved until one explicit Save (English: $english)',
       (tester) async {
         String label(String zh, String en) => english ? en : zh;
         final settings = AppSettings.memory(
@@ -709,10 +708,7 @@ void main() {
         );
         expect(
           action(
-            label(
-              '保留起點及方向，結束並覆核',
-              'Keep start and direction, finish and review',
-            ),
+            label('保留起點及方向，檢查路線', 'Keep start and direction, review route'),
           ).hitTestable(),
           findsOneWidget,
         );
@@ -770,9 +766,32 @@ void main() {
         tester.view.physicalSize = const Size(320, 568);
         tester.platformDispatcher.textScaleFactorTestValue = 2;
         await tester.pumpAndSettle();
-        await fixed(label('完成本次錄製並儲存路網', 'Finish this recording and save map'));
+        await fixed(label('完成錄製，檢查路線', 'Finish recording and review route'));
+        await waitFor(
+          tester,
+          find.text(label('檢查路線（未儲存）', 'Review route (not saved)')),
+        );
+        // Completing a simple recording cannot publish it. Inspect the same
+        // route, then perform the distinct save action even at large text.
+        expect((await tester.runAsync(store.list))!, isEmpty);
+        await tester.pump(const Duration(milliseconds: 420));
+        final save = find.byKey(const ValueKey('mall-topology-save-map'));
+        expect(save, findsOneWidget);
+        expect(
+          find.descendant(
+            of: save,
+            matching: find.text(label('儲存路線', 'Save route')),
+          ),
+          findsOneWidget,
+        );
+        expect(save.hitTestable(), findsOneWidget);
+        await tester.tap(save);
+        await tester.pump(const Duration(milliseconds: 350));
         await waitFor(tester, find.text('開錄路頁'));
-        expect(find.text(label('覆核店招', 'Review shop signs')), findsNothing);
+        expect(
+          find.text(label('檢查店招（路線未儲存）', 'Review signs (route not saved)')),
+          findsNothing,
+        );
         final saved = (await tester.runAsync(
           () async => store.read((await store.list()).single),
         ))!;
@@ -839,7 +858,7 @@ void main() {
     expect(find.text('開始導航'), findsNothing);
     final spoken = tester.getSemantics(upstairs).label;
     expect(spoken, contains('書店 · 一樓 · 舖 102'));
-    expect(spoken, contains('可達起點'));
+    expect(spoken, contains('已錄製 1 個可用起點'));
     await tapLabel(tester, '書店 · 一樓 · 舖 102');
     expect(find.text('一樓 · 電梯外 · 向走廊'), findsOneWidget);
     expect(find.text('唯一已錄步行起點'), findsOneWidget);
@@ -999,7 +1018,7 @@ void main() {
               .widget<GuideRoundAction>(
                 find.byWidgetPredicate(
                   (widget) =>
-                      widget is GuideRoundAction && widget.label == '問一下',
+                      widget is GuideRoundAction && widget.label == '問目前畫面',
                 ),
               )
               .onPressed !=
@@ -1183,7 +1202,7 @@ void main() {
       await h5Repeat(tester, '重聽下一步');
       expect(announcements.length, beforeLostRepeat + 1);
       expect(announcements.last, contains('等候重新辨認'));
-      expect(announcements.last, contains('重新辨認位置'));
+      expect(announcements.last, contains('重新確認位置'));
       expect(announcements.last, isNot(contains('重新定位並繼續')));
       expect(announcements.last, contains('方向提示已暫停'));
       expect(announcements.last, isNot(contains('右轉')));

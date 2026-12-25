@@ -34,7 +34,7 @@ void main() {
               child: GuideCameraStage(
                 preview: const ColoredBox(color: Colors.black),
                 title: const GuideRouteHeading(
-                  title: 'Recorded walk',
+                  title: 'Follow a familiar route',
                   destination: 'Bridge fixture with a very long name',
                 ),
                 end: action('End replay', Icons.close),
@@ -43,10 +43,10 @@ void main() {
                   settings: settings,
                   sceneConfigured: false,
                 ),
-                pause: action('Retry location', Icons.my_location),
+                pause: action('Recheck my location', Icons.my_location),
                 more: action('More actions', Icons.more_horiz),
-                question: action('Ask', Icons.mic),
-                scene: action('Scene off', Icons.center_focus_strong),
+                question: action('Ask about the view', Icons.mic),
+                scene: action('Scene descriptions unavailable', Icons.center_focus_strong),
                 navigationStyle: true,
                 statusRibbon: const GuideRecognitionStatus(
                   phase: GuideRecognitionPhase.unavailable,
@@ -54,7 +54,7 @@ void main() {
                 ),
                 cameraStatusAction: guideCameraRetryButton(
                   language: AppLanguage.english,
-                  onPressed: () => pressed.add('Retry recognition'),
+                  onPressed: () => pressed.add('Retry object recognition'),
                 ),
                 guidance: Column(
                   children: [
@@ -76,11 +76,11 @@ void main() {
         'End replay',
         'Pause guidance and get help',
         'Recognition settings',
-        'Retry location',
+        'Recheck my location',
         'More actions',
-        'Ask',
-        'Scene off',
-        'Retry recognition',
+        'Ask about the view',
+        'Scene descriptions unavailable',
+        'Retry object recognition',
       ]) {
         expect(
           find.byTooltip(label).hitTestable(),
@@ -93,7 +93,7 @@ void main() {
       expect(retry.hitTestable(), findsOneWidget);
       await t.tap(retry);
       await t.pumpAndSettle();
-      expect(pressed, contains('Retry recognition'));
+      expect(pressed, contains('Retry object recognition'));
       final dock = find.byKey(const ValueKey('guide-primary-controls'));
       final before = t.getRect(dock);
       final info = find.byKey(const ValueKey('guide-camera-scroll'));

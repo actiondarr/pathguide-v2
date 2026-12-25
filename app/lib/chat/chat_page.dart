@@ -666,7 +666,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
                                   key: const ValueKey('chat-local-read'),
                                   onPressed: _available ? _readOriginal : null,
                                   icon: const Icon(Icons.article_outlined),
-                                  label: Text(t('讀出本機原文', 'Read local text')),
+                                  label: Text(t('離線讀相片文字', 'Read photo text offline')),
                                 ),
                               ],
                             ),

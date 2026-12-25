@@ -38,8 +38,18 @@ void main() {
       expect(find.text('開發測試'), findsOneWidget);
       expect(find.text('未來功能'), findsNothing);
       expect(find.text('模型與下載'), findsNothing);
-      await t.ensureVisible(find.text('開發測試'));
-      await t.tap(find.text('開發測試'));
+      final developerButton = find.ancestor(
+        of: find.text('開發測試'),
+        matching: find.byWidgetPredicate((widget) => widget is OutlinedButton),
+      );
+      await t.ensureVisible(developerButton);
+      await t.pumpAndSettle();
+      for (var i = 0; i < 5 && developerButton.hitTestable().evaluate().isEmpty; i++) {
+        await t.drag(find.byKey(const ValueKey('settings-page')), const Offset(0, -140));
+        await t.pumpAndSettle();
+      }
+      expect(developerButton.hitTestable(), findsOneWidget);
+      await t.tap(developerButton);
       await t.pumpAndSettle();
       expect(find.text('錄路相機試驗'), findsOneWidget);
       expect(find.text('只檢查預覽及取相；相片暫存此頁，不會保存路線或提供導航。'), findsOneWidget);

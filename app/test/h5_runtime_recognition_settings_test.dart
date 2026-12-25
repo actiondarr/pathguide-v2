@@ -73,10 +73,67 @@ void main() {
           find.byKey(const ValueKey('runtime-recognition-done')).hitTestable(),
           findsOneWidget,
         );
-        await tap(t, await h5RevealSwitch(t, 'runtime-trip-recognition'));
+        final mode = compact ? 'en-compact-320x568-2x' : 'zh-normal-430x932-1x';
+        expect(
+          find.byKey(const ValueKey('runtime-speech-blocked')),
+          findsNothing,
+        );
+        await captureG15(t, 'b63-navigation-settings-$mode');
+        await h5RevealSwitch(t, 'runtime-trip-recognition');
+        final navLabel = tr('導航時辨識物件', 'Recognize objects during navigation');
+        t.semantics.tap(
+          find.semantics.byLabel(RegExp(RegExp.escape(navLabel))),
+        );
+        await t.pumpAndSettle();
         expect(settings.navigationRecognition, isFalse);
         expect(toggles, 1);
-        await tap(t, await h5RevealSwitch(t, 'runtime-object-speech'));
+        final reason = find.byKey(const ValueKey('runtime-speech-blocked'));
+        // Scroll the same sheet used by the app. VoiceOver must be able to
+        // reach the reason; a switch value by itself cannot explain silence.
+        Future<void> showReason(String expected) async {
+          if (reason.evaluate().isEmpty) {
+            await t.scrollUntilVisible(
+              reason,
+              160,
+              scrollable: find.byType(Scrollable).first,
+              maxScrolls: 100,
+            );
+          }
+          await t.ensureVisible(reason);
+          await t.pumpAndSettle();
+          expect(t.getSemantics(reason).label, expected);
+          expect(t.getSemantics(reason).flagsCollection.isLiveRegion, isTrue);
+        }
+
+        await showReason(
+          tr(
+            '導航物件辨識已關閉。要喺導航時聽物件名稱，請開返導航物件辨識。',
+            'Object recognition during navigation is off. Turn it on to hear object names during navigation.',
+          ),
+        );
+        // Go back with the fixed Done button. Reopening starts at the first
+        // setting even when a user chose very large text.
+        final dismiss = find.byKey(const ValueKey('runtime-recognition-done'));
+        await tap(t, dismiss);
+        await tap(t, action);
+        await h5RevealSwitch(t, 'runtime-object-speech');
+        t.semantics.tap(
+          find.semantics.byLabel(
+            RegExp(
+              RegExp.escape(
+                tr('所有行程：播報物件名稱', 'Speak object names across sessions'),
+              ),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        await showReason(
+          tr(
+            '導航物件辨識、物件播報都已關閉。要聽物件名稱，請開返兩項。',
+            'Recognition and object speech are off. Turn on both to hear object names.',
+          ),
+        );
+        await captureG15(t, 'b63-navigation-both-off-$mode');
         expect(settings.objectSpeech, isFalse);
         await tap(t, find.text(tr('0.8 倍速', '0.8×')));
         expect(settings.speechSpeed, SpeechSpeed.slow);

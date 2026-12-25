@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 
 import '../settings/app_settings.dart';
+import '../settings/recognition_copy.dart';
 import 'guide_design.dart';
 
 /// Shared runtime preferences only. Opening or closing never starts a camera,
@@ -12,6 +13,8 @@ class GuideRecognitionSettingsAction extends StatefulWidget {
     required this.settings,
     this.tripRecognition,
     this.onTripRecognitionChanged,
+    this.sessionSpeech,
+    this.onSessionSpeechChanged,
     this.sessionControls,
     this.onOpen,
     this.onClose,
@@ -20,6 +23,8 @@ class GuideRecognitionSettingsAction extends StatefulWidget {
   final AppSettings settings;
   final bool Function()? tripRecognition;
   final VoidCallback? onTripRecognitionChanged;
+  final bool Function()? sessionSpeech;
+  final ValueChanged<bool>? onSessionSpeechChanged;
   final WidgetBuilder? sessionControls;
   final VoidCallback? onOpen, onClose;
   final bool sceneConfigured;
@@ -39,6 +44,7 @@ class _GuideRecognitionSettingsActionState
     if (_opened) return;
     _opened = true;
     final settings = widget.settings;
+    final copy = RecognitionCopy(settings.language);
     final route = ModalBottomSheetRoute<void>(
       isScrollControlled: true,
       useSafeArea: true,
@@ -62,115 +68,125 @@ class _GuideRecognitionSettingsActionState
               Expanded(
                 child: ListenableBuilder(
                   listenable: settings,
-                  builder: (_, _) => ListView(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    children: [
-                      if (widget.sessionControls != null)
-                        widget.sessionControls!(ctx),
-                      if (widget.tripRecognition != null)
-                        SwitchListTile(
-                          key: const ValueKey('runtime-trip-recognition'),
-                          title: Text(
-                            t(
-                              '導航時即時物件辨識',
-                              'Live object recognition during guidance',
+                  builder: (_, _) => StatefulBuilder(
+                    builder: (_, refresh) {
+                      final blocked = copy.blockedSpeech(
+                        objectsOn: settings.objectSpeech,
+                        sessionOn: widget.sessionSpeech?.call(),
+                        navigationOn: widget.tripRecognition?.call(),
+                      );
+                      return ListView(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        children: [
+                          if (widget.sessionSpeech != null)
+                            SwitchListTile(
+                              key: const ValueKey('runtime-session-speech'),
+                              title: Text(copy.session),
+                              subtitle: Text(copy.sessionHint),
+                              value: widget.sessionSpeech!(),
+                              onChanged: widget.onSessionSpeechChanged == null
+                                  ? null
+                                  : (value) {
+                                      widget.onSessionSpeechChanged!(value);
+                                      refresh(() {});
+                                    },
+                            ),
+                          if (widget.tripRecognition != null)
+                            SwitchListTile(
+                              key: const ValueKey('runtime-trip-recognition'),
+                              title: Text(copy.navigation),
+                              subtitle: Text(copy.navigationHint),
+                              value: widget.tripRecognition!(),
+                              onChanged: widget.onTripRecognitionChanged == null
+                                  ? null
+                                  : (value) {
+                                      settings.setNavigationRecognition(value);
+                                      widget.onTripRecognitionChanged!();
+                                    },
+                            ),
+                          if (settings.recognitionSaveFailed &&
+                              widget.tripRecognition != null)
+                            Semantics(
+                              liveRegion: true,
+                              child: Text(
+                                t(
+                                  '未能儲存。今次選擇會保留至關閉程式。',
+                                  'Could not save. This choice applies until you close the app.',
+                                ),
+                              ),
+                            ),
+                          SwitchListTile(
+                            key: const ValueKey('runtime-object-speech'),
+                            title: Text(copy.objects),
+                            subtitle: Text(copy.objectsHint),
+                            value: settings.objectSpeech,
+                            onChanged: settings.setObjectSpeech,
+                          ),
+                          if (blocked != null)
+                            Semantics(
+                              key: const ValueKey('runtime-speech-blocked'),
+                              liveRegion: true,
+                              child: Text(blocked),
+                            ),
+                          if (widget.sessionControls != null)
+                            widget.sessionControls!(ctx),
+                          Text(
+                            copy.speed,
+                            style: Theme.of(ctx).textTheme.titleMedium,
+                          ),
+                          Text(copy.speedHint),
+                          RadioGroup<SpeechSpeed>(
+                            groupValue: settings.speechSpeed,
+                            onChanged: (value) {
+                              if (value != null) settings.setSpeechSpeed(value);
+                            },
+                            child: Column(
+                              children: [
+                                for (final (speed, zh, en) in const [
+                                  (SpeechSpeed.slow, '0.8 倍速', '0.8×'),
+                                  (SpeechSpeed.normal, '1 倍速', '1×'),
+                                  (SpeechSpeed.fast, '1.2 倍速', '1.2×'),
+                                ])
+                                  RadioListTile(
+                                    value: speed,
+                                    title: Text(t(zh, en)),
+                                  ),
+                              ],
                             ),
                           ),
-                          subtitle: Text(
-                            t(
-                              '導航提示優先；辨識結果唔會排隊。',
-                              'Navigation cues take priority; recognition results are not queued.',
+                          Text(
+                            copy.sceneDetail,
+                            style: Theme.of(ctx).textTheme.titleMedium,
+                          ),
+                          Text(
+                            widget.sceneConfigured
+                                ? t(
+                                    '只設定日後描述嘅資訊量；仍需相機就緒及服務可用，唔會喺呢度發出請求。',
+                                    'Sets detail for future descriptions only; camera readiness and service access are required. No request is sent here.',
+                                  )
+                                : t(
+                                    '目前版本或裝置未啟用場景描述；可保留偏好，唔會開啟服務。',
+                                    'Scene descriptions are not enabled on this build or device. Your preference is retained without enabling the service.',
+                                  ),
+                          ),
+                          RadioGroup<SceneDetail>(
+                            groupValue: settings.sceneDetail,
+                            onChanged: (value) {
+                              if (value != null) settings.setSceneDetail(value);
+                            },
+                            child: Column(
+                              children: [
+                                for (final detail in SceneDetail.values)
+                                  RadioListTile(
+                                    value: detail,
+                                    title: Text(copy.detailChoice(detail)),
+                                  ),
+                              ],
                             ),
                           ),
-                          value: widget.tripRecognition!(),
-                          onChanged: widget.onTripRecognitionChanged == null
-                              ? null
-                              : (value) {
-                                  settings.setNavigationRecognition(value);
-                                  widget.onTripRecognitionChanged!();
-                                },
-                        ),
-                      if (settings.recognitionSaveFailed &&
-                          widget.tripRecognition != null)
-                        Semantics(
-                          liveRegion: true,
-                          child: Text(
-                            t(
-                              '未能儲存。今次選擇會保留至關閉程式。',
-                              'Could not save. This choice applies until you close the app.',
-                            ),
-                          ),
-                        ),
-                      SwitchListTile(
-                        key: const ValueKey('runtime-object-speech'),
-                        title: Text(t('物件名稱播報', 'Speak object names')),
-                        subtitle: Text(
-                          t(
-                            '只播報已辨識物件，唔代表前方安全。',
-                            'Speaks recognized objects only; does not confirm safe passage.',
-                          ),
-                        ),
-                        value: settings.objectSpeech,
-                        onChanged: settings.setObjectSpeech,
-                      ),
-                      Text(
-                        t('播報速度', 'Speech speed'),
-                        style: Theme.of(ctx).textTheme.titleMedium,
-                      ),
-                      RadioGroup<SpeechSpeed>(
-                        groupValue: settings.speechSpeed,
-                        onChanged: (value) {
-                          if (value != null) settings.setSpeechSpeed(value);
-                        },
-                        child: Column(
-                          children: [
-                            for (final (speed, zh, en) in const [
-                              (SpeechSpeed.slow, '0.8 倍速', '0.8×'),
-                              (SpeechSpeed.normal, '1 倍速', '1×'),
-                              (SpeechSpeed.fast, '1.2 倍速', '1.2×'),
-                            ])
-                              RadioListTile(
-                                value: speed,
-                                title: Text(t(zh, en)),
-                              ),
-                          ],
-                        ),
-                      ),
-                      Text(
-                        t('場景描述資訊量', 'Scene description detail'),
-                        style: Theme.of(ctx).textTheme.titleMedium,
-                      ),
-                      Text(
-                        widget.sceneConfigured
-                            ? t(
-                                '只設定日後描述嘅資訊量；仍需相機就緒及服務可用，唔會喺呢度發出請求。',
-                                'Sets detail for future descriptions only; camera readiness and service access are required. No request is sent here.',
-                              )
-                            : t(
-                                '目前版本或裝置未啟用場景描述；可保留偏好，唔會開啟服務。',
-                                'Scene descriptions are not enabled on this build or device. Your preference is retained without enabling the service.',
-                              ),
-                      ),
-                      RadioGroup<SceneDetail>(
-                        groupValue: settings.sceneDetail,
-                        onChanged: (value) {
-                          if (value != null) settings.setSceneDetail(value);
-                        },
-                        child: Column(
-                          children: [
-                            for (final (detail, zh, en) in const [
-                              (SceneDetail.quick, '快速', 'Quick'),
-                              (SceneDetail.concise, '簡潔', 'Concise'),
-                              (SceneDetail.detailed, '詳盡', 'Detailed'),
-                            ])
-                              RadioListTile(
-                                value: detail,
-                                title: Text(t(zh, en)),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ],
+                        ],
+                      );
+                    },
                   ),
                 ),
               ),

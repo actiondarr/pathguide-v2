@@ -3,6 +3,7 @@ import 'dart:ui' show SemanticsAction, Tristate;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/navigation/navigation_controller.dart';
+import 'package:pathguide/navigation/navigation_camera_preview.dart';
 import 'package:pathguide/navigation/navigation_models.dart';
 import 'package:pathguide/navigation/navigation_page.dart';
 import 'package:pathguide/settings/app_settings.dart';
@@ -105,8 +106,28 @@ void main() {
         expect(cameras.single.disposed, 1);
         expect(nav.hasDirection, isTrue);
         expect(find.text(failure), findsOneWidget);
-        await tester.ensureVisible(find.text('重試物件辨識'));
-        await tester.tap(find.text('重試物件辨識'));
+        // Both the fixed main-screen action and this modal offer the same
+        // operation. Only the modal control is available while it is open.
+        final retry = find.descendant(
+          of: find.byType(WalkingRecognitionControls),
+          matching: find.widgetWithText(OutlinedButton, '重試物件辨識'),
+        );
+        expect(retry, findsOneWidget);
+        await tester.ensureVisible(retry);
+        await tester.pumpAndSettle();
+        expect(retry.hitTestable(), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('guide-camera-retry')).hitTestable(),
+          findsNothing,
+        );
+        expect(
+          tester.semantics.simulatedAccessibilityTraversal()
+              .map((node) => node.getSemanticsData())
+              .where((data) => data.label == '重試物件辨識' &&
+                               data.hasAction(SemanticsAction.tap)),
+          hasLength(1),
+        );
+        await tester.tap(retry);
         // Drain cancellation of the previous broadcast subscription before retry.
         await tester.runAsync(() => Future<void>.delayed(Duration.zero));
         await tester.pumpAndSettle();

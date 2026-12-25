@@ -188,7 +188,7 @@ class Journey {
       findsOneWidget,
       reason: l(zh, en),
     );
-    if (zh == '儲存路網') {
+    if (zh == '儲存路線') {
       await t.runAsync(() async {
         await t.tapAt(action.point);
         await Future<void>.delayed(const Duration(milliseconds: 120));
@@ -228,7 +228,10 @@ class Journey {
 
   Future<void> shot(String name) async {
     expect(t.takeException(), isNull);
-    await captureG15(t, 'g61-q7-$locale-$viewport-${++shots}-$name');
+    await captureG15(
+      t,
+      'g63-companion-$locale-$viewport-${typeAll ? 'manual' : 'prefill'}-${++shots}-$name',
+    );
   }
 
   Future<void> notPublished() async {
@@ -258,6 +261,12 @@ class Journey {
         floorSign!,
         sign: true,
       );
+      if (!typeAll) {
+        expect(
+          t.widget<TextField>(field(l('起點名稱', 'Start name'))).controller!.text,
+          name,
+        );
+      }
       await shot('combined-exit-$name');
       await press('確認出口樓層及面向', 'Confirm exit floor and facing');
     }
@@ -294,6 +303,17 @@ class Journey {
     final original = await h.persisted();
     final oldLeases = h.leases;
     await press('記錄升降機候梯點', 'Record lift waiting point');
+    final currentGroup = field(l('升降機組別', 'Lift group'));
+    await h.wait(currentGroup);
+    expect(
+      t.widget<TextField>(currentGroup).controller!.text,
+      isEmpty,
+      reason: 'Do not guess the lift group, even if another group is known.',
+    );
+    final picker = find.byTooltip(
+      l('揀已錄升降機組別', 'Choose a recorded lift group'),
+    );
+    expect(picker, group == 'B組' ? findsOneWidget : findsNothing);
     await enter('升降機組別', 'Lift group', group);
     await press('確認候梯位置', 'Confirm waiting point');
     await control('確認已到達另一樓層', 'Confirm arrival on another floor');
@@ -409,10 +429,7 @@ class Journey {
       exact.snapshot.map!.lifts.values.every((lift) => lift.exitId != null),
       isTrue,
     );
-    await press(
-      '完成本次錄製，覆核未儲存路網',
-      'Finish this recording and review unsaved map',
-    );
+    await press('完成錄製，檢查路線', 'Finish recording and review route');
     await h.wait(find.byType(MallTopologyPage));
     final review = t.widget<MallTopologyPage>(find.byType(MallTopologyPage));
     expect(review.unsaved, isTrue);
@@ -423,9 +440,9 @@ class Journey {
     await h.expectNoPublished();
     await shot('complete-unsaved-topology');
     expect(review.canSave, isTrue);
-    await control('儲存路網', 'Save map');
+    await control('儲存路線', 'Save route');
     await h.expectNoPublished();
-    await press('儲存路網', 'Save map');
+    await press('儲存路線', 'Save route');
     // Never close or retry a potentially committed publication while the
     // recording page is still busy. Verify the actual transition first.
     for (
@@ -682,10 +699,15 @@ class Journey {
 void main() {
   for (final variant in [
     (english: false, compact: false, typeAll: true),
+    (english: false, compact: false, typeAll: false),
     (english: true, compact: true, typeAll: false),
   ]) {
     testWidgets(
-      'P4 same actual three-floor companion journey ${variant.english ? "en compact prefill" : "zh normal same inputs"}',
+      'P4 same actual three-floor companion journey ${variant.english
+          ? "en compact prefill"
+          : variant.typeAll
+          ? "zh normal same inputs"
+          : "zh normal verified prefills"}',
       (t) async {
         final h = G60GuidedHost(
           t,

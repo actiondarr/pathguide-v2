@@ -918,12 +918,15 @@ class _OutdoorRecordingPageState
                       child: _tile(
                         compact
                             ? tr('完成', 'Finish')
-                            : tr('結束錄製並覆核', 'Finish and review recording'),
+                            : tr(
+                                '完成錄製，檢查路線',
+                                'Finish recording and review route',
+                              ),
                         Icons.check,
                         _finish,
                         semanticsLabel: tr(
-                          '結束錄製並覆核',
-                          'Finish and review recording',
+                          '完成錄製，檢查路線',
+                          'Finish recording and review route',
                         ),
                         color: const Color(0xFF19624E),
                         compact: compact,
@@ -1011,7 +1014,7 @@ class _OutdoorRecordingPageState
         title: Text(
           _track == null
               ? tr('錄製戶外路線', 'Record outdoor route')
-              : tr('保存戶外路線', 'Save outdoor route'),
+              : tr('檢查路線', 'Review route'),
         ),
       ),
       body: SafeArea(
@@ -1030,12 +1033,9 @@ class _OutdoorRecordingPageState
                             header: true,
                             child: Text(
                               MediaQuery.textScalerOf(context).scale(16) > 22
-                                  ? tr('覆核錄路', 'Review route')
-                                  : tr('覆核戶外錄路', 'Review outdoor recording'),
-                              semanticsLabel: tr(
-                                '覆核戶外錄路',
-                                'Review outdoor recording',
-                              ),
+                                  ? tr('未儲存', 'Not saved')
+                                  : tr('路線未儲存', 'Route not saved'),
+                              semanticsLabel: tr('路線未儲存', 'Route not saved'),
                               style: Theme.of(context).textTheme.titleMedium,
                             ),
                           ),
@@ -1067,7 +1067,7 @@ class _OutdoorRecordingPageState
                                     'Review the route and save a new version. Original recording retained.',
                                   )
                                 : tr(
-                                    '輸入名稱，核對下方路線，再保存。',
+                                    '輸入名稱，檢查下方路線，再撳「儲存路線」。',
                                     'Enter a name and review the route below before saving.',
                                   ),
                           ),
@@ -1142,10 +1142,10 @@ class _OutdoorRecordingPageState
                           onPressed: _saving ? null : _save,
                           child: Text(
                             _saving
-                                ? tr('保存中', 'Saving')
+                                ? tr('儲存中', 'Saving')
                                 : _saveError == null
-                                ? tr('保存路線', 'Save route')
-                                : tr('再試保存', 'Retry save'),
+                                ? tr('儲存路線', 'Save route')
+                                : tr('重試儲存', 'Retry save'),
                           ),
                         ),
                       ],

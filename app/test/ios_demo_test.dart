@@ -1344,6 +1344,45 @@ void main() {
     );
   }
 
+  for (final english in [false, true]) {
+    for (final compact in [false, true]) {
+      testWidgets('Build63 V1 actual live camera controls, labels and question (en=$english compact=$compact)', (tester) async {
+        final semantics = tester.ensureSemantics();
+        try {
+          tester.view.devicePixelRatio = 1;
+          tester.view.physicalSize = compact ? const Size(320, 568) : const Size(430, 932);
+          tester.platformDispatcher.textScaleFactorTestValue = compact ? 2 : 1;
+          addTearDown(tester.view.reset);
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          final settings = AppSettings.memory(language: english ? AppLanguage.english : AppLanguage.chinese);
+          await start(tester, initialSection: AppSection.explore, settings: settings);
+          questionFrame(.15);
+          await flushAsync(tester);
+          final label = english ? 'Ask about the view' : '問目前畫面';
+          expect(find.bySemanticsLabel(label), findsOneWidget);
+          final ask = find.byTooltip(label).hitTestable();
+          expect(ask, findsOneWidget);
+          if (!const bool.fromEnvironment('SCENE_DESCRIPTION_ENABLED')) {
+            final sceneLabel = english ? 'Scene descriptions unavailable' : '場景描述未啟用';
+            final disabled = tester.getSemantics(find.bySemanticsLabel(sceneLabel));
+            expect(disabled.getSemanticsData().hint, contains(english ? 'not enabled' : '未啟用'));
+            expect(tester.widget<GuideRoundAction>(find.byKey(const ValueKey('live-scene-auto'))).onPressed, isNull);
+          }
+          expect(tester.takeException(), isNull);
+          await capture(tester, 'g63-v1-live-${english ? "en" : "zh"}-${compact ? "compact" : "normal"}');
+          await tester.tap(ask);
+          await tester.pumpAndSettle();
+          expect(find.widgetWithText(AlertDialog, label), findsOneWidget);
+          expect(tester.takeException(), isNull);
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+          expect(find.byTooltip(label).hitTestable(), findsOneWidget);
+          await close(tester);
+        } finally { semantics.dispose(); }
+      });
+    }
+  }
+
   testWidgets(
     'trial and fallback status visible on actual Flutter shared recognition screen',
     (tester) async {
@@ -1631,7 +1670,7 @@ void main() {
           return personInFrame;
         },
       );
-      await tester.tap(find.text('問一下'));
+      await tester.tap(find.text('問目前畫面'));
       await tester.pumpAndSettle();
       expect(find.byType(TextField), findsNothing);
       questionFrame(.15, empty: true);
@@ -1992,7 +2031,7 @@ void main() {
     expect(speechCalls.where((c) => c.method == 'speak'), isEmpty);
     await tester.pump(const Duration(milliseconds: 400));
     messages.clear();
-    await tester.tap(find.text('問一下'));
+    await tester.tap(find.text('問目前畫面'));
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(find.text('左邊有咩？'));
@@ -2420,9 +2459,13 @@ void main() {
       await close(tester);
     },
   );
-  for (final compact in [false, true]) {
+  for (final (compact, english) in [
+    (false, false),
+    (true, false),
+    (false, true),
+  ]) {
     testWidgets(
-      'H5 actual primary recognition settings accessible ($compact)',
+      'H5 actual primary recognition settings accessible ($compact,$english)',
       (tester) async {
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = compact
@@ -2433,37 +2476,142 @@ void main() {
           tester.view.reset();
           tester.platformDispatcher.clearTextScaleFactorTestValue();
         });
-        await start(tester, initialSection: AppSection.explore);
-        questionFrame(.25);
-        await flushAsync(tester);
-        final action = find.byTooltip('辨識設定');
-        expect(action.hitTestable(), findsOneWidget);
-        await capture(
+        String tr(String zh, String en) => english ? en : zh;
+        final settings = AppSettings.memory(
+          language: english ? AppLanguage.english : AppLanguage.chinese,
+        );
+        final variant =
+            "${english ? 'en' : 'zh'}-${compact ? 'compact-320x568-2x' : 'normal-430x932-1x'}";
+        await start(
           tester,
-          'h5-standalone-${compact ? 'compact' : 'normal'}',
+          initialSection: AppSection.explore,
+          settings: settings,
         );
-        final before = List<String>.of(visionCalls);
-        await tester.tap(action);
-        await tester.pumpAndSettle();
-        expect(
-          find.byKey(const ValueKey('runtime-object-speech')),
-          findsOneWidget,
-        );
-        expect(find.text('本次自動播報'), findsOneWidget);
-        expect(find.text('顯示物件標籤'), findsOneWidget);
-        final done = find.byKey(const ValueKey('runtime-recognition-done'));
-        expect(done.hitTestable(), findsOneWidget);
-        await capture(
-          tester,
-          'h5-standalone-modal-${compact ? 'compact' : 'normal'}',
-        );
-        await tester.tap(done);
-        await tester.pumpAndSettle();
-        expect(visionCalls.take(before.length), orderedEquals(before));
-        expect(visionCalls.skip(before.length), everyElement('status'));
-        expect(action.hitTestable(), findsOneWidget);
-        expect(tester.takeException(), isNull);
-        await close(tester);
+        final ax = tester.ensureSemantics();
+        try {
+          questionFrame(.25);
+          await flushAsync(tester);
+          final action = find.byTooltip(tr('辨識設定', 'Recognition settings'));
+          expect(action.hitTestable(), findsOneWidget);
+          await capture(tester, 'h5-standalone-$variant');
+          final before = List<String>.of(visionCalls);
+          await tester.tap(action);
+          await tester.pumpAndSettle();
+          final done = find.byKey(const ValueKey('runtime-recognition-done'));
+          expect(done.hitTestable(), findsOneWidget);
+          Future<void> change(String key, String label) async {
+            await h5RevealSwitch(tester, key);
+            tester.semantics.tap(
+              find.semantics.byPredicate(
+                (node) =>
+                    node.label.startsWith(label) &&
+                    node.getSemanticsData().hasAction(ui.SemanticsAction.tap),
+              ),
+            );
+            await tester.pumpAndSettle();
+          }
+
+          Future<void> reopen() async {
+            await tester.tap(done);
+            await tester.pumpAndSettle();
+            await tester.tap(action);
+            await tester.pumpAndSettle();
+          }
+
+          final blocked = find.byKey(const ValueKey('runtime-speech-blocked'));
+          Future<void> checkReason(String text) async {
+            if (blocked.evaluate().isEmpty) {
+              await tester.scrollUntilVisible(
+                blocked,
+                140,
+                scrollable: find
+                    .descendant(
+                      of: find.byType(BottomSheet),
+                      matching: find.byType(Scrollable),
+                    )
+                    .first,
+                maxScrolls: 100,
+              );
+            }
+            await tester.ensureVisible(blocked);
+            await tester.pumpAndSettle();
+            expect(tester.getSemantics(blocked).label, text);
+          }
+
+          expect(
+            find.text(tr('今次自動播報', 'Automatic speech this session')),
+            findsOneWidget,
+          );
+          expect(blocked, findsNothing);
+          await capture(tester, 'b63-standalone-settings-$variant');
+          await change(
+            'runtime-session-speech',
+            tr('今次自動播報', 'Automatic speech this session'),
+          );
+          expect(settings.objectSpeech, isTrue);
+          await checkReason(
+            tr(
+              '今次自動播報已關閉。要喺今次聽物件名稱，請開返今次自動播報。',
+              'Automatic speech is off for this session. Turn it on to hear object names now.',
+            ),
+          );
+          await reopen();
+          await change(
+            'runtime-object-speech',
+            tr('所有行程：播報物件名稱', 'Speak object names across sessions'),
+          );
+          expect(settings.objectSpeech, isFalse);
+          await checkReason(
+            tr(
+              '今次自動播報同所有行程嘅物件播報都已關閉。想聽物件名稱，要開返兩項。',
+              'Both speech switches are off. Turn on both to hear object names.',
+            ),
+          );
+          await capture(tester, 'b63-standalone-both-off-$variant');
+          await reopen();
+          await change(
+            'runtime-session-speech',
+            tr('今次自動播報', 'Automatic speech this session'),
+          );
+          expect(settings.objectSpeech, isFalse);
+          await checkReason(
+            tr(
+              '所有行程嘅物件播報已關閉。要聽物件名稱，請開返物件播報。',
+              'Object speech is off across sessions. Turn on object speech to hear object names.',
+            ),
+          );
+          await reopen();
+          await change(
+            'runtime-object-speech',
+            tr('所有行程：播報物件名稱', 'Speak object names across sessions'),
+          );
+          expect(blocked, findsNothing);
+          final labels = find.text(tr('顯示物件標籤', 'Show object labels'));
+          if (labels.evaluate().isEmpty) {
+            await tester.scrollUntilVisible(
+              labels,
+              140,
+              scrollable: find
+                  .descendant(
+                    of: find.byType(BottomSheet),
+                    matching: find.byType(Scrollable),
+                  )
+                  .first,
+            );
+          }
+          await tester.ensureVisible(labels);
+          expect(labels, findsOneWidget);
+          expect(done.hitTestable(), findsOneWidget);
+          await tester.tap(done);
+          await tester.pumpAndSettle();
+          expect(visionCalls.take(before.length), orderedEquals(before));
+          expect(visionCalls.skip(before.length), everyElement('status'));
+          expect(action.hitTestable(), findsOneWidget);
+          expect(tester.takeException(), isNull);
+          await close(tester);
+        } finally {
+          ax.dispose();
+        }
       },
     );
   }

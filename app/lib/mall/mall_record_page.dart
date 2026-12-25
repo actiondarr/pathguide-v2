@@ -683,19 +683,17 @@ class _MallRecordPageState extends State<MallRecordPage> {
             'Capture approach photo' => 'Approach photo',
             'Start automatic capture along route' => 'Auto capture',
             'Stop capture and choose route photos' => 'Choose photos',
-            'Keep start and direction, finish and review' =>
-              'Keep draft & review',
+            'Keep start and direction, review route' => 'Keep draft & review',
             'Continue recording from here' => 'Continue here',
-            'Finish this recording and save map' => 'Finish & save',
-            'Finish this recording and review unsaved map' =>
-              'Review unsaved map',
+            'Finish recording and review route' => 'Review route',
             'Start recording camera' => 'Start camera',
             'Confirm arrival on another floor' when _guidedMode =>
               'Confirm floor',
             'Start exit recording camera' when _guidedMode => 'Exit camera',
             'Capture lift exit' when _guidedMode => 'Exit photo',
             'Cancel lift connection' when _guidedMode => 'Cancel lift',
-            'Finish and review unpaired map' when _guidedMode => 'Review map',
+            'Finish recording and review unpaired lift' when _guidedMode =>
+              'Review map',
             'Retry stopping camera' when _guidedMode => 'Retry stop',
             'Resume unpaired lift' when _guidedMode => 'Resume lift',
             'Change actual floor reached' when _guidedMode => 'Change floor',
@@ -920,8 +918,8 @@ class _MallRecordPageState extends State<MallRecordPage> {
       draft.recordExit(gateId);
       _recordedDoor = null;
       _notice = t(
-        '已記錄戶外出口：$name。請儲存路網。',
-        'Outdoor exit recorded: $name. Save the map.',
+        '已記錄戶外出口：$name。路線未儲存。',
+        'Outdoor exit recorded: $name. The route is not saved yet.',
       );
       await _checkpoint();
     });
@@ -997,7 +995,10 @@ class _MallRecordPageState extends State<MallRecordPage> {
     draft.connectGate(
       MallGate(id, point, accuracy: fix.accuracy, stepFree: accessible),
     );
-    _notice = t('已連接戶外入口，請儲存路網。', 'Entrance linked. Save the map.');
+    _notice = t(
+      '已連接戶外入口。路線未儲存。',
+      'Outdoor entrance linked. The route is not saved yet.',
+    );
     await _checkpoint();
   });
 
@@ -1043,15 +1044,23 @@ class _MallRecordPageState extends State<MallRecordPage> {
                   'Include a unique fixed floor sign in the exit view. Never use a button.',
                 ),
               ),
-            TextField(
+            MallEditableLabel(
+              label: waiting == null
+                  ? t('升降機組別', 'Lift group')
+                  : t('現場樓層牌文字', 'Text on the floor sign at this location'),
+              options: waiting == null
+                  ? draft.lifts.map((lift) => lift.group).toSet()
+                  : const [],
+              suggestionLabel: t('揀已錄升降機組別', 'Choose a recorded lift group'),
               onChanged: (s) => value = s.trim(),
-              maxLength: 120,
-              decoration: InputDecoration(
-                labelText: waiting == null
-                    ? t('升降機組別', 'Lift group')
-                    : t('現場樓層牌文字', 'Text on the floor sign at this location'),
-              ),
             ),
+            if (waiting == null)
+              Text(
+                t(
+                  '對照現場指示牌。係同一組先重用名稱；另一組請輸入新名。',
+                  'Check the sign here. Reuse the name only for the same lift group. Enter a new name for a different group.',
+                ),
+              ),
           ],
         ),
         actions: [
@@ -1243,12 +1252,16 @@ class _MallRecordPageState extends State<MallRecordPage> {
                 onChanged: (value) => update(() => selected = value ?? 'new'),
               ),
               if (selected == 'new')
-                TextField(
-                  maxLength: 120,
-                  onChanged: (value) => update(() => typed = value.trim()),
-                  decoration: InputDecoration(
-                    labelText: t('樓層名稱', 'Floor name'),
+                MallEditableLabel(
+                  label: t('樓層名稱', 'Floor name'),
+                  initial: typed,
+                  suggestionLabel: t('揀常見樓層名稱', 'Choose a common floor label'),
+                  options: [t('地下', 'G/F'), 'L1', 'L2', 'L3'].where(
+                    (label) => !draft.floors.any(
+                      (f) => MallFloorEvidence.sameFloorLabel(f.label, label),
+                    ),
                   ),
+                  onChanged: (value) => update(() => typed = value.trim()),
                 ),
             ],
           ),
@@ -1551,8 +1564,8 @@ class _MallRecordPageState extends State<MallRecordPage> {
           if (!unconfirmed) ...[
             _button('取消升降機接駁', 'Cancel lift connection', _cancelLiftTransition),
             _button(
-              '完成本次錄製，覆核未配對路網',
-              'Finish and review unpaired map',
+              '完成錄製，檢查未接通嘅升降機',
+              'Finish recording and review unpaired lift',
               _finishRecording,
             ),
           ],
@@ -1986,7 +1999,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
           Semantics(
             header: true,
             child: Text(
-              t('智能錄路 · 未發布路網', 'Guided recording · Unpublished map'),
+              t('智能錄路 · 路線未儲存', 'Guided recording · Route not saved'),
             ),
           ),
         if (cameraStatus != null)
@@ -2017,55 +2030,54 @@ class _MallRecordPageState extends State<MallRecordPage> {
                   ),
             filled: true,
           ),
-        if (!cameraBusy && draft.direction == null && _recordedDoor != null)
+        if (!cameraBusy && draft.hasStart && draft.direction == null)
           _button(
-            _needsTopologyReview ? '完成本次錄製，覆核未儲存路網' : '完成本次錄製並儲存路網',
-            _needsTopologyReview
-                ? 'Finish this recording and review unsaved map'
-                : 'Finish this recording and save map',
-            () => _finishRecording(saveIfReady: true),
+            '完成錄製，檢查路線',
+            'Finish recording and review route',
+            () => _finishRecording(reviewFinalDoor: _recordedDoor != null),
           ),
-        if (!cameraBusy &&
-            draft.hasStart &&
-            draft.direction == null &&
-            _recordedDoor == null)
-          _button('完成本次錄製', 'Finish this recording', _finishRecording),
         if (draft.direction != null && !cameraBusy)
           _button(
-            '保留起點及方向，結束並覆核',
-            'Keep start and direction, finish and review',
+            '保留起點及方向，檢查路線',
+            'Keep start and direction, review route',
             _finishRecording,
           ),
       ],
     );
   }
 
-  Future<void> _finishRecording({bool saveIfReady = false}) => _act(() async {
-    await _cancelCandidates();
-    if (!mounted) return;
-    if (draft.direction != null) {
-      draft.interruptCapture(discardUnanchoredSigns: _guidedMode);
-    }
-    if (!await _camera.stop() || !mounted) return;
-    await _checkpoint();
-    if (_checkpointBlocked || !mounted) return;
-    // Keep the review page available for recovery if the write fails.
-    setState(() => _reviewing = true);
-    if (_needsTopologyReview) {
-      // Companion sees the exact complete uncommitted graph, with the
-      // original camera stopped, before returning to explicit review/save.
-      await _showTopology();
-    } else if (saveIfReady &&
-        draft.pendingSigns.every((sign) => sign.confirmedName != null)) {
-      await _saveRecording();
-    }
-  });
+  Future<void> _finishRecording({bool reviewFinalDoor = false}) =>
+      _act(() async {
+        await _cancelCandidates();
+        if (!mounted) return;
+        if (draft.direction != null) {
+          draft.interruptCapture(discardUnanchoredSigns: _guidedMode);
+        }
+        if (!await _camera.stop() || !mounted) return;
+        await _checkpoint();
+        if (_checkpointBlocked || !mounted) return;
+        // Keep the review page available for recovery if the write fails.
+        setState(() => _reviewing = true);
+        if (_needsTopologyReview ||
+            (reviewFinalDoor && draft.pendingSigns.isEmpty)) {
+          // Companion sees the exact complete uncommitted graph, with the
+          // original camera stopped, before returning to explicit review/save.
+          // Stopping the camera clears the transient door panel. Carry only
+          // the explicit review intent into this page, never camera evidence.
+          await _showTopology(finalDoorReviewed: reviewFinalDoor);
+        }
+      });
 
-  Future<void> _showTopology() async {
-    if (!mounted || _camera.running || !_reviewing) return;
+  Future<void> _showTopology({bool finalDoorReviewed = false}) async {
+    if (!mounted ||
+        _camera.running ||
+        _camera.status == RouteCaptureStatus.stopUnconfirmed ||
+        !_reviewing) {
+      return;
+    }
     final map = draft.previewMap();
     final direct =
-        _guidedMode &&
+        (_guidedMode || (finalDoorReviewed && draft.shopCount > 0)) &&
         draft.pendingSigns.isEmpty &&
         !_checkpointBlocked &&
         !_publicationUnconfirmed &&
@@ -2229,11 +2241,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
             context: context,
             builder: (dialog) => AlertDialog(
               scrollable: true,
-              title: _guidedDialogLabel(
-                '正式路網已儲存',
-                'Map published',
-                'Map saved',
-              ),
+              title: _guidedDialogLabel('路線已儲存', 'Map published', 'Map saved'),
               content: Text(
                 t(
                   '草稿清理未完成，可稍後喺錄路草稿頁核對。請勿重複儲存。',
@@ -2279,8 +2287,8 @@ class _MallRecordPageState extends State<MallRecordPage> {
           ),
         ),
         _button(
-          '覆核完整路網（未儲存）',
-          'Review complete unsaved map',
+          '檢查路線圖（未儲存）',
+          'Review route map (not saved)',
           () => _act(_showTopology),
         ),
         for (final sign in reviewOrder)
@@ -2358,7 +2366,12 @@ class _MallRecordPageState extends State<MallRecordPage> {
             ),
           ),
         if (readyToSave)
-          Text(t('店招已覆核，可以儲存路網。', 'Signs are ready. You can save the map.')),
+          Text(
+            t(
+              '路線未儲存。檢查位置同方向後，撳「儲存路線」。',
+              'Route not saved. Check the places and directions, then select Save route.',
+            ),
+          ),
       ],
       actions: [
         if (remaining > 0)
@@ -2372,8 +2385,8 @@ class _MallRecordPageState extends State<MallRecordPage> {
             ),
           ),
         _button(
-          '儲存路網',
-          'Save map',
+          '儲存路線',
+          'Save route',
           readyToSave ? () => _act(_saveRecording) : null,
           filled: true,
         ),
@@ -2729,12 +2742,14 @@ class _MallRecordPageState extends State<MallRecordPage> {
         title: Text(
           t(
             _reviewing
-                ? (_guidedMode ? '覆核完整路網' : '覆核店招')
+                ? (_guidedMode ? '檢查路線（未儲存）' : '檢查店招（路線未儲存）')
                 : _guidedMode
                 ? '智能錄路'
                 : '錄商場路網',
             _reviewing
-                ? (_guidedMode ? 'Review complete map' : 'Review shop signs')
+                ? (_guidedMode
+                      ? 'Review route (not saved)'
+                      : 'Review signs (route not saved)')
                 : _guidedMode
                 ? 'Guided recording'
                 : 'Record mall map',

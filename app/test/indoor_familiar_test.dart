@@ -154,7 +154,7 @@ void main() {
       expect(find.byType(MallGuidancePage), findsNothing);
       // The known-start alternative keeps the previous sole-start compact
       // confirmation and explicit door-only check.
-      await tapLabel(tester, '使用已知起點');
+      await tapLabel(tester, '選擇我身處嘅位置');
       expect(find.text('去書店嘅路線已計好。'), findsOneWidget);
       expect(find.text('唯一已錄步行起點'), findsOneWidget);
       expect(find.byType(DropdownButtonFormField<String>), findsNothing);
@@ -198,7 +198,7 @@ void main() {
       await waitFor(tester, find.text('開始導航'));
       expect(find.byType(DropdownButtonFormField<String>), findsNothing);
       expect(find.byType(MallGuidancePage), findsNothing);
-      await tapLabel(tester, '使用已知起點');
+      await tapLabel(tester, '選擇我身處嘅位置');
       await waitFor(tester, find.text('請選擇實際出發位置'));
       expect(find.text('開始導航'), findsNothing);
       await captureG15(tester, 'g111-indoor-multiple-starts');
@@ -327,8 +327,8 @@ void main() {
         await tapLabel(
           tester,
           language == AppLanguage.chinese
-              ? '使用已知起點'
-              : 'Use a recorded starting point',
+              ? '選擇我身處嘅位置'
+              : 'Choose my known location',
         );
         await waitFor(
           tester,

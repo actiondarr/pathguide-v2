@@ -6,6 +6,7 @@ import '../ui/guide_design.dart';
 import '../ui/guide_recognition_settings.dart';
 import '../ui/guide_start_action.dart';
 import '../ui/guide_recognition_status.dart';
+import '../ui/guide_scene_copy.dart';
 import '../ui/guide_reading.dart';
 
 import 'package:flutter/material.dart';
@@ -760,8 +761,8 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
         _setCoveredNotice(
           _CoveredNotice.exitWaiting,
           tr(
-            '已核對出口地標，請企定等候精確 GPS 及下一段起步方向。',
-            'Exit landmark checked. Stand still and wait for precise GPS and next section direction.',
+            '已認到出口地標。請企定，等手機確認戶外位置同下一步方向。聽到方向提示先再行。',
+            'Exit landmark confirmed. Stand still while the phone checks your outdoor location and next direction. Wait for a direction before moving.',
           ),
           evidenceCurrent: () =>
               current() &&
@@ -1150,20 +1151,20 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
           : 'Matched the recorded track. Follow the recorded direction.',
     ),
     OutdoorReplayState.offRoute => tr(
-      '你可能已偏離實錄路線。請停低，核對所在位置。',
-      'You may be off the recorded route. Stop and check your location.',
+      '你可能已偏離實錄路線。請停低，按「重新確認位置」。等手機重新對上路線先再行。',
+      'You may be off the recorded route. Stop and tap “Recheck my location”. Wait until the route is confirmed before moving.',
     ),
     OutdoorReplayState.ambiguous => tr(
-      '附近路段或入口未能分辨。請停低核對位置，再試定位。',
-      'Nearby paths or entrances cannot be distinguished. Stop, check your position and retry.',
+      '附近路段或入口未能分辨。請停低，按「重新確認位置」。等手機重新對上路線先再行。',
+      'Nearby paths or entrances cannot be distinguished. Stop and tap “Recheck my location”. Wait until the route is confirmed before moving.',
     ),
     OutdoorReplayState.weak => tr(
-      '定位暫時不足。請停低，等候精確定位或再試。',
-      'Location is uncertain. Stop and wait for a precise fix or retry.',
+      '定位暫時不足。請停低，等手機確認位置。需要再試，可按「重新確認位置」。',
+      'Location is uncertain. Stop and wait for the phone to confirm your position. To try again, tap “Recheck my location”.',
     ),
     OutdoorReplayState.permission => tr(
-      '請喺系統設定開啟使用 App 期間嘅精確定位，再試定位。',
-      'Allow Precise Location while using the app in Settings, then retry.',
+      '未有精確定位。請喺系統設定允許 App 使用時取得精確定位。返回後按「重新確認位置」。',
+      'Precise Location is unavailable. Allow Precise Location while using the app in Settings. Return and tap “Recheck my location”.',
     ),
     OutdoorReplayState.paused =>
       _coveredVersionInvalid
@@ -1840,6 +1841,15 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   }
 
   Widget _activeReplayStage(OutdoorReplayState state) {
+    final sceneCopy = guideSceneCopy(
+      english: settings.language == AppLanguage.english,
+      configured: _sceneSupported,
+      running: _sceneRequested,
+      ready: _vision.ready,
+      scene: _scene,
+      permissionDenied: guidePermissionFailure(_vision.failureNotice ?? ''),
+      startFailed: _scene.preparationCode != null,
+    );
     final replay = _replay!;
     final turn = replay.nextTurn;
     final recover = const {
@@ -1886,7 +1896,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
               ),
             )
           : const ColoredBox(color: AppColors.background),
-      title: Text(tr('戶外重行', 'Recorded walk')),
+      title: Text(tr('照熟路行', 'Follow a familiar route')),
       cameraStatusAction: guideRecognitionRetry(
         session: _vision,
         enabled: _recognize,
@@ -2005,33 +2015,19 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       ),
       question: GuideRoundAction(
         icon: Icons.mic,
-        label: tr('問一下', 'Ask'),
+        label: tr('問目前畫面', 'Ask about the view'),
         size: GuideActionSize.camera,
         onPressed: _canAskGuide ? _askGuide : null,
       ),
       scene: GuideRoundAction(
         icon: _sceneRequested ? Icons.stop : Icons.center_focus_strong,
         size: GuideActionSize.camera,
-        semanticHint: !_sceneSupported
-            ? tr(
-                '此版本未啟用場景描述。',
-                'Scene descriptions are not enabled in this build.',
-              )
-            : !_sceneRequested && !_vision.ready
-            ? tr('相機尚未就緒。', 'Camera not ready.')
-            : null,
-        visibleLabel: !_sceneSupported
-            ? tr('場景關閉', 'Scene off')
-            : !_sceneRequested && !_vision.ready
-            ? tr('場景未就緒', 'Scene waiting')
-            : null,
+        label: sceneCopy.label,
+        semanticHint: sceneCopy.hint,
         tone: _sceneRequested ? GuideTone.yellow : GuideTone.green,
-        label: _sceneRequested
-            ? tr('停止描述', 'Stop descriptions')
-            : tr('場景描述', 'Scene descriptions'),
         onPressed:
             _sceneRequested ||
-                _sceneSupported && _vision.ready && !_sceneStarting
+                _sceneSupported && _vision.ready && !_sceneStarting && guideSceneMayStart(_scene)
             ? () => _setScene(!_sceneRequested)
             : null,
       ),
@@ -2044,7 +2040,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       pause: GuideRoundAction(
         focusNode: _recoveryFocus,
         icon: recover ? Icons.location_searching : Icons.pause,
-        label: recover ? tr('再試定位', 'Retry location') : tr('暫停', 'Pause'),
+        label: recover ? tr('重新確認位置', 'Recheck my location') : tr('暫停', 'Pause'),
         onPressed: recover ? _begin : _pause,
       ),
       more: GuideRoundAction(
@@ -2258,7 +2254,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                   if (_showStartNotes) _startClues(),
                   TextButton(
                     onPressed: _canAskGuide ? _askGuide : null,
-                    child: Text(tr('問一下', 'Ask')),
+                    child: Text(tr('問目前畫面', 'Ask about the view')),
                   ),
                   if (_guideAnswer case final answer? when answer.isCurrent())
                     Semantics(liveRegion: true, child: Text(answer.text)),
@@ -2340,7 +2336,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                             _coveredVersionInvalid
                         ? null
                         : _begin,
-                    child: Text(tr('再試定位', 'Retry location')),
+                    child: Text(tr('重新確認位置', 'Recheck my location')),
                   ),
               ],
             ],

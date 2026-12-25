@@ -207,7 +207,7 @@ void main() {
       expect(draft.exits, isEmpty);
       await chooseGate();
       await tapLabel(tester, '已實際到達並面向戶外');
-      await waitFor(tester, find.text('已記錄戶外出口：A入口。請儲存路網。'));
+      await waitFor(tester, find.text('已記錄戶外出口：A入口。路線未儲存。'));
       expect(draft.exits.single.gateStartId, fixture.gate.id);
       expect(draft.exits.single.arrivalSegmentId, arrival);
       expect(
@@ -220,10 +220,10 @@ void main() {
         hasLength(3),
         reason: 'Use independently recorded outward arrival, not an inward image or fabricated duplicate.',
       );
-      await tapLabel(tester, '完成本次錄製');
+      await tapLabel(tester, '完成錄製，檢查路線');
       await waitFor(tester, find.text('已核實戶外出口：A入口'));
       await captureG15(tester, 'g110-a5-recorded-exit-review');
-      await tapLabel(tester, '儲存路網');
+      await tapLabel(tester, '儲存路線');
       await waitFor(tester, find.text('Open recorder'));
       expect(returned, isNotNull);
       // Keep the path-scoped store actor in the Flutter test zone and pump
@@ -331,7 +331,7 @@ void main() {
       await tapLabel(tester, 'At the actual gate, facing outdoors');
       await waitFor(
         tester,
-        find.text('Outdoor exit recorded: A入口. Save the map.'),
+        find.text('Outdoor exit recorded: A入口. The route is not saved yet.'),
       );
       expect(draft.exits.single.arrivalSegmentId, outward.id);
       expect(draft.exits.single.gateStartId, fixture.gate.id);

@@ -108,8 +108,8 @@ void main() {
             );
             final finish = find.bySemanticsLabel(
               h.l(
-                '完成本次錄製，覆核未儲存路網',
-                'Finish this recording and review unsaved map',
+                '完成錄製，檢查路線',
+                'Finish recording and review route',
               ),
             );
             final fromHere = find.bySemanticsLabel(

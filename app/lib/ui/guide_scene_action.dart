@@ -11,6 +11,7 @@ import '../settings/app_settings.dart';
 import '../tts/speech_coordinator.dart';
 import '../vision/platform_vision.dart';
 import 'guide_design.dart';
+import 'guide_scene_copy.dart';
 
 typedef GuideSceneInput = ({
   Object identity,
@@ -42,6 +43,7 @@ class GuideSceneAction extends StatefulWidget {
   const GuideSceneAction({
     super.key,
     this.onCameraStage = false,
+    this.cameraPermissionDenied = false,
     required this.input,
     required this.settings,
     required this.voice,
@@ -51,6 +53,7 @@ class GuideSceneAction extends StatefulWidget {
   });
 
   final bool onCameraStage;
+  final bool cameraPermissionDenied;
   final GuideSceneInput? input;
   final AppSettings settings;
   final SpeechCoordinator voice;
@@ -229,29 +232,24 @@ class _GuideSceneActionState extends State<GuideSceneAction>
   Widget build(BuildContext context) {
     final running = _source != null;
     final ready = _enabled && widget.input != null && widget.taskCurrent();
-    final issue = !_enabled
-        ? t('此版本未啟用場景描述。', 'Scene descriptions are not enabled in this build.')
-        : !ready && !running
-        ? t('相機或導航尚未就緒。', 'Camera or guidance not ready.')
-        : _failure;
+    final copy = guideSceneCopy(
+      english: widget.settings.language == AppLanguage.english,
+      configured: _enabled,
+      running: running,
+      ready: ready,
+      scene: _scene,
+      permissionDenied: widget.cameraPermissionDenied,
+      startFailed: _failure != null,
+    );
     return GuideRoundAction(
       icon: running ? Icons.stop : Icons.center_focus_strong,
       size: GuideActionSize.camera,
       labelPill: widget.onCameraStage,
       boldLabel: widget.onCameraStage,
       tone: running ? GuideTone.yellow : GuideTone.green,
-      label: running
-          ? t('停止描述', 'Stop descriptions')
-          : t('場景描述', 'Scene descriptions'),
-      semanticHint: issue,
-      visibleLabel: issue == null
-          ? null
-          : !_enabled
-          ? t('場景關閉', 'Scene off')
-          : _failure != null
-          ? t('場景未能開啟', 'Scene failed')
-          : t('場景未就緒', 'Scene waiting'),
-      onPressed: running || ready && !_starting ? _toggle : null,
+      label: copy.label,
+      semanticHint: copy.hint,
+      onPressed: running || ready && !_starting && guideSceneMayStart(_scene) ? _toggle : null,
     );
   }
 

@@ -71,3 +71,73 @@ class MallPreview extends StatelessWidget {
     ),
   );
 }
+
+/// A choice only fills an editable field. It never selects a physical map
+/// location or confirms the recording. The companion can type instead.
+class MallLabelSuggestions extends StatelessWidget {
+  const MallLabelSuggestions({
+    super.key,
+    required this.label,
+    required this.options,
+    required this.onPick,
+  });
+  final String label;
+  final Iterable<String> options;
+  final ValueChanged<String> onPick;
+  @override
+  Widget build(BuildContext context) => PopupMenuButton<String>(
+    tooltip: label,
+    icon: const Icon(Icons.arrow_drop_down),
+    onSelected: onPick,
+    itemBuilder: (_) => [
+      for (final option in options.toSet())
+        PopupMenuItem<String>(value: option, child: Text(option)),
+    ],
+  );
+}
+
+/// A saved label saves typing, not evidence. No choice submits the form.
+class MallEditableLabel extends StatefulWidget {
+  const MallEditableLabel({
+    super.key,
+    required this.label,
+    required this.onChanged,
+    required this.suggestionLabel,
+    this.options = const [],
+    this.initial = '',
+  });
+  final String label, suggestionLabel, initial;
+  final Iterable<String> options;
+  final ValueChanged<String> onChanged;
+  @override
+  State<MallEditableLabel> createState() => _MallEditableLabelState();
+}
+
+class _MallEditableLabelState extends State<MallEditableLabel> {
+  late final _text = TextEditingController(text: widget.initial);
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => TextField(
+    controller: _text,
+    onChanged: widget.onChanged,
+    maxLength: 120,
+    decoration: InputDecoration(
+      labelText: widget.label,
+      suffixIcon: widget.options.isEmpty
+          ? null
+          : MallLabelSuggestions(
+              label: widget.suggestionLabel,
+              options: widget.options,
+              onPick: (v) {
+                _text.text = v;
+                widget.onChanged(v);
+              },
+            ),
+    ),
+  );
+}

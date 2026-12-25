@@ -199,7 +199,7 @@ void main() {
           isNull,
         );
         await unchanged();
-        await h.press('完成本次錄製，覆核未配對路網');
+        await h.press('完成錄製，檢查未接通嘅升降機');
         await h.wait(find.byType(MallTopologyPage));
         final topology = t.widget<MallTopologyPage>(
           find.byType(MallTopologyPage),
@@ -234,20 +234,20 @@ void main() {
         h.taps++;
         await t.pump(const Duration(milliseconds: 350));
         await h.wait(find.text('核對正式儲存結果'));
-        expect(find.text('儲存路網'), findsNothing);
+        expect(find.text('儲存路線'), findsNothing);
         expect(beforeCount, 1);
         expect(afterCount, 0);
         await unchanged();
         await captureG15(t, 'g60-p3-unconfirmed-no-write');
         await h.press('核對正式儲存結果');
-        await h.wait(find.text('儲存路網'));
+        await h.wait(find.text('儲存路線'));
         await unchanged();
         // Second explicit Save really writes v2, but the acknowledgment is lost.
         // Existing store checks exact payload, and guided draft cleanup must not
         // produce v3 or repeat after the user leaves the page.
         failAfter = true;
         final saveButton = find.ancestor(
-          of: find.text('儲存路網'),
+          of: find.text('儲存路線'),
           matching: find.byType(FilledButton),
         );
         for (var i = 0; i < 200; i++) {
@@ -280,7 +280,7 @@ void main() {
         // The conservative lost-ack path may request an explicit verification.
         // Never press Save again after the after-commit hook.
         final check = find.text('核對正式儲存結果');
-        final cleanup = find.text('正式路網已儲存');
+        final cleanup = find.text('路線已儲存');
         for (
           var i = 0;
           i < 400 &&
@@ -303,7 +303,7 @@ void main() {
         );
         expect(afterAck.version, 2);
         if (check.evaluate().isNotEmpty) {
-          expect(find.text('儲存路網'), findsNothing);
+          expect(find.text('儲存路線'), findsNothing);
           await h.press('核對正式儲存結果');
         }
         if (cleanup.evaluate().isNotEmpty) {

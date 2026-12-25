@@ -84,7 +84,7 @@ void main() {
           await h.press('正前方');
           await h.press('確認目的地');
           await h.wait(find.text('已記錄目的地：測試店'));
-          await h.press('完成本次錄製，覆核未儲存路網');
+          await h.press('完成錄製，檢查路線');
           await h.wait(find.byType(MallTopologyPage));
           expect(
             t.widget<MallTopologyPage>(find.byType(MallTopologyPage)).canSave,
@@ -95,23 +95,23 @@ void main() {
             findsNothing,
           );
           await h.expectNoPublished();
-          await h.press('返回錄路覆核');
-          await h.wait(find.text('儲存路網'));
+          await h.press('返回路線檢查');
+          await h.wait(find.text('儲存路線'));
           final save = find.ancestor(
-            of: find.text('儲存路網'),
+            of: find.text('儲存路線'),
             matching: find.byType(FilledButton),
           );
           expect(t.widget<FilledButton>(save).onPressed == null, !named);
           // Explicitly skip the pending sign and inspect the exact graph again.
           await h.press('略過店招');
-          await h.press('覆核完整路網（未儲存）');
+          await h.press('檢查路線圖（未儲存）');
           await h.wait(find.byType(MallTopologyPage));
           expect(
             t.widget<MallTopologyPage>(find.byType(MallTopologyPage)).canSave,
             isTrue,
           );
           await h.expectNoPublished();
-          await h.press('返回錄路覆核');
+          await h.press('返回路線檢查');
           await t.pumpAndSettle();
           expect(find.byType(MallTopologyPage), findsNothing);
           await h.keepAndLeave();

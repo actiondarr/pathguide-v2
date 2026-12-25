@@ -569,7 +569,7 @@ void main() {
           ),
         ),
       );
-      await tapLabel(t, '完成本次錄製');
+      await tapLabel(t, '完成錄製，檢查路線');
       await waitFor(t, find.byType(MallTopologyPage));
       expect(store.writes, 0);
       expect(
@@ -578,7 +578,7 @@ void main() {
       );
       await t.tap(find.byKey(const ValueKey('mall-topology-return-review')));
       await t.pumpAndSettle();
-      await waitFor(t, find.text('儲存路網'));
+      await waitFor(t, find.text('儲存路線'));
       expect(store.writes, 0);
       // Saving deliberately keeps its busy indicator running under the
       // explicit capacity dialog. Do not pumpAndSettle until dismissal.
@@ -601,7 +601,7 @@ void main() {
         await t.pump(const Duration(milliseconds: 350));
       }
 
-      await tapLabel(t, '儲存路網');
+      await tapLabel(t, '儲存路線');
       await waitDialog();
       expect(d.newIntermediateCount, 2);
       expect(store.writes, 1);
@@ -609,7 +609,7 @@ void main() {
       await waitFor(t, find.textContaining('所有相片保留'));
       expect(d.newIntermediateCount, 2);
       expect(store.writes, 1);
-      await tapLabel(t, '儲存路網');
+      await tapLabel(t, '儲存路線');
       await waitDialog();
       await chooseDialog('移除新增沿途相並重試');
       await waitFor(t, find.text('路網儲存空間已滿。'));

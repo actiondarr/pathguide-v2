@@ -188,7 +188,7 @@ class MallTopologyPage extends StatelessWidget {
   }
 
   Widget _reviewActions(BuildContext context) {
-    final returnLabel = t('返回錄路覆核', 'Return to recording review');
+    final returnLabel = t('返回路線檢查', 'Back to route review');
     final compact =
         MediaQuery.sizeOf(context).width < 360 ||
         MediaQuery.textScalerOf(context).scale(16) > 22;
@@ -202,7 +202,7 @@ class MallTopologyPage extends StatelessWidget {
                 key: const ValueKey('mall-topology-save-map'),
                 style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
                 onPressed: () => Navigator.pop<bool>(context, true),
-                child: Text(t('儲存路網', 'Save map')),
+                child: Text(t('儲存路線', 'Save route')),
               ),
               OutlinedButton(
                 key: const ValueKey('mall-topology-return-review'),
@@ -237,7 +237,7 @@ class MallTopologyPage extends StatelessWidget {
     appBar: AppBar(
       title: Text(
         unsaved
-            ? t('路網覆核（未儲存）', 'Unsaved map review')
+            ? t('檢查路線（未儲存）', 'Review route (not saved)')
             : t('路網示意圖', 'Recorded topology'),
       ),
     ),
@@ -259,12 +259,12 @@ class MallTopologyPage extends StatelessWidget {
               child: Text(
                 canSave
                     ? t(
-                        '未儲存嘅路網覆核。新路段暫未可用於正式導航；核對路網及方向後可確認儲存，或返回錄路覆核。',
-                        'Uncommitted map review. New passages are not available for guidance yet. Check the graph and directions before confirming Save, or return to recording review.',
+                        '今次新錄嘅路段未儲存，未可以導航。檢查位置同方向後，撳「儲存路線」。',
+                        'This route is not saved. New passages are not ready for navigation. Check places and directions, then select Save route.',
                       )
                     : t(
-                        '未儲存嘅路網覆核。新路段暫未可用於正式導航；未決定嘅店招留待覆核。返回後先可確認儲存。',
-                        'Uncommitted map review. New passages are not available for guidance yet. Pending signs remain for review. Return to confirm saving.',
+                        '今次新錄嘅路段未儲存，未可以導航。返回後核對未確認嘅店招，再撳「儲存路線」。',
+                        'This route is not saved. New passages are not ready for navigation. Return to check pending signs, then select Save route.',
                       ),
               ),
             ),

@@ -242,9 +242,9 @@ class _QuestionState extends State<RecognitionQuestionDialog>
     return AlertDialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       scrollable: true,
-      semanticLabel: t('問一下', 'Ask'),
+      semanticLabel: t('問目前畫面', 'Ask about the view'),
       titlePadding: compactKeyboard ? EdgeInsets.zero : null,
-      title: compactKeyboard ? const SizedBox.shrink() : Text(t('問一下', 'Ask')),
+      title: compactKeyboard ? const SizedBox.shrink() : Text(t('問目前畫面', 'Ask about the view')),
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,

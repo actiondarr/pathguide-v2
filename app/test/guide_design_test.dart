@@ -112,7 +112,7 @@ void main() {
                 ),
                 end: action('結束'),
                 help: action('求助'),
-                question: action('問一下'),
+                question: action('問目前畫面'),
                 scene: action('場景描述'),
                 repeat: action('重聽'),
                 pause: action('暫停'),
@@ -134,7 +134,7 @@ void main() {
           '先停低，正重新定位',
           '重聽',
           '暫停',
-          '問一下',
+          '問目前畫面',
           '場景描述',
           '更多',
           '求助',
@@ -142,8 +142,8 @@ void main() {
         ]),
       );
 
-      final question = find.byTooltip('問一下');
-      for (final label in ['結束', '求助', '重聽', '暫停', '問一下', '場景描述', '更多']) {
+      final question = find.byTooltip('問目前畫面');
+      for (final label in ['結束', '求助', '重聽', '暫停', '問目前畫面', '場景描述', '更多']) {
         final control = find.byTooltip(label);
         expect(control.hitTestable(), findsOneWidget);
         expect(tester.getSize(control).shortestSide, greaterThanOrEqualTo(48));
@@ -179,7 +179,7 @@ void main() {
               t('暫停導航並求助', 'Pause guidance and get help'),
               t('重聽下一步', 'Repeat next instruction'),
               t('重新定位並繼續', 'Recheck position and resume'),
-              t('問一下', 'Ask'),
+              t('問目前畫面', 'Ask about the view'),
               t('場景描述', 'Scene descriptions'),
               t('更多操作', 'More actions'),
             ];

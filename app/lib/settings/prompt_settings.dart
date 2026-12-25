@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 
 import 'app_settings.dart';
+import 'recognition_copy.dart';
 
 class PromptSettingsButton extends StatefulWidget {
   const PromptSettingsButton({super.key, required this.settings});
@@ -21,6 +22,7 @@ class _PromptSettingsButtonState extends State<PromptSettingsButton> {
     if (_opened) return;
     _opened = true;
     final settings = widget.settings;
+    final copy = RecognitionCopy(settings.language);
     final route = ModalBottomSheetRoute<void>(
       isScrollControlled: true,
       useSafeArea: true,
@@ -45,26 +47,18 @@ class _PromptSettingsButtonState extends State<PromptSettingsButton> {
                   },
                   child: Column(
                     children: [
-                      ListTile(
-                        title: Text(t('場景描述資訊量', 'Scene description detail')),
-                      ),
-                      for (final (detail, zh, en) in const [
-                        (SceneDetail.quick, '快速', 'Quick'),
-                        (SceneDetail.concise, '簡潔', 'Concise'),
-                        (SceneDetail.detailed, '詳盡', 'Detailed'),
-                      ])
-                        RadioListTile(value: detail, title: Text(t(zh, en))),
+                      ListTile(title: Text(copy.sceneDetail)),
+                      for (final detail in SceneDetail.values)
+                        RadioListTile(
+                          value: detail,
+                          title: Text(copy.detailChoice(detail)),
+                        ),
                     ],
                   ),
                 ),
                 SwitchListTile(
-                  title: Text(t('周圍物件提示', 'Surrounding object prompts')),
-                  subtitle: Text(
-                    t(
-                      '目前提供物件名稱，距離選項待實測。',
-                      'Object names are available. Distance options require field validation.',
-                    ),
-                  ),
+                  title: Text(copy.objects),
+                  subtitle: Text(copy.objectsHint),
                   value: settings.objectSpeech,
                   onChanged: settings.setObjectSpeech,
                 ),

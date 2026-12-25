@@ -159,12 +159,12 @@ Widget guideCameraRetryButton({
             ? 'Retry camera stop'
             : camera
             ? 'Retry camera'
-            : 'Retry recognition')
+            : 'Retry object recognition')
       : (stop
             ? '重試停止相機'
             : camera
             ? '重試開相機'
-            : '重試辨識');
+            : '重試物件辨識');
   return LayoutBuilder(
     builder: (context, constraints) {
       // The middle side action has little width on 2x compact screens. A
@@ -175,8 +175,8 @@ Widget guideCameraRetryButton({
           MediaQuery.sizeOf(context).height < 580 ||
           MediaQuery.textScalerOf(context).scale(16) > 24;
       final short = english
-          ? (stop ? 'Retry stop' : 'Retry')
-          : (stop ? '重試停止' : '重試');
+          ? (stop ? 'Retry stop' : camera ? 'Camera' : 'Retry')
+          : (stop ? '重試停止' : camera ? '開相機' : '重試物件');
       return Tooltip(
         message: label,
         excludeFromSemantics: true,

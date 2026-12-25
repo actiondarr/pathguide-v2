@@ -247,6 +247,7 @@ void main() {
         await waitFor(t, find.text(l('有蓋路段錄製', 'Covered passage recording')));
         await t.pumpAndSettle();
         checkpoint('covered camera active');
+        expect(find.text(l('第 1 步：入口', 'Step 1: entrance')), findsOneWidget);
         await captureG15(
           t,
           'g62-h2-${compact ? 'compact' : 'normal'}-active-camera',
@@ -301,6 +302,26 @@ void main() {
               (w) => w is TextField && w.decoration?.labelText == labels[i],
             );
             await locate(field);
+            if (i == 1 && sequence == 0) {
+              final picker = find.byTooltip(
+                l(
+                  '揀現場位置類型，或自訂',
+                  'Choose the level you are on, or type another',
+                ),
+              );
+              await press(t, picker);
+              await press(t, find.text(l('天橋上', 'On a footbridge')));
+              expect(
+                t.widget<TextField>(field).controller!.text,
+                l('天橋上', 'On a footbridge'),
+              );
+              // A preset fills only this field. It never confirms the place,
+              // captures an image, or creates an anchor without the companion.
+              expect(sequence, 0);
+              await press(t, picker);
+              await press(t, find.text(l('其他，自行輸入', 'Other, type a level')));
+              expect(t.widget<TextField>(field).controller!.text, isEmpty);
+            }
             await t.enterText(field, value);
             await t.pump();
           }
@@ -358,12 +379,21 @@ void main() {
         }
 
         await anchor('Gate east', 'Ground');
+        t.state<ScrollableState>(scrollable).position.jumpTo(0);
+        await t.pump();
+        expect(
+          find.text(l('第 2 步：沿路地標', 'Step 2: landmarks along the way')),
+          findsOneWidget,
+        );
         await captureG15(t, 'g62-h2-${compact ? 'compact' : 'normal'}-entry');
         await go(39, accuracy: 25, sample: utcNow());
         await anchor('Bridge pillar', 'Bridge level', left: true);
         await go(45, accuracy: 3, sample: utcNow());
         recordedHeading = 0.0;
         await anchor('West exit', 'Ground', exit: true);
+        t.state<ScrollableState>(scrollable).position.jumpTo(0);
+        await t.pump();
+        expect(find.text(l('第 3 步：出口', 'Step 3: exit')), findsOneWidget);
         await captureG15(
           t,
           'g62-h2-${compact ? 'compact' : 'normal'}-exit-review',
@@ -388,7 +418,9 @@ void main() {
         }
         await press(
           t,
-          find.bySemanticsLabel(l('結束錄製並覆核', 'Finish and review recording')),
+          find.bySemanticsLabel(
+            l('完成錄製，檢查路線', 'Finish recording and review route'),
+          ),
         );
         final name = find.byType(TextField).last;
         await t.ensureVisible(name);
@@ -398,7 +430,7 @@ void main() {
         await captureG15(t, 'g62-h2-${compact ? 'compact' : 'normal'}-preview');
         await saveTap(
           t,
-          find.widgetWithText(FilledButton, l('保存路線', 'Save route')),
+          find.widgetWithText(FilledButton, l('儲存路線', 'Save route')),
           find.byType(OutdoorRecordingPage),
         );
         final result = await disk(t, () async {
@@ -597,8 +629,8 @@ void main() {
           'Position or direction unverified. Stop',
         );
         final exitMessage = l(
-          '已核對出口地標，請企定等候精確 GPS',
-          'Exit landmark checked. Stand still and wait for precise GPS',
+          '已認到出口地標。請企定，等手機確認戶外位置同下一步方向。聽到方向提示先再行。',
+          'Exit landmark confirmed. Stand still while the phone checks your outdoor location and next direction. Wait for a direction before moving.',
         );
         final followingMessage = l('已對上實錄軌跡', 'Matched the recorded track');
         final stopStatus = find.textContaining(stopMessage);

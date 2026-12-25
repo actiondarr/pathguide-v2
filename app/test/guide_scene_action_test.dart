@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/scene/live_scene_signal.dart';
+import 'package:pathguide/scene/live_scene_controller.dart';
+import 'package:pathguide/ui/guide_scene_copy.dart';
 import 'package:pathguide/scene/scene_backend.dart';
 import 'package:pathguide/settings/app_settings.dart';
 import 'package:pathguide/tts/speech_coordinator.dart';
@@ -26,6 +28,35 @@ class _NoRequests implements SceneBackend {
 }
 
 void main() {
+  test('scene reasons come from evidence; stop stays accessible; zero requests', () {
+    final backend = _NoRequests();
+    final controller = LiveSceneController(capture: () async => null, backend: backend, speaker: MenuTestSpeaker());
+    addTearDown(controller.dispose);
+    ({String label, String? hint}) copy({bool ready = true, bool running = false, bool configured = true, bool permission = false, bool english = true}) =>
+      guideSceneCopy(english: english, configured: configured, running: running, ready: ready, scene: controller, permissionDenied: permission);
+    expect(copy(configured: false, permission: true).label, 'Scene descriptions unavailable');
+    expect(copy(permission: true).hint, contains('camera access'));
+    expect(copy(ready: false).label, 'Scene descriptions not ready');
+    controller.failure = 'unavailable';
+    expect(copy().hint, contains('cause is not confirmed'));
+    expect(copy().hint, isNot(contains('connection')));
+    controller.failure = 'network-request-failed';
+    expect(copy().label, 'Retry scene descriptions');
+    expect(copy().hint, contains('Check the connection'));
+    expect(guideSceneMayStart(controller), isTrue);
+    controller.stopReason = 'daily-count';
+    controller.restricted = true;
+    expect(guideSceneMayStart(controller), isFalse);
+    expect(copy(english: false).label, '場景描述已到用量上限');
+    expect(copy(running: true).label, 'Stop descriptions');
+    expect(copy(running: true).hint, contains('limit reached'));
+    controller.stopReason = 'window-expired';
+    expect(copy().hint, contains('not authorised'));
+    controller.failure = ''; controller.stopReason = null; controller.usageUnknown = true;
+    expect(copy().hint, contains('Usage for the last request is unknown'));
+    expect(backend.calls, 0);
+  });
+
   testWidgets('same-camera descriptions require consent and stop on demand', (
     tester,
   ) async {
@@ -106,9 +137,9 @@ void main() {
       ),
     );
     await t.pumpAndSettle();
-    expect(find.text('場景關閉'), findsOneWidget);
+    expect(find.text('場景描述未啟用'), findsOneWidget);
     expect(
-      t.getSemantics(find.bySemanticsLabel('場景描述')).getSemanticsData().hint,
+      t.getSemantics(find.bySemanticsLabel('場景描述未啟用')).getSemanticsData().hint,
       contains('未啟用'),
     );
     expect(t.widget<IconButton>(find.byType(IconButton)).onPressed, isNull);

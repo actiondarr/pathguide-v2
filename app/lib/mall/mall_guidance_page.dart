@@ -431,7 +431,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
 
   String? get _walkingWarning => switch (_walkingStatus) {
     'denied' => t(
-      '步行訊號未能使用，導航已暫停。請喺設定允許動作與健身，再重新辨認位置，或返回。',
+      '步行訊號未能使用，導航已暫停。請喺設定允許動作與健身，再重新確認位置，或返回。',
       'Guidance paused. Allow Motion & Fitness in Settings, then recheck your position, or go back.',
     ),
     'unavailable' => t(
@@ -571,8 +571,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         if (_saved.map.itinerary(located.anchorId, _navigation.shopId!) ==
             null) {
           _autoNotice = t(
-            '已辨認錄製位置，但未有通往目的地嘅已核對路線。可選擇已知起點或請同行者協助。',
-            'Recorded position matched, but no verified route leads to the destination. Choose a recorded starting point or ask a companion.',
+            '已辨認錄製位置，但未有通往目的地嘅已核對路線。可按「選擇我身處嘅位置」，或請同行者協助。',
+            'Recorded position matched, but no verified route leads to the destination. Tap “Choose my known location” or ask a companion.',
           );
           _refresh(force: true);
           return;
@@ -742,7 +742,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         .where((anchor) => _saved.map.itinerary(anchor, destination) != null)
         .toList(growable: false);
     final chosen = await _chooseRecordedLocation(
-      title: t('選擇已知起點', 'Choose a recorded starting point'),
+      title: t('選擇我身處嘅位置', 'Choose my known location'),
       explanation: t(
         '請同行者核對實際位置同面向；選擇後仍需重新拍攝核對。',
         'Ask a companion to confirm the actual position and facing. Fresh images are still required.',
@@ -1068,8 +1068,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       return _autoNotice ??
           (cue.kind == MallCueKind.alignmentHelp
               ? t(
-                  '未核對到已錄位置。請企定、保持鏡頭向前，或者選擇已知起點。',
-                  'Recorded position is not confirmed. Stand still, face forward or choose a known starting point.',
+                  '未核對到已錄位置。請企定、保持鏡頭向前，或者按「選擇我身處嘅位置」。',
+                  'Recorded position is not confirmed. Stand still, face forward or tap “Choose my known location”.',
                 )
               : t(
                   '正自動核對已錄位置同面向。請企定，保持鏡頭向前。',
@@ -1115,7 +1115,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                 'Checking the recorded start: ${startLabel()}. Stand still with the camera facing forward.',
               )
             : t(
-                '方向提示已暫停，正重新辨認位置同面向。最近確認位置係 $point。',
+                '方向提示已暫停，正重新確認位置同面向。最近確認位置係 $point。',
                 'Directions paused. Checking your position and facing. Last confirmed at $point.',
               ),
       MallCueKind.alignmentHelp =>
@@ -1125,7 +1125,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                 'Entrance not confirmed. Recorded start: ${startLabel()}. Stop. Ask a companion to check the entrance, floor and inward facing. Uncover the camera, then recheck position or return to the outdoor trip.',
               )
             : t(
-                '未認到起點。錄製資料係${startLabel()}。請停低，核對樓層同面向，確保鏡頭冇遮擋。可以按重新辨認位置，或者返回再揀起點。',
+                '未認到起點。錄製資料係${startLabel()}。請停低，核對樓層同面向，確保鏡頭冇遮擋。可以按重新確認位置，或者返回再揀起點。',
                 'Start not confirmed. Recorded start: ${startLabel()}. Stop, check the floor and facing, and uncover the camera. Recheck position or go back to choose another start.',
               ),
       MallCueKind.recovered =>
@@ -1172,11 +1172,11 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                 'Confirmed $point. The rest of the route to $_destinationName is unrecorded. Directions paused.',
               ),
       MallCueKind.lost => t(
-        '方向提示已暫停。請企定，確認鏡頭冇遮擋，向前等候重新辨認。如果仍然未認到，按「重新辨認位置」，或請同行者協助。',
-        'Directions paused. Stand still, uncover the camera and face forward while your position is checked. If it is still not confirmed, tap “Recheck position” or ask your companion for help.',
+        '方向提示已暫停。請企定，確認鏡頭冇遮擋，向前等候重新辨認。如果仍然未認到，按「重新確認位置」，或請同行者協助。',
+        'Directions paused. Stand still, uncover the camera and face forward while your position is checked. If it is still not confirmed, tap “Recheck my location” or ask your companion for help.',
       ),
       MallCueKind.passageClosed => t(
-        '有路段封閉。方向提示已暫停，請停低重新辨認位置。',
+        '有路段封閉。方向提示已暫停，請停低重新確認位置。',
         'A passage is closed. Directions paused. Stop and recheck your position.',
       ),
       MallCueKind.arrived =>
@@ -1439,7 +1439,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         listenable: _vision,
         builder: (_, _) => GuideRoundAction(
           icon: Icons.mic,
-          label: t('問一下', 'Ask'),
+          label: t('問目前畫面', 'Ask about the view'),
           size: GuideActionSize.camera,
           labelPill: true,
           boldLabel: true,
@@ -1449,6 +1449,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       scene: GuideSceneAction(
         onCameraStage: true,
         input: feed == null ? null : guideRouteScene(feed),
+        cameraPermissionDenied: _camera.status == RouteCaptureStatus.permission,
         settings: settings,
         voice: _voice,
         taskCurrent: () =>
@@ -1479,8 +1480,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         tone: recover ? GuideTone.yellow : GuideTone.blue,
         label: recover
             ? (_autoSeeking
-                  ? t('選擇已知起點', 'Choose a recorded starting point')
-                  : t('重新辨認位置', 'Recheck position'))
+                  ? t('選擇我身處嘅位置', 'Choose my known location')
+                  : t('重新確認位置', 'Recheck my location'))
             : t('暫停室內導航', 'Pause indoor navigation'),
         onPressed: recover
             ? (_autoSeeking
@@ -1538,7 +1539,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                   Navigator.pop(sheetContext);
                   unawaited(_chooseKnownAnchor());
                 },
-                child: Text(t('選擇已知起點', 'Choose a recorded starting point')),
+                child: Text(t('選擇我身處嘅位置', 'Choose my known location')),
               ),
             if (_canReplan && _navigation.pendingShopId == null)
               OutlinedButton(
@@ -1565,7 +1566,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                 _seekPosition();
                 _refresh(force: true);
               },
-              child: Text(t('重新辨認位置', 'Recheck position')),
+              child: Text(t('重新確認位置', 'Recheck my location')),
             ),
             if (_navigation.lastConfirmed case final last?)
               OutlinedButton(
@@ -1752,7 +1753,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                       : null,
                   child: Text(
                     recoverWithCamera
-                        ? t('重新辨認位置', 'Recheck position')
+                        ? t('重新確認位置', 'Recheck my location')
                         : _camera.status == RouteCaptureStatus.stopUnconfirmed
                         ? t('重試停止相機', 'Retry stopping camera')
                         : t('重新定位並繼續', 'Recheck position and resume'),
@@ -1778,7 +1779,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                   listenable: _vision,
                   builder: (_, _) => TextButton(
                     onPressed: _canAskGuide ? _askGuide : null,
-                    child: Text(t('問一下', 'Ask')),
+                    child: Text(t('問目前畫面', 'Ask about the view')),
                   ),
                 ),
                 if (_guideAnswer case final answer? when answer.isCurrent())
@@ -1808,7 +1809,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                         _seekPosition();
                         _refresh(force: true);
                       },
-                      child: Text(t('重新辨認位置', 'Recheck position')),
+                      child: Text(t('重新確認位置', 'Recheck my location')),
                     ),
                   OutlinedButton(
                     onPressed: () =>

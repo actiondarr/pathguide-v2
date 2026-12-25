@@ -44,6 +44,7 @@ import 'app_theme.dart';
 import 'guide_design.dart';
 import 'guide_recognition_settings.dart';
 import 'guide_recognition_status.dart';
+import 'guide_scene_copy.dart';
 import '../account/account_ui.dart';
 import '../photos/photo_ui.dart';
 import '../photos/photo_controller.dart';
@@ -1434,6 +1435,14 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
 
   Widget _sharedGuideCamera(BuildContext context) {
     final english = widget.settings.language == AppLanguage.english;
+    final sceneCopy = guideSceneCopy(
+      english: english,
+      configured: _sceneFeature,
+      running: _scene.automatic,
+      ready: _scene.available,
+      scene: _scene,
+      permissionDenied: _recognitionPhase == GuideRecognitionPhase.permission,
+    );
     return Scaffold(
       body: GuideCameraStage(
         feedback: widget.settings.feedbackEnabled && _mode == SourceMode.camera
@@ -1517,7 +1526,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
         question: GuideRoundAction(
           key: const ValueKey('ask-recognition'),
           icon: Icons.mic,
-          label: english ? 'Ask' : '問一下',
+          label: english ? 'Ask about the view' : '問目前畫面',
           size: GuideActionSize.camera,
           onPressed: _canAsk ? _ask : null,
         ),
@@ -1525,40 +1534,16 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
           key: const ValueKey('live-scene-auto'),
           selected: _scene.automatic,
           icon: _scene.automatic ? Icons.stop : Icons.center_focus_strong,
-          label: _scene.automatic
-              ? (english ? 'Stop descriptions' : '停止描述')
-              : (english ? 'Scene descriptions' : '場景描述'),
+          label: sceneCopy.label,
+          semanticHint: sceneCopy.hint,
           size: GuideActionSize.camera,
-          semanticHint: !_sceneFeature
-              ? (english
-                    ? 'Scene descriptions are not enabled in this build.'
-                    : '此版本未啟用場景描述。')
-              : !_scene.automatic && _scene.restricted
-              ? (english
-                    ? 'Trial permission or allowance unavailable.'
-                    : '試驗許可或額度暫不可用。')
-              : !_scene.automatic && !_scene.available
-              ? (english
-                    ? 'Camera not ready for scene descriptions.'
-                    : '相機尚未就緒。')
-              : null,
-          visibleLabel: !_sceneFeature
-              ? (english ? 'Scene off' : '場景關閉')
-              : !_scene.automatic &&
-                    (_scene.restricted ||
-                        _scene.attempts >= _scene.maxSessionAttempts)
-              ? (english ? 'Scene limited' : '場景受限')
-              : !_scene.automatic && !_scene.available
-              ? (english ? 'Scene waiting' : '場景未就緒')
-              : null,
           tone: _scene.automatic ? GuideTone.yellow : GuideTone.green,
           onPressed:
               !_controlsOpen &&
                   _sceneFeature &&
                   (_scene.automatic ||
                       (_scene.available &&
-                          !_scene.restricted &&
-                          _scene.attempts < _scene.maxSessionAttempts))
+                          guideSceneMayStart(_scene)))
               ? () {
                   if (_scene.automatic) {
                     _scene.setAutomatic(false);
@@ -1579,29 +1564,19 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
             _controlsOpen = false;
             _announcer.reset();
           },
+          sessionSpeech: () => _speakEnabled,
+          onSessionSpeechChanged: (value) {
+            setState(() => _speakEnabled = value);
+            if (!value) _stopSpeech();
+          },
           sessionControls: (_) => StatefulBuilder(
-            builder: (_, refresh) => Column(
-              children: [
-                SwitchListTile(
-                  title: Text(
-                    english ? 'Automatic speech for this session' : '本次自動播報',
-                  ),
-                  value: _speakEnabled,
-                  onChanged: (value) {
-                    setState(() => _speakEnabled = value);
-                    if (!value) _stopSpeech();
-                    refresh(() {});
-                  },
-                ),
-                SwitchListTile(
-                  title: Text(english ? 'Show object labels' : '顯示物件標籤'),
-                  value: _showLabels,
-                  onChanged: (value) {
-                    setState(() => _showLabels = value);
-                    refresh(() {});
-                  },
-                ),
-              ],
+            builder: (_, refresh) => SwitchListTile(
+              title: Text(english ? 'Show object labels' : '顯示物件標籤'),
+              value: _showLabels,
+              onChanged: (value) {
+                setState(() => _showLabels = value);
+                refresh(() {});
+              },
             ),
           ),
         ),
@@ -1674,8 +1649,8 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
                     ),
                     child: Text(
                       widget.settings.language == AppLanguage.english
-                          ? 'Ask'
-                          : '問一下',
+                          ? 'Ask about the view'
+                          : '問目前畫面',
                     ),
                   ),
                   PromptSettingsButton(settings: widget.settings),

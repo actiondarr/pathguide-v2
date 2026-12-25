@@ -87,9 +87,19 @@ class MallPointDialog extends StatefulWidget {
 
 class _MallPointDialogState extends State<MallPointDialog> {
   final _form = GlobalKey<FormState>();
-  late final _name = TextEditingController(
-    text: widget.photoLabels.firstOrNull,
-  );
+  late final _name = TextEditingController(text: _suggestName());
+  // A floor sign identifies a floor, not the exit landmark. Never turn it
+  // into the name of the physical exit. Every suggestion stays editable;
+  // actual pairing still requires the fresh photo and fixed sign below.
+  String? _suggestName() {
+    final exit = widget.liftExit;
+    if (exit == null) return widget.photoLabels.firstOrNull;
+    final names = widget.photoLabels.where(
+      (s) => !MallFloorEvidence.sameFloorLabel(exit.floorLabel, s),
+    );
+    return names.length == 1 ? names.single : null;
+  }
+
   final _detail = TextEditingController();
   final _aliases = TextEditingController();
   late String _floorSign = widget.liftExit?.initialSign.trim() ?? '';
@@ -291,7 +301,12 @@ class _MallPointDialogState extends State<MallPointDialog> {
               DropdownButtonFormField<String>(
                 initialValue: _node,
                 isExpanded: true,
-                decoration: InputDecoration(labelText: t('位置', 'Position')),
+                decoration: InputDecoration(
+                  labelText: t(
+                    '重用本層位置或新增',
+                    'Use a saved place on this floor or add one',
+                  ),
+                ),
                 items: [
                   DropdownMenuItem(
                     value: _new,
@@ -305,9 +320,25 @@ class _MallPointDialogState extends State<MallPointDialog> {
             if (!_door && _node == _new) ...[
               _PhotoNameOptions(
                 settings: widget.settings,
-                photoLabels: widget.photoLabels,
+                photoLabels: exit == null
+                    ? widget.photoLabels
+                    : widget.photoLabels
+                          .where(
+                            (v) => !MallFloorEvidence.sameFloorLabel(
+                              exit.floorLabel,
+                              v,
+                            ),
+                          )
+                          .toList(),
                 onSelected: (label) => _name.text = label,
               ),
+              if (widget.liftExit != null && _name.text.isEmpty)
+                Text(
+                  t(
+                    '請填出口附近可認得嘅地標。樓層牌只用嚟核對樓層。',
+                    'Name a landmark near this exit. The floor sign only confirms the floor.',
+                  ),
+                ),
               _field(
                 _name,
                 _start ? t('起點名稱', 'Start name') : t('位置名稱', 'Position name'),
@@ -319,8 +350,8 @@ class _MallPointDialogState extends State<MallPointDialog> {
             if (_start) ...[
               Text(
                 t(
-                  '起點方向（以相片嘅拍攝方向為準）',
-                  'Starting direction relative to the photo',
+                  '起步前要面向相片嘅邊一邊？呢度唔係揀下一步點行。',
+                  'Which way should you face at the start, relative to the photo? This is not your next walking direction.',
                 ),
               ),
               const SizedBox(height: 8),
@@ -358,7 +389,10 @@ class _MallPointDialogState extends State<MallPointDialog> {
                   initialValue: _shop,
                   isExpanded: true,
                   decoration: InputDecoration(
-                    labelText: t('目的地', 'Destination'),
+                    labelText: t(
+                      '重用本層店舖或新增',
+                      'Use a saved shop on this floor or add one',
+                    ),
                   ),
                   items: [
                     DropdownMenuItem(

@@ -138,7 +138,7 @@ void main() {
         );
         // Explicit manual fallback still requires a choice among real starts,
         // but it can be cancelled back to auto without opening the camera.
-        await tapFromTop(t, label('使用已知起點', 'Use a recorded starting point'));
+        await tapFromTop(t, label('選擇我身處嘅位置', 'Choose my known location'));
         await waitFor(t, find.byType(DropdownButtonFormField<String>));
         expect(start, findsNothing);
         await openPositionMenu(t);

@@ -510,20 +510,20 @@ void main() {
           find.textContaining('Recorded position is not confirmed'),
         );
         expect(h.directional, isFalse);
-        expect(find.text('Known start').hitTestable(), findsOneWidget);
+        expect(find.text('My location').hitTestable(), findsOneWidget);
         expect(
           find.byTooltip('Recognition settings').hitTestable(),
           findsOneWidget,
         );
         expect(
-          find.byTooltip('Choose a recorded starting point').hitTestable(),
+          find.byTooltip('Choose my known location').hitTestable(),
           findsOneWidget,
         );
         expect(find.byTooltip('More actions').hitTestable(), findsOneWidget);
         await h5OpenAndClose(t, english: true);
         await h.captureGuide('g111-m4-auto-timeout-en-compact');
-        await h.tapRound('Choose a recorded starting point');
-        await waitFor(t, find.text('Choose a recorded starting point'));
+        await h.tapRound('Choose my known location');
+        await waitFor(t, find.text('Choose my known location'));
         final actual = mallStartLabel(h.settings, h.saved.map, h.f.corridor.id);
         await h.tap(actual);
         await waitFor(t, find.textContaining('Checking the recorded start'));
@@ -603,7 +603,7 @@ void main() {
         expect(transferred, 0);
         expect(h.directional, isFalse);
         await h.more();
-        expect(find.text('選擇已知起點'), findsNothing);
+        expect(find.text('選擇我身處嘅位置'), findsNothing);
         expect(find.text('更改目的地'), findsNothing);
         Navigator.of(t.element(find.byType(BottomSheet))).pop();
         await t.pumpAndSettle();

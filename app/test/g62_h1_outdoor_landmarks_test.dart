@@ -76,7 +76,7 @@ void main() {
             find.bySemanticsLabel(tr('其他路標', 'Other landmarks')),
             find.bySemanticsLabel(tr('暫停', 'Pause')),
             find.bySemanticsLabel(tr('撤銷上個路標', 'Undo last landmark')),
-            find.bySemanticsLabel(tr('結束錄製並覆核', 'Finish and review recording')),
+            find.bySemanticsLabel(tr('完成錄製，檢查路線', 'Finish recording and review route')),
           ];
           for (final marker in fixed) {
             expect(marker.hitTestable(), findsOneWidget);
@@ -210,12 +210,12 @@ void main() {
         loc.events.add(fix(seconds, seconds * 2, 0));
       }
       await t.pumpAndSettle();
-      await tap('結束錄製並覆核');
+      await tap('完成錄製，檢查路線');
       await t.enterText(find.byType(TextField), 'H1 synthetic');
       await captureG15(t, 'g62-h1-normal-review-zh');
       await saveTap(
         t,
-        find.widgetWithText(FilledButton, '保存路線'),
+        find.widgetWithText(FilledButton, '儲存路線'),
         find.byType(OutdoorRecordingPage),
       );
       final reopened = await disk(t, open);

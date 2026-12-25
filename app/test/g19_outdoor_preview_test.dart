@@ -410,7 +410,7 @@ void main() {
         final finish = find.text(
           compact
               ? label('完成', 'Finish')
-              : label('結束錄製並覆核', 'Finish and review recording'),
+              : label('完成錄製，檢查路線', 'Finish recording and review route'),
         );
         expect(finish.hitTestable(), findsOneWidget);
         await t.tap(finish);
@@ -429,7 +429,7 @@ void main() {
           findsOneWidget,
         );
         final name = find.byType(TextField);
-        final save = find.text(label('保存路線', 'Save route'));
+        final save = find.text(label('儲存路線', 'Save route'));
         expect(name.hitTestable(), findsOneWidget);
         expect(t.widget<TextField>(name).controller!.text, isEmpty);
         expect(save.hitTestable(), findsOneWidget);

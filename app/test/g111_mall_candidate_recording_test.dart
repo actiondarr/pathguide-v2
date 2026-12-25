@@ -477,8 +477,8 @@ void main() {
         );
         final finish = find.text(
           h.label(
-            '完成本次錄製，覆核未儲存路網',
-            'Finish this recording and review unsaved map',
+            '完成錄製，檢查路線',
+            'Finish recording and review route',
           ),
         );
         expect(finish.hitTestable(), findsOneWidget);
@@ -519,13 +519,13 @@ void main() {
         );
         await t.tap(find.byKey(const ValueKey('mall-topology-return-review')));
         await t.pumpAndSettle();
-        await waitFor(t, find.text(h.label('儲存路網', 'Save map')));
+        await waitFor(t, find.text(h.label('儲存路線', 'Save route')));
         expect(
           (await t.runAsync(h.store.list))!,
           isEmpty,
           reason: 'Returning from read-only preview never saves the map',
         );
-        await tapLabel(t, h.label('儲存路網', 'Save map'));
+        await tapLabel(t, h.label('儲存路線', 'Save route'));
         await waitFor(t, find.text('Open companion recorder'));
         final saved = await h.reopen();
         final edge = saved.map.segments.values.single;
@@ -616,16 +616,16 @@ void main() {
       await tapLabel(t, '入口位於行走方向嘅邊一側');
       await tapLabel(t, '右邊');
       await tapLabel(t, '確認目的地');
-      await waitFor(t, find.text('完成本次錄製，覆核未儲存路網'));
+      await waitFor(t, find.text('完成錄製，檢查路線'));
       expect(h.draft.newIntermediateCount, 0);
-      await tapLabel(t, '完成本次錄製，覆核未儲存路網');
+      await tapLabel(t, '完成錄製，檢查路線');
       await waitFor(t, find.byType(MallTopologyPage));
       expect((await t.runAsync(h.store.list))!, isEmpty);
       await t.tap(find.byKey(const ValueKey('mall-topology-return-review')));
       await t.pumpAndSettle();
-      await waitFor(t, find.text('儲存路網'));
+      await waitFor(t, find.text('儲存路線'));
       expect((await t.runAsync(h.store.list))!, isEmpty);
-      await tapLabel(t, '儲存路網');
+      await tapLabel(t, '儲存路線');
       await waitFor(t, find.text('Open companion recorder'));
       final saved = await h.reopen();
       expect(saved.map.segments.values.single.intermediateViewIds, isEmpty);
