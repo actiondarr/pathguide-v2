@@ -257,8 +257,8 @@ void main() {
           expect(
             find.text(
               english
-                  ? 'Mall entrance only; no recorded path to the shop'
-                  : '有已錄到店路線，選擇後核對入口',
+                  ? 'Mall entrance only; no verified path to the shop'
+                  : '可接續至已錄店舖；入口仍需核對',
             ),
             findsOneWidget,
           );
@@ -479,7 +479,7 @@ void main() {
             await t.pump(const Duration(seconds: 15));
             expect(find.text('重新定位並繼續'), findsOneWidget);
           }
-          await tapLabel(t, '返回戶外行程');
+          await tapLabel(t, '返回原本戶外路線');
           await waitFor(t, find.text('繼續導航'));
           expect(nav.destination?.name, label);
           expect(nav.state, NavigationState.paused);

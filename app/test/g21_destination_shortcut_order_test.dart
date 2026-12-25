@@ -97,7 +97,7 @@ void main() {
           '更多目的地',
           '常去測試地點',
           '最近測試地點',
-          '搜尋目的地',
+          '輸入地點或已錄店舖',
           '搜尋',
           '講出目的地',
         ]),
@@ -106,7 +106,7 @@ void main() {
       expect(services.calculations, 0);
       await captureG15(tester, 'g21-familiar-destination-first');
 
-      final recorded = find.text('已錄戶外路線');
+      final recorded = find.text('使用已錄戶外路線');
       await tester.ensureVisible(recorded);
       await tester.tap(recorded);
       expect(openedRecordedRoutes, 1);

@@ -172,6 +172,12 @@ class _AppShellState extends State<AppShell> {
                           ? 'Outdoor drafts'
                           : '戶外草稿',
                     )
+                  : mode == OutdoorRouteListMode.ready
+                  ? Text(
+                      widget.settings.language == AppLanguage.english
+                          ? 'Follow a familiar route'
+                          : '照熟路行',
+                    )
                   : const AppText('已錄戶外路線'),
             ),
             body: SafeArea(
@@ -220,8 +226,11 @@ class _AppShellState extends State<AppShell> {
             onRecordOutdoor: _openOutdoorRecorder,
             onRecordIndoor: () => Navigator.of(context).push<void>(
               MaterialPageRoute(
-                builder: (_) =>
-                    MallPage(settings: widget.settings, management: true),
+                builder: (_) => MallPage(
+                  settings: widget.settings,
+                  management: true,
+                  managementHeading: MallManagementHeading.record,
+                ),
               ),
             ),
             onManageOutdoor: () =>
@@ -244,8 +253,16 @@ class _AppShellState extends State<AppShell> {
     MallManagementFocus focus = MallManagementFocus.all,
   }) => Navigator.of(context).push<void>(
     MaterialPageRoute(
-      builder: (_) =>
-          MallPage(settings: widget.settings, managementFocus: focus),
+      builder: (_) => MallPage(
+        settings: widget.settings,
+        managementFocus: focus,
+        managementHeading: switch (focus) {
+          MallManagementFocus.all => MallManagementHeading.maps,
+          MallManagementFocus.floorsAndLifts =>
+            MallManagementHeading.floorsAndLifts,
+          MallManagementFocus.drafts => MallManagementHeading.drafts,
+        },
+      ),
     ),
   );
 
@@ -665,7 +682,11 @@ class _SettingsPageState extends State<SettingsPage> {
                   ListTile(
                     onTap: widget.onLocalRoutes,
                     leading: const Icon(Icons.folder_outlined),
-                    title: const AppText('錄製路線及管理'),
+                    title: Text(
+                      settings.language == AppLanguage.english
+                          ? 'Record & manage routes (companion)'
+                          : '錄路及管理（同行者）',
+                    ),
                   ),
                 ],
               ),

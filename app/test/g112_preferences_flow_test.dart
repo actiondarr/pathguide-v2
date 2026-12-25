@@ -134,8 +134,8 @@ void main() {
         await tap(find.text('AI智能助手'));
         await tap(find.byTooltip('返回'));
         await tap(find.text('路線導航'));
-        await tap(find.text('搜尋目的地'));
-        expect(find.text('搜尋步行目的地'), findsOneWidget);
+        await tap(find.byTooltip('去目的地'));
+        expect(find.text('去目的地'), findsOneWidget);
         await tap(find.text('返回路線導航'));
         await goHome();
         await tap(find.byTooltip('設定與使用教學'));

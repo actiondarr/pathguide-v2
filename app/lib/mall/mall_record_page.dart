@@ -183,7 +183,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
           !_bound(buffer)) {
         _invalidateCandidates();
         _notice = t(
-          '未有可覆核嘅清晰候選。請手動記錄接近位置。',
+          '未有可覆核嘅清晰候選。請手動拍攝接近相片。',
           'No clear candidates to review. Record the approach manually.',
         );
         return;
@@ -224,7 +224,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
           !_bound(buffer)) {
         _invalidateCandidates();
         _notice = t(
-          '候選已過期。請手動記錄接近位置。',
+          '候選已過期。請手動拍攝接近相片。',
           'Candidates expired. Record the approach manually.',
         );
         return;
@@ -312,11 +312,11 @@ class _MallRecordPageState extends State<MallRecordPage> {
           'This floor or mall has reached its reference limit. You can save recorded passages.',
         ),
         'Mall candidate limit' => t(
-          '沿途候選超出本樓層或商場相片上限。請手動記錄接近位置，保留基本路段。',
+          '沿途候選超出本樓層或商場相片上限。請手動拍攝接近相片，保留基本路段。',
           'Extra candidates exceed the floor or mall limit. Record the approach manually to keep the basic passage.',
         ),
         'Invalid ordered candidates' || 'Interrupted segment' => t(
-          '候選及終點未能核對為同一次連續錄路。請重新記錄接近位置及終點。',
+          '候選及終點未能核對為同一次連續錄路。請重拍接近相片及終點。',
           'Candidates and endpoint could not be verified as one continuous recording. Recapture the approach and endpoint.',
         ),
         'Retake ordered passage together' => t(
@@ -548,18 +548,20 @@ class _MallRecordPageState extends State<MallRecordPage> {
     final compact = _compactActions;
     final visible = compact && settings.language == AppLanguage.english
         ? switch (en) {
-            'Record landmark or junction' => 'Landmark / junction',
+            'Capture fixed position or junction' => 'Fixed point / junction',
             'Capture destination entrance' => 'Destination entrance',
-            'Record approach position' => 'Record approach',
-            'Start smart candidate capture' => 'Smart capture',
-            'Stop and review candidates' => 'Review candidates',
+            'Capture approach photo' => 'Approach photo',
+            'Start automatic capture along route' => 'Auto capture',
+            'Stop capture and choose route photos' => 'Choose photos',
             'Keep start and direction, finish and review' =>
               'Keep draft & review',
             'Continue recording from here' => 'Continue here',
-            'Finish and save map' => 'Finish & save',
-            'Finish and review map' => 'Review map',
+            'Finish this recording and save map' => 'Finish & save',
+            'Finish this recording and review unsaved map' =>
+              'Review unsaved map',
             'Start recording camera' => 'Start camera',
-            'Continue from a recorded position' => 'Continue from saved point',
+            'Continue after reaching a recorded position' =>
+              'Continue at saved point',
             _ => label,
           }
         : label;
@@ -888,7 +890,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
                 decoration: InputDecoration(
                   labelText: waiting == null
                       ? t('升降機組別', 'Lift group')
-                      : t('出口樓層標示全文', 'Full floor sign text'),
+                      : t('現場樓層牌文字', 'Text on the floor sign at this location'),
                 ),
               ),
             ],
@@ -901,7 +903,11 @@ class _MallRecordPageState extends State<MallRecordPage> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: Text(t('已核實', 'Verified')),
+            child: Text(
+              waiting == null
+                  ? t('確認候梯位置', 'Confirm waiting point')
+                  : t('確認出口樓層及面向', 'Confirm exit floor and facing'),
+            ),
           ),
         ],
       ),
@@ -1016,11 +1022,15 @@ class _MallRecordPageState extends State<MallRecordPage> {
     final actions = <(String, String, FutureOr<void> Function())>[
       if (incoming != null) ('拍沿路店招', 'Photograph a sign', _photographSign),
       if (draft.hasApproach)
-        ('重新記錄接近位置', 'Record approach again', _captureApproach),
+        ('重拍接近相片', 'Retake approach photo', _captureApproach),
       if (direction != null) ('取消呢段', 'Discard this passage', _cancelPassage),
       if (direction == null) ...[
         if (incoming != null)
-          ('由已錄位置繼續', 'Continue from a recorded position', _continueFrom),
+          (
+            '到達已錄位置後繼續',
+            'Continue after reaching a recorded position',
+            _continueFrom,
+          ),
         if (draft.atStart) ('連接戶外入口', 'Link outdoor entrance', _connectGate),
         if (draft.atArrival && !draft.lifts.any((l) => l.waitId == incoming))
           ('記錄升降機候梯點', 'Record lift waiting point', () => _lift()),
@@ -1102,8 +1112,8 @@ class _MallRecordPageState extends State<MallRecordPage> {
   Widget _captureArrivalActions() {
     final choices = [
       _shutter(
-        '記錄地標或分叉',
-        'Record landmark or junction',
+        '拍攝固定位置／分叉',
+        'Capture fixed position or junction',
         () => _point(MallPointKind.waypoint),
       ),
       _shutter(
@@ -1155,8 +1165,8 @@ class _MallRecordPageState extends State<MallRecordPage> {
         ],
         actions: [
           _button(
-            '由已錄位置繼續',
-            'Continue from a recorded position',
+            '到達已錄位置後繼續',
+            'Continue after reaching a recorded position',
             _continueFrom,
             filled: true,
           ),
@@ -1184,8 +1194,8 @@ class _MallRecordPageState extends State<MallRecordPage> {
           if (draft.exitGateChoices.isNotEmpty)
             _button('記錄戶外出口', 'Record outdoor exit', _recordOutdoorExit),
           _button(
-            '返回其他已錄位置繼續',
-            'Continue from another recorded position',
+            '到達已錄位置後繼續',
+            'Continue after reaching a recorded position',
             () => _continueFrom(excludeApproachId: incoming),
           ),
         ],
@@ -1247,14 +1257,14 @@ class _MallRecordPageState extends State<MallRecordPage> {
             if (_collecting)
               Text(
                 t(
-                  '智能選相：已暫存 ${_candidates?.frames.length ?? 0} 張。候選不會自動儲存或建立路網。',
-                  'Smart capture: ${_candidates?.frames.length ?? 0} held for review. No automatic saving or map changes.',
+                  '自動取景：已暫存 ${_candidates?.frames.length ?? 0} 張。相片不會自動儲存或建立路網。',
+                  'Automatic capture: ${_candidates?.frames.length ?? 0} held for review. No automatic saving or map changes.',
                 ),
               ),
             Text(
               t(
-                '長走廊可用固定地標分段。到地標時揀「記錄地標或分叉」，如果唔使轉彎，下一段揀「直行」。',
-                'Use fixed landmarks to divide a long corridor. At the landmark, choose Record landmark or junction. If there is no turn, choose Straight.',
+                '長走廊可用固定地標分段。到地標時揀「拍攝固定位置／分叉」，如果唔使轉彎，下一段揀「直行」。',
+                'Use fixed landmarks to divide a long corridor. At the landmark, choose Capture fixed position or junction. If there is no turn, choose Straight.',
               ),
             ),
           ],
@@ -1267,10 +1277,10 @@ class _MallRecordPageState extends State<MallRecordPage> {
           _captureArrivalActions()
         else ...[
           _button(
-            _collecting ? '停止並覆核候選' : '開始智能選相',
+            _collecting ? '停止取景，揀沿路相片' : '開始沿路自動取景',
             _collecting
-                ? 'Stop and review candidates'
-                : 'Start smart candidate capture',
+                ? 'Stop capture and choose route photos'
+                : 'Start automatic capture along route',
             _candidateReview
                 ? null
                 : _collecting
@@ -1278,7 +1288,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
                 : _startCandidates,
             filled: _collecting,
           ),
-          _shutter('記錄接近位置', 'Record approach position', _captureApproach),
+          _shutter('拍攝接近相片', 'Capture approach photo', _captureApproach),
         ],
       ],
     );
@@ -1340,17 +1350,17 @@ class _MallRecordPageState extends State<MallRecordPage> {
           ),
         if (!cameraBusy && draft.direction == null && _recordedDoor != null)
           _button(
-            _needsTopologyReview ? '完成並覆核路網' : '完成並儲存路網',
+            _needsTopologyReview ? '完成本次錄製，覆核未儲存路網' : '完成本次錄製並儲存路網',
             _needsTopologyReview
-                ? 'Finish and review map'
-                : 'Finish and save map',
+                ? 'Finish this recording and review unsaved map'
+                : 'Finish this recording and save map',
             () => _finishRecording(saveIfReady: true),
           ),
         if (!cameraBusy &&
             draft.hasStart &&
             draft.direction == null &&
             _recordedDoor == null)
-          _button('完成錄路', 'Finish recording', _finishRecording),
+          _button('完成本次錄製', 'Finish this recording', _finishRecording),
         if (draft.direction != null && !cameraBusy)
           _button(
             '保留起點及方向，結束並覆核',
@@ -1461,8 +1471,8 @@ class _MallRecordPageState extends State<MallRecordPage> {
           ),
         ),
         _button(
-          '查看整個路網示意圖',
-          'View full map topology',
+          '覆核完整路網（未儲存）',
+          'Review complete unsaved map',
           () => _act(_showTopology),
         ),
         for (final sign in reviewOrder)
@@ -1724,14 +1734,14 @@ class _MallCandidateReviewDialogState
       final compact =
           MediaQuery.textScalerOf(context).scale(16) > 22 ||
           MediaQuery.sizeOf(context).width < 360;
-      final title = t('覆核智能錄路候選', 'Review smart capture candidates');
+      final title = t('揀沿路相片', 'Choose route photos');
       final cancel = t('取消，手動補拍', 'Cancel and capture manually');
-      final accept = t('採用已核對候選', 'Use reviewed candidates');
+      final accept = t('使用所選相片', 'Use selected photos');
       return Dialog.fullscreen(
         child: Scaffold(
           appBar: AppBar(
             title: Text(
-              compact ? t('覆核候選', 'Review candidates') : title,
+              compact ? t('揀沿路相片', 'Choose photos') : title,
               semanticsLabel: title,
             ),
           ),
@@ -1779,28 +1789,31 @@ class _MallCandidateReviewDialogState
                                 child: Text(
                                   compact
                                       ? t(
-                                          '用候選 ${i + 1} 作接近位置',
-                                          'Use candidate ${i + 1}',
+                                          '候選 ${i + 1}：選作接近相片',
+                                          'Approach photo ${i + 1}',
                                         )
                                       : t(
-                                          '候選 ${i + 1}：選為接近位置',
-                                          'Candidate ${i + 1}: use as approach',
+                                          '候選 ${i + 1}：選作接近相片',
+                                          'Photo ${i + 1}: use as approach photo',
                                         ),
                                   semanticsLabel: t(
-                                    '候選 ${i + 1}：選為接近位置',
-                                    'Candidate ${i + 1}: use as approach',
+                                    '候選 ${i + 1}：選作接近相片',
+                                    'Photo ${i + 1}: use as approach photo',
                                   ),
                                   textAlign: TextAlign.center,
                                 ),
                               ),
                             ),
                             if (selected == i)
-                              Text(t('已選接近位置', 'Approach selected')),
+                              Text(t('已選接近相片', 'Approach photo selected')),
                             if (selected != null && i < selected)
                               CheckboxListTile(
                                 contentPadding: EdgeInsets.zero,
                                 title: Text(
-                                  t('較早沿途畫面 ${i + 1}', 'Earlier view ${i + 1}'),
+                                  t(
+                                    '加入途中參考相片 ${i + 1}',
+                                    'Add reference photo ${i + 1} along route',
+                                  ),
                                 ),
                                 value: _earlier.contains(i),
                                 onChanged:
@@ -1831,12 +1844,12 @@ class _MallCandidateReviewDialogState
                           liveRegion: true,
                           child: Text(
                             t(
-                              '接近位置：候選${selected + 1}；沿途：${_earlier.length}張',
-                              'Approach ${selected + 1} · Earlier ${_earlier.length}',
+                              '接近相片：${selected + 1}；途中參考：${_earlier.length}張',
+                              'Approach ${selected + 1} · References ${_earlier.length}',
                             ),
                             semanticsLabel: t(
-                              '已選候選 ${selected + 1} 為接近位置，另有 ${_earlier.length} 張較早沿途參照',
-                              'Candidate ${selected + 1} selected as approach, ${_earlier.length} earlier reference views selected',
+                              '已選相片 ${selected + 1} 作接近相片，另有 ${_earlier.length} 張途中參考相片',
+                              'Photo ${selected + 1} selected as approach photo, ${_earlier.length} route reference photos selected',
                             ),
                             textAlign: TextAlign.center,
                           ),
@@ -1858,7 +1871,7 @@ class _MallCandidateReviewDialogState
                               )
                             : null,
                         child: Text(
-                          compact ? t('採用候選', 'Use reviewed') : accept,
+                          compact ? t('使用所選相片', 'Use photos') : accept,
                           semanticsLabel: accept,
                         ),
                       ),

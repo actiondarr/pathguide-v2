@@ -306,7 +306,7 @@ void main() {
       expect(nav.state, NavigationState.idle);
       expect(nav.familiarRecorder, isNull);
       expect(store.writes, 2);
-      expect(find.textContaining('重新算路'), findsOneWidget);
+      expect(find.textContaining('戶外路線重新規劃'), findsOneWidget);
       await tester.scrollUntilVisible(
         find.textContaining('照熟路行'),
         150,

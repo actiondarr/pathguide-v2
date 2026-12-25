@@ -251,7 +251,7 @@ void main() {
         );
         expect(transfers, isEmpty);
         await tester.runAsync(() async {
-          await tester.tap(find.text('已核對入口，接續室內導航'));
+          await tester.tap(find.text('已核對入口，繼續去店舖'));
           await Future<void>.delayed(Duration.zero);
         });
         await tester.pumpAndSettle();
@@ -302,12 +302,12 @@ void main() {
       expect(nav.state, NavigationState.nearby);
       expect(gps.awake, isTrue);
       await tapLabel(tester, '核對入口或結束');
-      expect(find.text('已核對入口，接續室內導航'), findsOneWidget);
+      expect(find.text('已核對入口，繼續去店舖'), findsOneWidget);
       gps.now += const Duration(seconds: 1);
       gps.emit(40);
       await tester.pumpAndSettle();
-      expect(find.text('已核對入口，接續室內導航'), findsNothing);
-      expect(find.textContaining('暫時不能接續'), findsOneWidget);
+      expect(find.text('已核對入口，繼續去店舖'), findsNothing);
+      expect(find.textContaining('暫時不能繼續去店舖'), findsOneWidget);
       await tapLabel(tester, '繼續導航');
       expect(nav.state, NavigationState.locationPoor);
       await tester.pumpWidget(const SizedBox());

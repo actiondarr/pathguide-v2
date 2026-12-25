@@ -235,7 +235,7 @@ class ReturnHost {
 
   Future<void> select(String name) async {
     await tapLabel(t, name);
-    expect(find.text('開始返程導航'), findsOneWidget);
+    expect(find.text('開始離開商場'), findsOneWidget);
     expect(find.text('最終目的地：$name'), findsOneWidget);
     expect(native.calls, isEmpty);
     await captureG15(
@@ -244,7 +244,7 @@ class ReturnHost {
           ? 'g110-return-confirm-map'
           : 'g110-return-confirm-recorded',
     );
-    await tapLabel(t, '開始返程導航');
+    await tapLabel(t, '開始離開商場');
     await waitFor(t, find.text('暫停室內導航'));
   }
 
@@ -287,18 +287,18 @@ void main() {
       await h.open(expectPark: false);
       expect(find.text('最終目的地：測試公園'), findsOneWidget);
       expect(find.textContaining('已選離店方向及出口：'), findsOneWidget);
-      expect(find.text('開始返程導航'), findsOneWidget);
+      expect(find.text('開始離開商場'), findsOneWidget);
       expect(h.native.calls, isEmpty);
       await captureG15(t, 'g110-s2-return-unique');
-      await tapLabel(t, '更改返回目的地');
+      await tapLabel(t, '更改下一個目的地');
       expect(find.text('測試公園'), findsOneWidget);
-      expect(find.text('開始返程導航'), findsNothing);
+      expect(find.text('開始離開商場'), findsNothing);
       await tapLabel(t, '測試公園');
-      expect(find.text('開始返程導航'), findsOneWidget);
+      expect(find.text('開始離開商場'), findsOneWidget);
       await t.runAsync(
         () => h.store.setPassageStatus(h.saved, h.f.outward.id, blocked: true),
       );
-      await tapLabel(t, '開始返程導航');
+      await tapLabel(t, '開始離開商場');
       await waitFor(t, find.textContaining('返程路線或核對資料已改變'));
       expect(h.native.calls, isEmpty);
     },
@@ -311,12 +311,12 @@ void main() {
       final h = ReturnHost(t);
       await h.setup(recorded: false, alternate: true);
       await h.open(expectPark: false);
-      expect(find.text('開始返程導航'), findsNothing);
+      expect(find.text('開始離開商場'), findsNothing);
       expect(find.textContaining('另一方向'), findsOneWidget);
       expect(find.textContaining('向分叉'), findsOneWidget);
       await captureG15(t, 'g110-s2-return-ambiguous-path');
       await tapLabel(t, '書店門外 · 另一方向');
-      expect(find.text('開始返程導航'), findsOneWidget);
+      expect(find.text('開始離開商場'), findsOneWidget);
       expect(h.native.calls, isEmpty);
     },
     variant: const TargetPlatformVariant({TargetPlatform.iOS}),
@@ -328,13 +328,13 @@ void main() {
       final h = ReturnHost(t);
       await h.setup(recorded: false);
       await h.open(arrived: false, outdoorUnavailable: true);
-      expect(find.text('開始返程導航'), findsNothing);
+      expect(find.text('開始離開商場'), findsNothing);
       await tapLabel(t, '書店');
       expect(find.text('最終目的地：測試公園'), findsNothing);
       expect(find.text('測試公園'), findsOneWidget);
-      expect(find.text('開始返程導航'), findsNothing);
+      expect(find.text('開始離開商場'), findsNothing);
       await tapLabel(t, '測試公園');
-      expect(find.text('開始返程導航'), findsOneWidget);
+      expect(find.text('開始離開商場'), findsOneWidget);
       expect(h.native.calls, isEmpty);
     },
     variant: const TargetPlatformVariant({TargetPlatform.iOS}),
@@ -436,7 +436,7 @@ void main() {
       );
       expect(find.text('其他入口回程'), findsNothing);
       expect(find.text('其他入口回程 · 原錄製起點'), findsOneWidget);
-      expect(find.text('開始返程導航'), findsNothing);
+      expect(find.text('開始離開商場'), findsNothing);
       await h.select('測試返屋企');
       await h.walkToExitFirstFrame();
       expect(launches, 0);

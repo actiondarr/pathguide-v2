@@ -93,15 +93,15 @@ void main() {
           onManage: () {},
         ),
       );
-      final search = tester.getRect(find.byTooltip('搜尋目的地'));
-      final indoor = tester.getRect(find.byTooltip('室內導航'));
+      final search = tester.getRect(find.byTooltip('去目的地'));
+      final indoor = tester.getRect(find.byTooltip('我已在商場內'));
       expect(search.center.dx, closeTo(215, 1));
       expect(indoor.center.dx, closeTo(215, 1));
       expect(search.width, 128);
       expect(indoor.width, 116);
       expect(indoor.top, greaterThan(search.bottom));
       expect(
-        tester.getTopLeft(find.text('錄製路線及管理')).dy,
+        tester.getTopLeft(find.text('錄路及管理（同行者）')).dy,
         greaterThan(indoor.bottom),
       );
     },
@@ -161,10 +161,10 @@ void main() {
             onManage: () => manageTaps++,
           ),
         );
-        await reach(english ? 'Search destination' : '搜尋目的地');
-        await reach(english ? 'Indoor navigation' : '室內導航');
+        await reach(english ? 'Go to a destination' : '去目的地');
+        await reach(english ? 'Already inside a mall' : '我已在商場內');
         final manage = find.text(
-          english ? 'Record and manage routes' : '錄製路線及管理',
+          english ? 'Record & manage routes (companion)' : '錄路及管理（同行者）',
         );
         await tester.scrollUntilVisible(manage, 160);
         final tile = find.ancestor(of: manage, matching: find.byType(ListTile));

@@ -1141,8 +1141,8 @@ void main() {
               .isHeader,
           isTrue,
         );
-        await tapAction('搜尋目的地', 'Search destination');
-        await tapAction('室內導航', 'Indoor navigation');
+        await tapAction('去目的地', 'Go to a destination');
+        await tapAction('我已在商場內', 'Already inside a mall');
 
         expect(
           find.text(label('已錄戶外路線', 'Recorded outdoor routes')),
@@ -1152,7 +1152,7 @@ void main() {
           find.text(label('錄製戶外路線', 'Record outdoor route')),
           findsNothing,
         );
-        await tapAction('錄製路線及管理', 'Record and manage routes');
+        await tapAction('錄路及管理（同行者）', 'Record & manage routes (companion)');
         expect(tapped, ['search', 'indoor', 'manage']);
         expect(t.takeException(), isNull);
         semantics.dispose();

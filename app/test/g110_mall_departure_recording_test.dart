@@ -121,7 +121,7 @@ void main() {
       );
       await tapLabel(tester, 'Open recorder');
       await tapLabel(tester, '開啟錄路相機');
-      await tapLabel(tester, '由已錄位置繼續');
+      await tapLabel(tester, '到達已錄位置後繼續');
       await tapLabel(tester, 'A入口，向商場內');
       expect(
         find.text('記錄戶外出口'),
@@ -129,7 +129,7 @@ void main() {
         reason: 'An inward start alone is not an outward exit.',
       );
       await tapLabel(tester, '更多操作');
-      await tapLabel(tester, '由已錄位置繼續');
+      await tapLabel(tester, '到達已錄位置後繼續');
       await tapLabel(tester, '書店門外，由A入口行過嚟嘅方向');
       await waitFor(tester, find.text('由目的地另錄離開方向'));
       expect(
@@ -165,9 +165,9 @@ void main() {
       expect(find.text('記錄戶外出口'), findsNothing);
 
       await tapLabel(tester, '直行');
-      await tapLabel(tester, '記錄接近位置');
-      await waitFor(tester, find.text('記錄地標或分叉'));
-      await tapLabel(tester, '記錄地標或分叉');
+      await tapLabel(tester, '拍攝接近相片');
+      await waitFor(tester, find.text('拍攝固定位置／分叉'));
+      await tapLabel(tester, '拍攝固定位置／分叉');
       await waitFor(tester, find.text('確認分叉'));
       final position = find.byType(DropdownButtonFormField<String>);
       await tester.ensureVisible(position);
@@ -220,7 +220,7 @@ void main() {
         hasLength(3),
         reason: 'Use independently recorded outward arrival, not an inward image or fabricated duplicate.',
       );
-      await tapLabel(tester, '完成錄路');
+      await tapLabel(tester, '完成本次錄製');
       await waitFor(tester, find.text('已核實戶外出口：A入口'));
       await captureG15(tester, 'g110-a5-recorded-exit-review');
       await tapLabel(tester, '儲存路網');
@@ -322,7 +322,7 @@ void main() {
       );
       await tapLabel(tester, 'Start recording camera');
       expect(find.text('Record outdoor exit'), findsNothing);
-      await tapLabel(tester, 'Continue from a recorded position');
+      await tapLabel(tester, 'Continue after reaching a recorded position');
       await tapLabel(tester, 'A入口, facing as you approach from 書店門外');
       await tapLabel(tester, 'Record outdoor exit');
       await tester.ensureVisible(option);

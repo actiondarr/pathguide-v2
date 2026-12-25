@@ -482,14 +482,14 @@ class _MallReturnPageState extends State<MallReturnPage> {
     final availableTargets = _availableTargets();
     return Scaffold(
       appBar: AppBar(
-        title: Text(t('返回戶外目的地', 'Return to an outdoor destination')),
+        title: Text(t('離開商場，去下一個地方', 'Leave the mall for another destination')),
       ),
       bottomNavigationBar:
           _shopId != null && _target != null && paths.contains(_path)
           ? GuideStartAction(
               key: const ValueKey('indoor-return-start'),
               onPressed: _busy ? null : _startReturn,
-              label: Text(t('開始返程導航', 'Start return guidance')),
+              label: Text(t('開始離開商場', 'Start leaving the mall')),
             )
           : null,
       body: SafeArea(
@@ -537,9 +537,14 @@ class _MallReturnPageState extends State<MallReturnPage> {
                   child: Text(t('更改出發店舖', 'Change departure shop')),
                 ),
               if (_loading)
-                Text(t('讀取本機返程目的地…', 'Loading local return destinations…'))
+                Text(t('讀取已儲存的目的地…', 'Loading saved destinations…'))
               else if (_target == null) ...[
-                Text(t('你想返去邊度？', 'Where are you returning to?')),
+                Text(
+                  t(
+                    '你離開商場後想去邊度？',
+                    'Where would you like to go after leaving the mall?',
+                  ),
+                ),
                 for (final target in availableTargets)
                   ListTile(
                     title: Text(target.label),
@@ -581,7 +586,7 @@ class _MallReturnPageState extends State<MallReturnPage> {
                           _path = null;
                           _allowAutoTarget = false;
                         }),
-                  child: Text(t('更改返回目的地', 'Change return destination')),
+                  child: Text(t('更改下一個目的地', 'Change next destination')),
                 ),
               ],
               if (_shopId != null && _target != null) ...[

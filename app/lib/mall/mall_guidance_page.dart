@@ -1040,7 +1040,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         )
       : widget.onEntranceVerified != null
       ? t(
-          '路網已改變或無法讀取，已停方向。請返回戶外行程重新規劃。',
+          '路網已改變或無法讀取，已停方向。請返回原本戶外路線重新規劃。',
           'Map changed or unavailable. Directions stopped. Return to the outdoor trip and replan.',
         )
       : t(
@@ -1120,7 +1120,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       MallCueKind.alignmentHelp =>
         widget.onEntranceVerified != null && !_entered
             ? t(
-                '未認到入口。錄製資料係${startLabel()}。請停低，請同行者核對入口、樓層及向內面向，確保鏡頭冇遮擋，再重新定位或返回戶外行程。',
+                '未認到入口。錄製資料係${startLabel()}。請停低，請同行者核對入口、樓層及向內面向，確保鏡頭冇遮擋，再重新定位或返回原本戶外路線。',
                 'Entrance not confirmed. Recorded start: ${startLabel()}. Stop. Ask a companion to check the entrance, floor and inward facing. Uncover the camera, then recheck position or return to the outdoor trip.',
               )
             : t(
@@ -1666,6 +1666,36 @@ class _MallGuidancePageState extends State<MallGuidancePage>
             icon: const Icon(Icons.arrow_back),
           ),
         ),
+        bottomNavigationBar: arrived
+            ? SafeArea(
+                top: false,
+                minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    FilledButton(
+                      onPressed: _ending ? null : _end,
+                      child: Text(t('完成導航', 'Finish guidance')),
+                    ),
+                    if (!_outward &&
+                        _navigation.shopId != null &&
+                        mallHasReturnFrom(_saved.map, _navigation.shopId!))
+                      OutlinedButton(
+                        onPressed: _planningReturn || _ending
+                            ? null
+                            : _planReturnFromArrival,
+                        child: Text(
+                          t(
+                            '離開商場，去下一個地方',
+                            'Leave the mall for another destination',
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              )
+            : null,
         body: SafeArea(
           child: ListView(
             padding: const EdgeInsets.all(16),
@@ -1695,21 +1725,6 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
               ),
-              if (arrived)
-                FilledButton(
-                  onPressed: _ending ? null : _end,
-                  child: Text(t('完成導航', 'Finish guidance')),
-                ),
-              if (arrived &&
-                  !_outward &&
-                  _navigation.shopId != null &&
-                  mallHasReturnFrom(_saved.map, _navigation.shopId!))
-                OutlinedButton(
-                  onPressed: _planningReturn || _ending
-                      ? null
-                      : _planReturnFromArrival,
-                  child: Text(t('返回戶外目的地', 'Return to an outdoor destination')),
-                ),
               if (recoverWithCamera || recoverWithoutCamera)
                 FilledButton(
                   focusNode: _recoveryFocus,
@@ -1826,7 +1841,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                   onPressed: _ending ? null : _end,
                   child: Text(
                     !_entered && widget.onEntranceVerified != null
-                        ? t('返回戶外行程', 'Return to outdoor trip')
+                        ? t('返回原本戶外路線', 'Resume original outdoor route')
                         : t('結束導航', 'End guidance'),
                   ),
                 ),

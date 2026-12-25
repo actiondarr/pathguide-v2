@@ -37,8 +37,8 @@ void main() {
         );
         await t.pumpAndSettle();
         final a = english ? 'Follow a familiar route' : '照熟路行';
-        final b = english ? 'Search destination' : '搜尋目的地';
-        final c = english ? 'Record and manage routes' : '錄製路線及管理';
+        final b = english ? 'Go to a destination' : '去目的地';
+        final c = english ? 'Record & manage routes (companion)' : '錄路及管理（同行者）';
         expect(
           t.getTopLeft(find.text(a)).dy,
           lessThan(t.getTopLeft(find.text(b)).dy),
@@ -77,7 +77,7 @@ void main() {
     await t.tap(find.text('照熟路行'));
     await t.pumpAndSettle();
     expect(find.byType(OutdoorRouteList), findsOneWidget);
-    expect(find.text('已錄戶外路線'), findsOneWidget);
+    expect(find.text('照熟路行'), findsOneWidget);
     expect(find.text('開始重行'), findsNothing);
     await t.pumpWidget(const SizedBox());
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));

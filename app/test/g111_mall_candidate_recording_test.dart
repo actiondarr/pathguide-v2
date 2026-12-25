@@ -155,8 +155,8 @@ class RecordingHost {
     await tapLabel(
       t,
       label(
-        '開始智能選相',
-        compact ? 'Smart capture' : 'Start smart candidate capture',
+        '開始沿路自動取景',
+        compact ? 'Auto capture' : 'Start automatic capture along route',
       ),
     );
   }
@@ -168,17 +168,14 @@ class RecordingHost {
     await tapLabel(
       t,
       label(
-        '停止並覆核候選',
-        compact ? 'Review candidates' : 'Stop and review candidates',
+        '停止取景，揀沿路相片',
+        compact ? 'Choose photos' : 'Stop capture and choose route photos',
       ),
     );
     await waitFor(
       t,
       find.text(
-        label(
-          '覆核智能錄路候選',
-          compact ? 'Review candidates' : 'Review smart capture candidates',
-        ),
+        label('揀沿路相片', compact ? 'Choose photos' : 'Choose route photos'),
       ),
     );
   }
@@ -308,7 +305,11 @@ void main() {
     );
   });
 
-  for (final (english, compact) in [(false, false), (true, true)]) {
+  for (final (english, compact) in [
+    (false, false),
+    (false, true),
+    (true, true),
+  ]) {
     testWidgets(
       'real companion smart capture review, cancellation, explicit approach and manual endpoint ($english,$compact)',
       (t) async {
@@ -319,11 +320,18 @@ void main() {
         expect(h.draft.hasApproach, isFalse);
         expect(h.draft.segmentCount, 0);
         expect(h.native.calls.where((c) => c == 'start'), hasLength(1));
-        await captureG15(t, 'g111-m1-collect-${english ? 'en-compact' : 'zh'}');
+        await captureG15(
+          t,
+          'g111-m1-collect-${english
+              ? 'en-compact'
+              : compact
+              ? 'zh-compact'
+              : 'zh'}',
+        );
         await h.review(compact: compact);
         final selected = h.label(
-          '候選 2：選為接近位置',
-          compact ? 'Use candidate 2' : 'Candidate 2: use as approach',
+          '候選 2：選作接近相片',
+          compact ? 'Approach photo 2' : 'Photo 2: use as approach photo',
         );
         await t.ensureVisible(find.text(selected));
         await t.pumpAndSettle();
@@ -333,21 +341,30 @@ void main() {
         if (compact) {
           final semantics = t.ensureSemantics();
           expect(
-            find.bySemanticsLabel('Candidate 2: use as approach'),
+            find.bySemanticsLabel(
+              h.label('候選 2：選作接近相片', 'Photo 2: use as approach photo'),
+            ),
             findsOneWidget,
           );
           expect(
-            find.bySemanticsLabel('Use reviewed candidates'),
+            find.bySemanticsLabel(h.label('使用所選相片', 'Use selected photos')),
             findsOneWidget,
           );
           semantics.dispose();
         }
         await h.decodedReviewImages();
-        await captureG15(t, 'g111-m1-review-${english ? 'en-compact' : 'zh'}');
+        await captureG15(
+          t,
+          'g111-m1-review-${english
+              ? 'en-compact'
+              : compact
+              ? 'zh-compact'
+              : 'zh'}',
+        );
         await tapLabel(
           t,
           h.label(
-            '取消，手動補拍',
+            compact ? '取消，手動拍' : '取消，手動補拍',
             compact ? 'Cancel' : 'Cancel and capture manually',
           ),
         );
@@ -364,22 +381,24 @@ void main() {
         expect(find.text(selected).hitTestable(), findsOneWidget);
         await t.tap(find.text(selected));
         await t.pumpAndSettle();
-        final earlier = find.text(h.label('較早沿途畫面 1', 'Earlier view 1'));
+        final earlier = find.text(
+          h.label('加入途中參考相片 1', 'Add reference photo 1 along route'),
+        );
         await t.ensureVisible(earlier);
         await t.pumpAndSettle();
         expect(earlier.hitTestable(), findsOneWidget);
         await t.tap(earlier);
         await t.pumpAndSettle();
         final readback = find.text(
-          h.label('接近位置：候選2；沿途：1張', 'Approach 2 · Earlier 1'),
+          h.label('接近相片：2；途中參考：1張', 'Approach 2 · References 1'),
         );
         expect(readback.hitTestable(), findsOneWidget);
         final semantics = t.ensureSemantics();
         expect(
           find.bySemanticsLabel(
             h.label(
-              '已選候選 2 為接近位置，另有 1 張較早沿途參照',
-              'Candidate 2 selected as approach, 1 earlier reference views selected',
+              '已選相片 2 作接近相片，另有 1 張途中參考相片',
+              'Photo 2 selected as approach photo, 1 route reference photos selected',
             ),
           ),
           findsOneWidget,
@@ -393,14 +412,15 @@ void main() {
         expect(readback.hitTestable(), findsOneWidget);
         await captureG15(
           t,
-          'g111-m2-selected-earlier-${english ? 'en-compact' : 'zh'}',
+          'g111-m2-selected-earlier-${english
+              ? 'en-compact'
+              : compact
+              ? 'zh-compact'
+              : 'zh'}',
         );
         await tapLabel(
           t,
-          h.label(
-            '採用已核對候選',
-            compact ? 'Use reviewed' : 'Use reviewed candidates',
-          ),
+          h.label('使用所選相片', compact ? 'Use photos' : 'Use selected photos'),
         );
         final endpoint = h.label(
           '拍攝目的地店門',
@@ -447,8 +467,20 @@ void main() {
         expect(h.draft.segmentCount, 1);
         expect(h.draft.newIntermediateCount, 1);
         expect(h.native.calls.where((c) => c == 'start'), hasLength(1));
-        await captureG15(t, 'g111-m2-manual-endpoint-${english ? 'en' : 'zh'}');
-        final finish = find.text(h.label('完成並覆核路網', 'Finish and review map'));
+        await captureG15(
+          t,
+          'g111-m2-manual-endpoint-${english
+              ? 'en'
+              : compact
+              ? 'zh-compact'
+              : 'zh'}',
+        );
+        final finish = find.text(
+          h.label(
+            '完成本次錄製，覆核未儲存路網',
+            'Finish this recording and review unsaved map',
+          ),
+        );
         expect(finish.hitTestable(), findsOneWidget);
         await t.tap(finish);
         await t.pump(const Duration(milliseconds: 350));
@@ -479,7 +511,11 @@ void main() {
         );
         await captureG15(
           t,
-          'g111-m4-unsaved-topology-${english ? 'en' : 'zh'}',
+          'g111-m4-unsaved-topology-${english
+              ? 'en'
+              : compact
+              ? 'zh-compact'
+              : 'zh'}',
         );
         await t.tap(find.byKey(const ValueKey('mall-topology-return-review')));
         await t.pumpAndSettle();
@@ -537,19 +573,19 @@ void main() {
       expect(h.analyzed, greaterThan(0));
       expect(h.draft.hasApproach, isFalse);
       expect(find.textContaining('已暫存 0 張'), findsOneWidget);
-      await tapLabel(t, '停止並覆核候選');
+      await tapLabel(t, '停止取景，揀沿路相片');
       await waitFor(t, find.textContaining('未有可覆核嘅清晰候選'));
       h.native.latestViewEpoch = null;
       await h.start();
       await h.waitCount(2);
       await h.review();
-      await tapLabel(t, '候選 1：選為接近位置');
+      await tapLabel(t, '候選 1：選作接近相片');
       h.native.latestViewHealth = 'shake';
-      await tapLabel(t, '採用已核對候選');
+      await tapLabel(t, '使用所選相片');
       await waitFor(t, find.textContaining('候選已過期'));
       expect(h.draft.hasApproach, isFalse);
       h.native.latestViewHealth = null;
-      await tapLabel(t, '記錄接近位置');
+      await tapLabel(t, '拍攝接近相片');
       await waitFor(t, find.text('拍攝目的地店門'));
       expect(h.draft.hasApproach, isTrue);
       expect(h.native.calls.where((c) => c == 'start'), hasLength(1));
@@ -566,8 +602,8 @@ void main() {
       await h.start();
       await h.waitCount(2);
       await h.review();
-      await tapLabel(t, '候選 2：選為接近位置');
-      await tapLabel(t, '採用已核對候選');
+      await tapLabel(t, '候選 2：選作接近相片');
+      await tapLabel(t, '使用所選相片');
       await waitFor(t, find.text('拍攝目的地店門'));
       expect(h.draft.pendingIntermediateCount, 0);
       await tapLabel(t, '拍攝目的地店門');
@@ -580,9 +616,9 @@ void main() {
       await tapLabel(t, '入口位於行走方向嘅邊一側');
       await tapLabel(t, '右邊');
       await tapLabel(t, '確認目的地');
-      await waitFor(t, find.text('完成並覆核路網'));
+      await waitFor(t, find.text('完成本次錄製，覆核未儲存路網'));
       expect(h.draft.newIntermediateCount, 0);
-      await tapLabel(t, '完成並覆核路網');
+      await tapLabel(t, '完成本次錄製，覆核未儲存路網');
       await waitFor(t, find.byType(MallTopologyPage));
       expect((await t.runAsync(h.store.list))!, isEmpty);
       await t.tap(find.byKey(const ValueKey('mall-topology-return-review')));
@@ -616,7 +652,7 @@ void main() {
       final late = h.native.captureReply!;
       final oldResponse = h.native.capturedResponse;
       h.native.delayCapture = false;
-      await tapLabel(t, '記錄接近位置');
+      await tapLabel(t, '拍攝接近相片');
       await waitFor(t, find.text('拍攝目的地店門'));
       late.complete(oldResponse);
       await t.pumpAndSettle();
@@ -637,10 +673,10 @@ void main() {
       await h.start();
       await h.waitCount(2);
       await h.review();
-      await tapLabel(t, '候選 1：選為接近位置');
+      await tapLabel(t, '候選 1：選作接近相片');
       h.native.sendEvent('paused');
       await waitFor(t, find.text('候選已撤回。返回手動錄路。'));
-      final use = find.widgetWithText(FilledButton, '採用已核對候選');
+      final use = find.widgetWithText(FilledButton, '使用所選相片');
       expect(t.widget<FilledButton>(use).onPressed, isNull);
       await tapLabel(t, '取消，手動補拍');
       await waitFor(t, find.text('開啟錄路相機'));

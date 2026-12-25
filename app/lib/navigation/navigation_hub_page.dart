@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
-import '../l10n/app_language.dart';
 import '../settings/app_settings.dart';
 import '../ui/guide_design.dart';
 import '../ui/app_theme.dart';
@@ -41,13 +40,13 @@ class NavigationHubPage extends StatelessWidget {
   );
 
   Widget _familiarHub(BuildContext context, BoxConstraints viewport) {
-    final roomy =
-        viewport.maxHeight >= 700 &&
-        viewport.maxWidth >= 375 &&
-        MediaQuery.textScalerOf(context).scale(16) <= 19;
+    final compactLabels =
+        viewport.maxWidth < 375 ||
+        MediaQuery.textScalerOf(context).scale(16) > 19;
+    final roomy = viewport.maxHeight >= 700 && !compactLabels;
     final english = settings.language == AppLanguage.english;
-    final search = t('搜尋目的地', 'Search destination');
-    final indoor = t('室內導航', 'Indoor navigation');
+    final search = t('去目的地', 'Go to a destination');
+    final indoor = t('我已在商場內', 'Already inside a mall');
     return Column(
       key: const ValueKey('navigation-hub'),
       children: [
@@ -99,6 +98,8 @@ class NavigationHubPage extends StatelessWidget {
               8,
             ),
             children: [
+              ?favouriteShortcuts,
+              ?mapFavouriteShortcuts,
               Card(
                 color: AppColors.surfaceRaised,
                 child: roomy
@@ -129,31 +130,13 @@ class NavigationHubPage extends StatelessWidget {
                           ),
                           title: Text(
                             t('照熟路行', 'Follow a familiar route'),
-                            style: const TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w800,
-                            ),
+                            style: const TextStyle(fontWeight: FontWeight.w800),
                           ),
-                          subtitle: Text(
-                            t('先核對起點', 'Check start first'),
-                            style: const TextStyle(fontSize: 12),
-                          ),
+                          subtitle: Text(t('先核對起點', 'Check start first')),
                           trailing: const Icon(Icons.chevron_right),
                         ),
                       ),
               ),
-              ?favouriteShortcuts,
-              ?mapFavouriteShortcuts,
-              if (onManage != null) ...[
-                const SizedBox(height: 10),
-                const Divider(color: AppColors.border),
-                GuideManagementEntry(
-                  emphasized: true,
-                  icon: Icons.route_rounded,
-                  title: t('錄製路線及管理', 'Record and manage routes'),
-                  onPressed: onManage,
-                ),
-              ],
             ],
           ),
         ),
@@ -170,54 +153,90 @@ class NavigationHubPage extends StatelessWidget {
               12,
               roomy ? 16 : 8,
             ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Expanded(
-                  child: GuideRoundAction(
-                    icon: Icons.search_rounded,
-                    size: roomy
-                        ? GuideActionSize.primary
-                        : GuideActionSize.compact,
-                    boldLabel: true,
-                    labelFontSize: roomy ? null : 14,
-                    label: search,
-                    visibleLabel: !roomy && english ? 'Search' : search,
-                    semanticHint: t(
-                      '地點、店舖、收藏及最近目的地，重新規劃路線。',
-                      'Places, shops, favourites and recent destinations; plan a route again.',
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: GuideRoundAction(
+                        icon: Icons.search_rounded,
+                        size: roomy
+                            ? GuideActionSize.primary
+                            : GuideActionSize.compact,
+                        boldLabel: true,
+                        label: search,
+                        visibleLabel: compactLabels && english
+                            ? 'Go to'
+                            : search,
+                        semanticHint: t(
+                          '地點、店舖、收藏及最近目的地，重新規劃路線。',
+                          'Places, shops, favourites and recent destinations; plan a route again.',
+                        ),
+                        onPressed: onOutdoor,
+                      ),
                     ),
-                    onPressed: onOutdoor,
-                  ),
+                    Expanded(
+                      child: GuideRoundAction(
+                        icon: Icons.apartment_rounded,
+                        size: GuideActionSize.compact,
+                        tone: GuideTone.secondary,
+                        label: indoor,
+                        visibleLabel: compactLabels
+                            ? t('已在商場', 'In mall')
+                            : indoor,
+                        semanticHint: onIndoor == null
+                            ? t(
+                                '室內導航目前先支援 iPhone。',
+                                'Indoor navigation is available on iPhone.',
+                              )
+                            : t(
+                                '已經喺商場？由呢度出發。',
+                                'Already inside a mall? Start here.',
+                              ),
+                        onPressed: onIndoor,
+                      ),
+                    ),
+                  ],
                 ),
-                Expanded(
-                  child: GuideRoundAction(
-                    icon: Icons.apartment_rounded,
-                    size: roomy
-                        ? GuideActionSize.primary
-                        : GuideActionSize.compact,
-                    tone: GuideTone.green,
-                    boldLabel: true,
-                    labelFontSize: roomy ? null : 14,
-                    label: indoor,
-                    visibleLabel: !roomy && english ? 'Indoor' : indoor,
-                    semanticHint: onIndoor == null
-                        ? t(
-                            '室內導航目前先支援 iPhone。',
-                            'Indoor navigation is available on iPhone.',
-                          )
-                        : t(
-                            '已經喺商場？由呢度出發。',
-                            'Already inside a mall? Start here.',
-                          ),
-                    onPressed: onIndoor,
-                  ),
-                ),
+                if (onManage != null) ...[
+                  const Divider(color: AppColors.border),
+                  _managementEntry(compact: compactLabels),
+                ],
               ],
             ),
           ),
         ),
       ],
+    );
+  }
+
+  Widget _managementEntry({bool compact = false}) {
+    final label = t('錄路及管理（同行者）', 'Record & manage routes (companion)');
+    return Semantics(
+      button: true,
+      label: label,
+      enabled: onManage != null,
+      onTap: onManage,
+      excludeSemantics: true,
+      child: Material(
+        color: Colors.transparent,
+        child: compact
+            ? TextButton(
+                style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                onPressed: onManage,
+                child: Text(
+                  t('同行者管理', 'Companion routes'),
+                  textAlign: TextAlign.center,
+                ),
+              )
+            : GuideManagementEntry(
+                icon: Icons.route_rounded,
+                title: label,
+                onPressed: onManage,
+              ),
+      ),
     );
   }
 
@@ -267,7 +286,7 @@ class NavigationHubPage extends StatelessWidget {
               icon: Icons.search_rounded,
               size: roomy ? GuideActionSize.hubSearch : GuideActionSize.primary,
               boldLabel: true,
-              label: t('搜尋目的地', 'Search destination'),
+              label: t('去目的地', 'Go to a destination'),
               onPressed: onOutdoor,
             ),
             _caption(
@@ -280,7 +299,7 @@ class NavigationHubPage extends StatelessWidget {
               size: roomy ? GuideActionSize.hubIndoor : GuideActionSize.primary,
               tone: GuideTone.green,
               boldLabel: true,
-              label: t('室內導航', 'Indoor navigation'),
+              label: t('我已在商場內', 'Already inside a mall'),
               onPressed: onIndoor,
             ),
             _caption(
@@ -295,12 +314,7 @@ class NavigationHubPage extends StatelessWidget {
             if (onManage != null) ...[
               SizedBox(height: roomy ? h * .08 : 20),
               const Divider(color: AppColors.border),
-              GuideManagementEntry(
-                emphasized: true,
-                icon: Icons.route_rounded,
-                title: t('錄製路線及管理', 'Record and manage routes'),
-                onPressed: onManage,
-              ),
+              _managementEntry(),
             ],
           ],
         );
@@ -473,25 +487,39 @@ class RouteManagementPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const AppText('錄製路線及管理')),
+    appBar: AppBar(
+      toolbarHeight: MediaQuery.textScalerOf(context).scale(16) > 24 ? 100 : 64,
+      title: Semantics(
+        header: true,
+        label: _language('錄路及管理（同行者）', 'Record & manage routes (companion)'),
+        excludeSemantics: true,
+        child: Text(
+          MediaQuery.textScalerOf(context).scale(16) > 24
+              ? _language('同行者路線管理', 'Companion routes')
+              : _language('錄路及管理（同行者）', 'Record & manage routes (companion)'),
+          maxLines: 2,
+          overflow: TextOverflow.clip,
+        ),
+      ),
+    ),
     body: SafeArea(
       child: ListView(
         padding: const EdgeInsets.all(20),
         children: [
           _section('新增及補錄', 'Record and extend'),
           GuideManagementEntry(
-            title: context.tr('錄製戶外路線'),
-            icon: Icons.radio_button_checked,
-            onPressed: onRecordOutdoor,
-          ),
-          GuideManagementEntry(
-            title: _language('錄製或補錄室內路線', 'Record or extend indoor routes'),
+            title: _language('錄製／補錄商場路網', 'Record or extend mall maps'),
             icon: Icons.photo_camera_outlined,
             onPressed: onRecordIndoor,
           ),
+          GuideManagementEntry(
+            title: _language('錄製戶外路線', 'Record outdoor route'),
+            icon: Icons.radio_button_checked,
+            onPressed: onRecordOutdoor,
+          ),
           _section('已錄路線及路網', 'Recorded routes and maps'),
           GuideManagementEntry(
-            title: context.tr('已錄戶外路線'),
+            title: _language('已錄戶外路線', 'Recorded outdoor routes'),
             icon: Icons.map_outlined,
             onPressed: onManageOutdoor,
           ),

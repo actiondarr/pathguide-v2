@@ -277,19 +277,19 @@ class _NavigationPageState extends State<NavigationPage>
     final gates = target.map.gates.values;
     if (gates.isEmpty) {
       return _text(
-        '未有已錄入口，不能由戶外接續；已在商場請用室內導航。',
-        'No recorded entrance for outdoor transfer. If already inside, use Indoor navigation.',
+        '未有已錄入口，不能由戶外接續；已在商場請揀「我已在商場內」。',
+        'No recorded entrance for outdoor transfer. If already inside, choose Already inside a mall.',
       );
     }
     if (!gates.any(target.reachable)) {
       return _text(
-        '只到商場入口，未有到店路線',
-        'Mall entrance only; no recorded path to the shop',
+        '只到商場入口；未有已核對到店路線',
+        'Mall entrance only; no verified path to the shop',
       );
     }
     return _text(
-      '有已錄到店路線，選擇後核對入口',
-      'Recorded path to shop; entrance checked after selection',
+      '可接續至已錄店舖；入口仍需核對',
+      'Can continue to recorded shop; entrance check still required',
     );
   }
 
@@ -1194,7 +1194,11 @@ class _NavigationPageState extends State<NavigationPage>
         listenable: _nav,
         builder: (context, _) => AlertDialog(
           scrollable: true,
-          title: const AppText('結束導航？'),
+          title: Text(
+            offerIndoor
+                ? _text('核對入口或結束導航？', 'Check entrance or end guidance?')
+                : context.tr('結束導航？'),
+          ),
           content: !offerIndoor
               ? null
               : Semantics(
@@ -1203,11 +1207,21 @@ class _NavigationPageState extends State<NavigationPage>
                       ? Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const AppText('請自行核對商場入口。接續室內導航會結束戶外導航，再核對起點及面向。'),
+                            Text(
+                              _text(
+                                '請先自行核對商場入口；繼續去店舖會結束戶外導航，再核對實際起點及面向。',
+                                'Check the mall entrance yourself first. Continuing to the shop ends outdoor guidance and checks the actual starting point and facing.',
+                              ),
+                            ),
                             if (_indoor case final plan?) Text(plan.summary),
                           ],
                         )
-                      : const AppText('未能確認仍在目的地附近，暫時不能接續室內導航。'),
+                      : Text(
+                          _text(
+                            '未能確認仍在商場入口附近，暫時不能繼續去店舖。',
+                            'The mall entrance is not confirmed nearby. Guidance to the shop is unavailable for now.',
+                          ),
+                        ),
                 ),
           actions: [
             TextButton(
@@ -1218,7 +1232,9 @@ class _NavigationPageState extends State<NavigationPage>
             if (validEntrance())
               FilledButton(
                 onPressed: () => Navigator.pop(context, _EndChoice.indoor),
-                child: const AppText('已核對入口，接續室內導航'),
+                child: Text(
+                  _text('已核對入口，繼續去店舖', 'Entrance checked, continue to shop'),
+                ),
               ),
             if (_nav.familiarRecorder != null)
               TextButton(
@@ -1902,12 +1918,19 @@ class _NavigationPageState extends State<NavigationPage>
             tone: recovery ? GuideTone.yellow : GuideTone.green,
             announce: context.needsLiveRegion,
           ),
-          if (_canManuallyCheckGate)
+          if (_canManuallyCheckGate) ...[
             OutlinedButton(
               key: const ValueKey('manual-entrance-check'),
               onPressed: () => _checkGate(_target!, _gate!, manual: true),
               child: Text(_text('我已到達入口', 'I am at the entrance')),
             ),
+            Text(
+              _text(
+                '只開始入口核對，未確認不會提供室內方向。',
+                'Starts the entrance check only. Indoor directions require verification.',
+              ),
+            ),
+          ],
           location,
           if (_linkNotice != null)
             Semantics(liveRegion: true, child: Text(_linkNotice!)),
@@ -2163,17 +2186,27 @@ class _NavigationPageState extends State<NavigationPage>
                   ),
                 Semantics(
                   header: true,
-                  child: AppText(
-                    '搜尋步行目的地',
+                  child: Text(
+                    widget.returnNavigation
+                        ? _text(
+                            '繼續去戶外目的地',
+                            'Continue to the outdoor destination',
+                          )
+                        : _text('去目的地', 'Go to a destination'),
                     style: Theme.of(context).textTheme.headlineMedium,
                   ),
                 ),
-                const AppText('香港戶外步行輔助；樓梯、升降機及入口未經核實。'),
+                Text(
+                  _text(
+                    '地圖步行路線：樓梯、升降機及入口未經實地核實。',
+                    'Map walking routes: stairs, lifts and entrances are not field verified.',
+                  ),
+                ),
                 if (_familiarAvailable)
                   Text(
                     _text(
-                      '重新算路：搜尋或選擇目的地。',
-                      'Recalculate route: search or choose a destination.',
+                      '選擇已錄店舖或地圖地點；戶外路線重新規劃。',
+                      'Choose a recorded shop or a map place; outdoor routes are recalculated.',
                     ),
                   ),
                 if (nav.searchService.provider == MapProvider.google)
@@ -2214,7 +2247,10 @@ class _NavigationPageState extends State<NavigationPage>
                     controller: _query,
                     enabled: _canChooseDestination,
                     decoration: InputDecoration(
-                      labelText: context.tr('搜尋目的地'),
+                      labelText: _text(
+                        '輸入地點或已錄店舖',
+                        'Enter a place or recorded shop',
+                      ),
                       hintText: _text(
                         '輸入地點、地址、已錄店名或貼上地圖連結',
                         'Enter a place, address, recorded shop or paste a map link',
@@ -2248,7 +2284,7 @@ class _NavigationPageState extends State<NavigationPage>
                     Semantics(
                       header: true,
                       child: Text(
-                        _text('已錄室內店舖', 'Recorded indoor shops'),
+                        _text('已錄店舖', 'Recorded shops'),
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
                     ),
@@ -2304,12 +2340,12 @@ class _NavigationPageState extends State<NavigationPage>
                                     ?.lift ==
                                 null
                             ? _text(
-                                '到入口會自動核對面向，再接續室內導航。',
-                                'Your facing will be checked automatically at the entrance.',
+                                '到商場入口會自動核對位置及面向，再繼續去店舖。',
+                                'Your position and facing will be checked at the mall entrance before continuing to the shop.',
                               )
                             : _text(
-                                '到入口自動接續，需乘搭升降機到 ${target.map.floors[target.shop.floorId]!.label}。',
-                                'Automatic indoor transfer, then take the lift to ${target.map.floors[target.shop.floorId]!.label}.',
+                                '到入口核對後繼續去店舖，途中需乘搭升降機；目標店舖位於 ${target.map.floors[target.shop.floorId]!.label}。',
+                                'Continue after the entrance check. The journey uses lifts; the destination shop is on ${target.map.floors[target.shop.floorId]!.label}.',
                               ),
                       ),
                     ),
@@ -2446,10 +2482,10 @@ class _NavigationPageState extends State<NavigationPage>
                 ],
                 if (place == null && widget.onRecordedRoutes != null)
                   GuideManagementEntry(
-                    title: context.tr('已錄戶外路線'),
+                    title: _text('使用已錄戶外路線', 'Use a recorded outdoor route'),
                     subtitle: _text(
-                      '照熟路行：重行已保存嘅路線',
-                      'Follow a familiar walk: retrace a saved route',
+                      '照熟路行：沿已錄有效路段核對方向',
+                      'Follow a familiar route: check directions along recorded segments',
                     ),
                     icon: Icons.map_outlined,
                     onPressed: widget.onRecordedRoutes,

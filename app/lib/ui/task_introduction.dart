@@ -9,8 +9,11 @@ Future<bool?> showTaskIntroduction(BuildContext context, AppTask task) {
     AppTask.recognition => ('將相機對準前方，開始後聽取物件名稱。', '只辨識支援的物件；不代表前方暢通。可隨時暫停或返回。'),
     AppTask.navigation
         when !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS =>
-      ('喺「路線導航」揀「搜尋目的地」或者「室內導航」。', '可以搜尋地址或已錄店舖，亦可以錄路同重行。室內用同行者已錄嘅商場路網搵舖。'),
-    AppTask.navigation => ('揀「搜尋目的地」開始步行導航。', '先核對地址同路線，再開始導航。'),
+      (
+        '喺「路線導航」揀「照熟路行」或者「去目的地」。',
+        '去目的地可搜尋地圖地點或已錄店舖；已在商場內，請揀「我已在商場內」。同行者可用錄路及管理。',
+      ),
+    AppTask.navigation => ('揀「去目的地」開始步行導航。', '先核對地址同路線，再開始導航。'),
     AppTask.menu => ('開啟相機讀文字或問問題，亦可取消後選相。', '拍攝時將鏡頭對準文字，保持平穩，避免反光。'),
     AppTask.routeCamera => (
       '按開始開啟相機，再按「取一張相」檢查畫面。',

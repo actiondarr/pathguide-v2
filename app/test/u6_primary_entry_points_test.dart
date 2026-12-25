@@ -172,8 +172,10 @@ void main() {
             ),
           ),
         );
-        final search = find.byTooltip(english ? 'Search destination' : '搜尋目的地');
-        final indoor = find.byTooltip(english ? 'Indoor navigation' : '室內導航');
+        final search = find.byTooltip(english ? 'Go to a destination' : '去目的地');
+        final indoor = find.byTooltip(
+          english ? 'Already inside a mall' : '我已在商場內',
+        );
         void checkDock() {
           expect(search.hitTestable(), findsOneWidget);
           expect(indoor.hitTestable(), findsOneWidget);
@@ -189,15 +191,16 @@ void main() {
             .simulatedAccessibilityTraversal()
             .map((node) => node.getSemanticsData().label)
             .join('\n');
-        expect(labels.indexOf(familiar), greaterThanOrEqualTo(0));
-        expect(
-          labels.indexOf(familiar),
-          lessThan(labels.indexOf(english ? 'Search destination' : '搜尋目的地')),
-        );
+        if (!rich) {
+          expect(labels.indexOf(familiar), greaterThanOrEqualTo(0));
+          expect(
+            labels.indexOf(familiar),
+            lessThan(labels.indexOf(english ? 'Go to a destination' : '去目的地')),
+          );
+        }
         if (rich) {
-          // At 2× English the first long recorded-route entry can fill the
-          // initial scroll viewport. Mount the lazy favourite-list child and
-          // then wait for the real encrypted store read.
+          // The favourite list is now first, ahead of the general familiar
+          // library action. Mount its first entry if the viewport is small.
           if (find.text('Recorded route 3').evaluate().isEmpty) {
             await t.drag(
               find.byKey(const ValueKey('navigation-hub-favourites-scroll')),

@@ -246,7 +246,7 @@ void main() {
         await fixed(
           t,
           'indoor-return-start',
-          english ? 'Start return guidance' : '開始返程導航',
+          english ? 'Start leaving the mall' : '開始離開商場',
           'u4-return-$tag',
         );
         expect(find.byType(MallGuidancePage), findsNothing);

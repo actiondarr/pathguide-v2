@@ -209,7 +209,7 @@ void main() {
           ),
         ),
       );
-      expect(find.text('錄製路線及管理'), findsOneWidget);
+      expect(find.text('錄路及管理（同行者）'), findsOneWidget);
       await captureG15(t, '04-navigation-hub');
       expect(find.text('錄製戶外路線'), findsNothing);
       expect(find.text('已錄戶外路線'), findsNothing);
@@ -223,17 +223,22 @@ void main() {
         (widget) =>
             widget is OutdoorRouteList && widget.favoriteShortcutLimit == null,
       );
-      expect(shortcutList, findsOneWidget);
+      // Empty favourites render zero height as the first lazy-list child;
+      // they may be unmounted. A hub must never embed the full library.
+      // The populated shortcut and its exact entry behavior are verified in
+      // g23_favourite_hub_shortcut_test.
+      expect(shortcutList.evaluate().length, lessThanOrEqualTo(1));
       expect(fullLibrary, findsNothing);
-      await t.tap(find.text('搜尋目的地'));
+      await t.tap(find.text('去目的地'));
       await t.pumpAndSettle();
       expect(methods, isNot(contains('startLocation')));
       expect(find.byKey(const ValueKey('navigation-home')), findsOneWidget);
+      expect(find.text('輸入地點或已錄店舖'), findsOneWidget);
       await captureG15(t, '05-destination-search');
       await t.tap(find.text('返回路線導航'));
       await t.pumpAndSettle();
 
-      await t.tap(find.text('錄製路線及管理'));
+      await t.tap(find.text('錄路及管理（同行者）'));
       await t.pumpAndSettle();
       await captureG15(t, '06-route-management');
       final outdoor = find.text('錄製戶外路線');
@@ -254,18 +259,21 @@ void main() {
       expect(find.byType(MallPage), findsNothing);
       await t.pageBack();
       await t.pumpAndSettle();
-      expect(find.text('錄製路線及管理'), findsOneWidget);
+      expect(find.text('錄路及管理（同行者）'), findsOneWidget);
       await t.pageBack();
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('navigation-hub')), findsOneWidget);
 
-      await t.tap(find.byTooltip('室內導航'));
+      await t.tap(find.byTooltip('我已在商場內'));
       // The mall library can still be loading during the page transition.
       await t.pump();
       await t.pump(const Duration(milliseconds: 400));
       expect(find.byType(MallPage), findsOneWidget);
       expect(
-        find.descendant(of: find.byType(MallPage), matching: find.text('室內導航')),
+        find.descendant(
+          of: find.byType(MallPage),
+          matching: find.text('商場內搵地方'),
+        ),
         findsOneWidget,
       );
       expect(find.text('錄製新路線'), findsNothing);
@@ -298,14 +306,14 @@ void main() {
       ),
     );
     final indoor = find.byWidgetPredicate(
-      (widget) => widget is IconButton && widget.tooltip == '室內導航',
+      (widget) => widget is IconButton && widget.tooltip == '我已在商場內',
     );
     expect(t.widget<IconButton>(indoor).onPressed, isNull);
     expect(find.text('室內導航目前先支援 iPhone。'), findsOneWidget);
-    await t.tap(find.text('搜尋目的地'));
+    await t.tap(find.text('去目的地'));
     await t.pumpAndSettle();
     expect(find.byKey(const ValueKey('navigation-home')), findsOneWidget);
-    expect(find.text('搜尋目的地'), findsOneWidget);
+    expect(find.text('輸入地點或已錄店舖'), findsOneWidget);
     expect(find.text('錄製戶外路線'), findsNothing);
     expect(find.text('已錄戶外路線'), findsNothing);
   }, variant: TargetPlatformVariant({TargetPlatform.android}));

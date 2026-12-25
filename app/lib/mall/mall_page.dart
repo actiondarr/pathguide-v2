@@ -29,6 +29,8 @@ typedef MallPlan = ({
 
 enum MallManagementFocus { all, floorsAndLifts, drafts }
 
+enum MallManagementHeading { record, maps, floorsAndLifts, drafts }
+
 class MallPage extends StatefulWidget {
   const MallPage({
     super.key,
@@ -37,6 +39,7 @@ class MallPage extends StatefulWidget {
     this.planning = false,
     this.management = true,
     this.managementFocus = MallManagementFocus.all,
+    this.managementHeading,
     this.fromOutdoor = false,
     this.recognize = true,
     this.initialPlan,
@@ -48,6 +51,7 @@ class MallPage extends StatefulWidget {
   final Future<MallStore> Function()? openStore;
   final bool planning, management;
   final MallManagementFocus managementFocus;
+  final MallManagementHeading? managementHeading;
   final bool fromOutdoor, recognize;
   final MallPlan? initialPlan;
   final WidgetBuilder? previewBuilder;
@@ -518,8 +522,28 @@ class _MallPageState extends State<MallPage> {
         widget.planning
             ? t('預選室內路線', 'Plan indoor route')
             : widget.management
-            ? t('商場搵舖', 'Find a shop')
-            : t('室內導航', 'Indoor navigation'),
+            ? switch (widget.managementHeading ??
+                  switch (widget.managementFocus) {
+                    MallManagementFocus.all => MallManagementHeading.maps,
+                    MallManagementFocus.floorsAndLifts =>
+                      MallManagementHeading.floorsAndLifts,
+                    MallManagementFocus.drafts => MallManagementHeading.drafts,
+                  }) {
+                MallManagementHeading.record => t(
+                  '錄製／補錄商場路網',
+                  'Record or extend mall maps',
+                ),
+                MallManagementHeading.maps => t('商場路網管理', 'Manage mall maps'),
+                MallManagementHeading.floorsAndLifts => t(
+                  '樓層及升降機管理',
+                  'Manage floors and lifts',
+                ),
+                MallManagementHeading.drafts => t(
+                  '未完成錄路',
+                  'Unfinished recordings',
+                ),
+              }
+            : t('商場內搵地方', 'Find a place inside a mall'),
       ),
     ),
     body: SafeArea(
@@ -593,10 +617,7 @@ class _MallPageState extends State<MallPage> {
                       results.data ?? const <_LocalShop>[],
                     );
                     return _IndoorShortcutSection(
-                      title: t(
-                        '收藏及最近室內目的地',
-                        'Favourite and recent indoor destinations',
-                      ),
+                      title: t('常去商場地點', 'Frequent mall destinations'),
                       moreLabel: t('更多室內目的地', 'More indoor destinations'),
                       onMore: () => _moreIndoor(store, saved),
                       items: [
@@ -1261,7 +1282,7 @@ class _MallSearchPageState extends State<_MallSearchPage> {
   Widget _mapFamiliarShortcuts() {
     final shops = _familiarShops();
     return _IndoorShortcutSection(
-      title: t('收藏及最近室內目的地', 'Favourite and recent indoor destinations'),
+      title: t('常去商場地點', 'Frequent mall destinations'),
       moreLabel: t('更多室內目的地', 'More indoor destinations'),
       onMore: () => _moreFamiliarShops(shops),
       items: [
@@ -1521,7 +1542,9 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                           ),
                         );
                       },
-                child: Text(t('返回戶外目的地', 'Return to an outdoor destination')),
+                child: Text(
+                  t('離開商場，去下一個地方', 'Leave the mall for another destination'),
+                ),
               ),
             TextField(
               decoration: InputDecoration(

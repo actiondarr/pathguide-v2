@@ -569,7 +569,7 @@ void main() {
           ),
         ),
       );
-      await tapLabel(t, '完成錄路');
+      await tapLabel(t, '完成本次錄製');
       await waitFor(t, find.byType(MallTopologyPage));
       expect(store.writes, 0);
       expect(

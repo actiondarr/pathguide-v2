@@ -194,6 +194,26 @@ Build51 2840c15 已保全，用戶批准剩餘三項，依序1 導航hub直入�
 
 **最終自動驗收已通過**：靜態 analyzer 0；完整 Flutter 預設及 dual + assistant-only、Firebase=false 兩套各 1164 pass／8既有預設 skip／0 fail；iOS Simulator 原生 RunnerTests 隔離 93/93、0 fail（14.875秒），同一相機雙模型 feed fixture 0.678秒，新 native 64參考批次／65拒絕及 health-only mailbox 通過。上述效能只屬隔離模擬器；R4 再現 revision1 同圖冷19.738–23.579、暖16.119–17.582 vs 異圖16.755，revision2 同圖0–0.001781 vs 異圖0，仍不能判別，原門檻及 O4 未放寬／啟用，G2 真機實地驗證未完成。原 Flutter 24 checkpoint 零 cloud、各階段工程證據保存。Build58 候選已建置及核對：1.12.4 (58)、hk.pathguide.pathguide、arm64／最低 iOS15.0 target，未簽署 Release 124,094,292 bytes（77.6秒）及私人 Profile 134,210,384 bytes（58.7秒），各188個規則檔，無簽名或 provisioning。四個 TFLite 與 Build57 逐 byte 相同；Release dual true、Firebase 與AI false；原私人 Profile Firebase、APP_CHECK_DEBUG、dual、QUESTION、READING true，MENU、MENU_QUESTION、SCENE、PHOTO_ONLY false；無 DeepSeek client API key define。保留已裝實體 Build56、未裝 Build57及所有舊候選、原3私人設定未提交；無安裝、簽署、部署、真付費AI或真實資料刪除。完整工程已完成，交主控獨立唯讀審查，再集中 G2 人員陪同真機及 FeaturePrint 校準，由使用者另行確認安裝。
 
+### G1.11 後續：名稱及導航資訊架構整理（Build59）
+
+2026-12-26，Darr 明確要求先交名稱修改計劃，再實作。基準 d689285 Build58；真機已原地裝 Build58，131檔本機備份，92/92持久檔案SHA一致。獨立實際 Flutter 操作：空白商場三層兩組升降機、兩店，77按掣／16輸入／14合成拍攝；沿同一UI錄製圖導航，14按掣／26影格／1相機；另一個有合法反向及替代路段的合成三層圖 compact2×，19按掣／33影格／2相機，成功改店、暫封、重定位、開始回程後明確停止，未完成室內至戶外實地接續。原生獨立未簽 simulator keyUnavailable/securityd -34018 因缺測試entitlements，原簽署真機未代啟動。實際發現管理頁標題錯mode、搜尋範圍不一致、返回原任務與規劃返程混淆、compact到店返程掣需捲動。證據獨立保存。
+
+| 次序 | 原計劃及驗收 |
+| --- | --- |
+| N0 | 鎖定Build58、既有配置及分支；核對正式label、page mode、雙語、語音/VO。只名稱、排列及現有入口可達，不改路由或gate。 |
+| N1 | 首頁三入口不變；收藏/最近熟路先，主要「照熟路行」「去目的地」；次級「我已在商場內」直達原auto locator；「錄路及管理（同行者）」後置。保持固定控制及原callback。 |
+| N2 | 「去目的地」，欄「輸入地點或已錄店舖」，已錄/可接續/只到入口/未有入口與普通地圖分清；地圖風險提示及原開始修改保留。手動入口只開始核對，未確認不指路；更新教學。 |
+| N3 | 普通「商場內搵地方」、常去商場地點；原auto locator及已知起點後備。管理頁按mode；「返回原本戶外路線」和新「離開商場，去下一個地方」/「開始離開商場」分清；合法返程及完成兩控件固定，無新路線、自動開始或額外行為。 |
+| N4 | 同行者實際名稱：開始沿路自動取景、停止取景揀沿路相片、選作接近相片、加入途中參考相片、使用所選相片、拍攝固定位置／分叉、拍攝接近相片、到達已錄位置後繼續；候梯及出口確認分開、現場樓層牌文字；完成本次錄製、覆核完整路網（未儲存）、返回覆核及儲存分清。原候選、相機、圖和資料門檻不變，原步驟保留。 |
+| N5 | 原callback、normal 430×932/compact 320×568 2×、雙語/VO/固定核心控件，完整Flutter雙套、原生及實際連續UI；唯一unsigned Build59，只g1-dot、保留手機58及舊版本/配置、無安裝/部署/付費AI/真實資料刪除。 |
+
+較大錄路（同一multi-floor session、安全暫存跨層、管理合併、一般目的地搜尋真正雙向室內外自動路由）不屬名稱整理，另確認後獨立計劃，不暗中重寫底層。
+
+
+**N1–N4 專項完成**：N1 normal/compact中英實際固定搜尋及次級商場控件、收藏熟路先及七個管理callback，最終 capture＋戶外回歸23/23（其餘相關回歸通過），English compact短顯示 In mall、完整語義 Already inside a mall，最終重渲8/8。N2 78通過／8既有跳過，四個中英/viewport真實地圖搜尋/未開始前原地圖計算、欄位語義、連接入口及教學。N3 32/32加原商場7/7，compact actual19 taps/33合成影格，新到店固定完成及合法返程按掣毋須捲動，返程仍明確開始、核對出發後手動結束，無戶外服務。N4 30/30（正常及compact中英文完整語義），原三層商場77 taps/16輸入/14合成拍攝/16圖重新完整通過；兩組升降機、五段、兩店、1途中參考及三次保存重開不變。未暗中加入同行者多樓層單一wizard。連續 AppShell 24/24（原Build58全部保留），24圖、0雲端。
+
+**N5 回歸**：scoped及全程 analyzer0；首輪完整1177/8/1僅原熟路測例仍尋找舊「重新算路」字眼，改核對新標籤「戶外路線重新規劃」，不移除保存、位置及原流程斷言，精確重跑1/1；最終預設及 dual + assistant-only/Firebase=false 兩套各1178通過／8既有預設skip／0失敗。N2首回新增測例SemanticsHandle未即時dispose及舊GPS失位字眼預期已修fixture，focused最終全通過。原生 iOS RunnerTests 三次完整均92/93（兩次正常、一次只用預建二進制隔離重跑），同一舊測例 `testDualTrialAlternatesAndFallsBackUsingBundledModels` 行2030第二次推理為nil；相同預建二進制獨立專項1/1，非完整通過。Build58同原生及模型此前93/93；本輪未修改iOS原生、模型、原生測試、時序及安全門檻。共用相機雙模型feed及錄路影格等通過；測例固定等待0.15s與動態推理間隔可能存在負載相關，但未證實根因。完整回歸未全綠，交主控獨立審查；R4/O4 FeaturePrint真機可靠性仍待G2。兩個未簽署工程候選 1.12.4(59) 獨立建置及檔案驗證通過：Release 124,094,292 bytes（離線dual），私人 Profile 134,226,896 bytes（沿用Firebase/AppCheck私人測試及Question/Reading開關；餐牌、場景、photo trial關閉）。兩者原Bundle、arm64/iOS15、四模型SHA同Build58、無簽署或embedded provisioning。保留Build58實裝及所有原資料；未安裝、部署或呼叫付費AI。
+
 ### G1.11 前置 UI hotfix（Build56）
 
 2026-12-25：Darr 實裝 Build55 戶外重行錄影見共用 UI 捲動遮擋；全頁唯讀審查後明確要求先處理 UI。M1–M4 暫停，M0 保留；下一輪智能錄路整合候選改用 Build57 或下一未使用號碼。只 g1-dot，保存 Build55 手機及候選，唔改安全門檻、導航引擎、相機租用、服務旗標、原資料、私密設定；不部署、簽署、裝機或付費 AI。
