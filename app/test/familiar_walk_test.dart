@@ -146,7 +146,15 @@ void main() {
       entries.singleWhere((e) => e.name == 'Interrupted leg'),
     );
     expect(draft.published, isFalse);
-    expect(() => OutdoorReplay(draft.document.outdoor!), throwsArgumentError);
+    // Keep the interrupted source incomplete on disk, but do not make the
+    // real, verified portion unusable. No recorded direction until rematched.
+    expect(draft.document.complete, isFalse);
+    expect(draft.document.outdoor!.partiallyReplayable, isTrue);
+    final partial = OutdoorReplay(draft.document.outdoor!);
+    expect(partial.partial, isTrue);
+    expect(partial.state, OutdoorReplayState.waiting);
+    expect(partial.nextTurn, isNull);
+    expect(partial.canConfirmEnd, isFalse);
   });
 
   test(

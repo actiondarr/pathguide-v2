@@ -292,7 +292,10 @@ class NavigationController extends ChangeNotifier {
               rules.linkedEntranceRadius) &&
       (!place.id.startsWith('coordinate/') ||
           candidate.polyline.last.distanceTo(place.coordinate) <=
-              rules.arrivalRadius);
+              rules.arrivalRadius) &&
+      (!place.id.startsWith('coordinate/gap/') ||
+          candidate.polyline.last.distanceTo(place.coordinate) <=
+              rules.linkedEntranceRadius);
 
   // Route IDs are provider-query-local. Compare reviewed geometry and
   // instructions conservatively, not response order or an old UUID.

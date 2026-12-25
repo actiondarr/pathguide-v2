@@ -12,6 +12,10 @@ final class OutdoorRecordingMapFactory: NSObject, FlutterPlatformViewFactory {
 }
 
 final class OutdoorRecordingMap: NSObject, FlutterPlatformView, MKMapViewDelegate {
+  private final class OverviewPin: MKPointAnnotation {
+    var role = "mark"
+  }
+
   private let map: MKMapView
   private let channel: FlutterMethodChannel
   private let position = MKPointAnnotation()
@@ -52,15 +56,22 @@ final class OutdoorRecordingMap: NSObject, FlutterPlatformView, MKMapViewDelegat
   }
 
   func update(_ args: [String: Any]) {
+    let overview = args["overview"] as? Bool == true
+    if overview {
+      map.isScrollEnabled = true
+      map.isZoomEnabled = true
+    }
+    var overviewCoordinates: [CLLocationCoordinate2D] = []
     if let segments = args["segments"] as? [[[String: Double]]] {
       map.removeOverlays(lines)
       lines = segments.compactMap { segment in
         let points = segment.compactMap(coordinate)
+        if overview { overviewCoordinates.append(contentsOf: points) }
         guard points.count > 1 else { return nil }
         return MKPolyline(coordinates: points, count: points.count)
       }
       map.addOverlays(lines)
-      if !hasCentered, let last = segments.last?.last, let location = coordinate(last) {
+      if !overview, !hasCentered, let last = segments.last?.last, let location = coordinate(last) {
         follow(location)
       }
     }
@@ -68,12 +79,26 @@ final class OutdoorRecordingMap: NSObject, FlutterPlatformView, MKMapViewDelegat
       map.removeAnnotations(landmarks)
       landmarks = marks.compactMap { mark in
         guard let location = coordinate(mark) else { return nil }
-        let pin = MKPointAnnotation()
+        let pin: MKPointAnnotation
+        if overview {
+          let typed = OverviewPin()
+          typed.role = mark["role"] as? String ?? "mark"
+          pin = typed
+          overviewCoordinates.append(location)
+        } else {
+          pin = MKPointAnnotation()
+        }
         pin.coordinate = location
         pin.title = mark["label"] as? String
         return pin
       }
       map.addAnnotations(landmarks)
+    }
+    if overview {
+      // Fit all recorded samples and landmarks, without introducing any edge
+      // across separate recording segments. No live location is requested.
+      fitOverview(overviewCoordinates)
+      return
     }
     guard args.keys.contains("position") else { return }
     if let ring = accuracyRing { map.removeOverlay(ring) }
@@ -90,6 +115,36 @@ final class OutdoorRecordingMap: NSObject, FlutterPlatformView, MKMapViewDelegat
     accuracyRing = ring
     map.insertOverlay(ring, at: 0)
     follow(location)
+  }
+
+  private func fitOverview(_ coordinates: [CLLocationCoordinate2D]) {
+    guard !coordinates.isEmpty else { return }
+    var bounds = MKMapRect.null
+    for coordinate in coordinates {
+      let point = MKMapPoint(coordinate)
+      guard point.x.isFinite, point.y.isFinite else { continue }
+      let latitude = min(85, max(-85, coordinate.latitude))
+      let radius = max(1, 12 * MKMapPointsPerMeterAtLatitude(latitude))
+      bounds = bounds.union(MKMapRect(x: point.x - radius, y: point.y - radius,
+                                      width: radius * 2, height: radius * 2))
+    }
+    guard !bounds.isNull else { return }
+    // Flutter delivers platform view data at creation; let the actual view
+    // size settle before applying the padded fit.
+    fitWhenLaidOut(bounds, attempt: 0)
+  }
+
+  private func fitWhenLaidOut(_ rect: MKMapRect, attempt: Int) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + (attempt == 0 ? 0 : 0.08)) { [weak self] in
+      guard let self else { return }
+      if self.map.bounds.width > 80 && self.map.bounds.height > 80 {
+        self.map.setVisibleMapRect(rect,
+          edgePadding: UIEdgeInsets(top: 40, left: 40, bottom: 40, right: 40),
+          animated: false)
+      } else if attempt < 8 {
+        self.fitWhenLaidOut(rect, attempt: attempt + 1)
+      }
+    }
   }
 
   private func follow(_ location: CLLocationCoordinate2D) {
@@ -118,8 +173,36 @@ final class OutdoorRecordingMap: NSObject, FlutterPlatformView, MKMapViewDelegat
     let pin = mapView.dequeueReusableAnnotationView(withIdentifier: "landmark") as? MKMarkerAnnotationView
       ?? MKMarkerAnnotationView(annotation: annotation, reuseIdentifier: "landmark")
     pin.annotation = annotation
-    pin.markerTintColor = .systemIndigo
-    pin.glyphImage = UIImage(systemName: "flag.fill")
+    if let marker = annotation as? OverviewPin {
+      pin.canShowCallout = true
+      switch marker.role {
+      case "start":
+        pin.markerTintColor = .systemGreen
+        pin.glyphImage = UIImage(systemName: "play.fill")
+        pin.displayPriority = .required
+      case "end":
+        pin.markerTintColor = .systemOrange
+        pin.glyphImage = UIImage(systemName: "flag.fill")
+        pin.displayPriority = .required
+      case "gap":
+        pin.markerTintColor = .systemRed
+        pin.glyphImage = UIImage(systemName: "exclamationmark.triangle.fill")
+        pin.displayPriority = .required
+      case "bridge":
+        pin.markerTintColor = .systemYellow
+        pin.glyphImage = UIImage(systemName: "exclamationmark.triangle.fill")
+        pin.displayPriority = .required
+      default:
+        pin.markerTintColor = .systemIndigo
+        pin.glyphImage = UIImage(systemName: "flag.fill")
+        pin.displayPriority = .defaultLow
+      }
+    } else {
+      pin.canShowCallout = false
+      pin.markerTintColor = .systemIndigo
+      pin.glyphImage = UIImage(systemName: "flag.fill")
+      pin.displayPriority = .defaultLow
+    }
     return pin
   }
 

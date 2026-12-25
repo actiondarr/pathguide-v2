@@ -10,6 +10,7 @@ import 'outdoor_recorder.dart';
 import 'outdoor_recording_map.dart';
 import '../ui/screen_reader.dart';
 import 'outdoor_route_page_state.dart';
+import 'outdoor_route_overview.dart';
 import 'outdoor_route_store.dart';
 import 'outdoor_track.dart';
 
@@ -76,8 +77,8 @@ class _OutdoorRecordingPageState
     if (!_recorder.hasGap || _recorder.atCapacity) return message;
     return message +
         tr(
-          '軌跡有缺口，只可存草稿，未能重行。',
-          ' The track has a gap. Draft only, replay unavailable.',
+          '軌跡有缺口，已錄路段保留；缺段唔會提供未核對方向。',
+          ' The track has a gap. Recorded segments are retained; no unverified directions will be supplied.',
         );
   }
 
@@ -119,8 +120,8 @@ class _OutdoorRecordingPageState
     OutdoorRecordingState.paused
         when _recorder.resumeAsDraft && !_recorder.hasGap =>
       tr(
-        '已暫停。暫停前定位不足，繼續只可存草稿。可先結束並保存之前路段，再另外錄路。',
-        'Paused. The last fix was unreliable. Continuing will make this a draft. You can finish and save the earlier section and record the rest separately.',
+        '已暫停。暫停前定位不足，繼續會留下缺口。仍可保存已錄路段。',
+        'Paused. The last fix was unreliable; continuing leaves a gap. Recorded segments can still be saved.',
       ),
     OutdoorRecordingState.paused => tr('錄製已暫停。', 'Recording paused.'),
     OutdoorRecordingState.checkingResume => tr(
@@ -140,8 +141,8 @@ class _OutdoorRecordingPageState
       'Recording was interrupted in the background.',
     ),
     OutdoorRecordingState.capacity => tr(
-      '錄製已達容量上限。請結束並保存草稿。',
-      'Recording limit reached. Finish to save a draft.',
+      '錄製已達容量上限。請結束並保存已有路段。',
+      'Recording limit reached. Finish to save recorded segments.',
     ),
   };
 
@@ -321,7 +322,7 @@ class _OutdoorRecordingPageState
     final track = _recorder.finish(now);
     setState(() => _track = track);
     unawaited(setLocating(false));
-    unawaited(say(outdoorDraftLabel(track.draftReason, english)));
+    unawaited(say(outdoorTrackLabel(track, english)));
   }
 
   Future<void> _save() async {
@@ -344,7 +345,12 @@ class _OutdoorRecordingPageState
       final store = await (widget.openStore ?? OutdoorRouteStore.open)();
       final saved = await store.save(_id, name, _track!);
       if (!mounted) return;
-      final message = saved.published
+      final message = saved.document.outdoor?.partiallyReplayable == true
+          ? tr(
+              '已保存「${saved.document.name}」；部分已錄路段可喺「已錄戶外路線」試行，未核對缺段會暫停提示。',
+              'Saved "${saved.document.name}". Recorded segments are available in Recorded outdoor routes; cues stop at unverified gaps.',
+            )
+          : saved.published
           ? tr(
               '已保存「${saved.document.name}」，可喺「已錄戶外路線」試行。',
               'Saved "${saved.document.name}". Open it in Recorded outdoor routes.',
@@ -569,7 +575,7 @@ class _OutdoorRecordingPageState
         : _recorder.canCheckPause
         ? tr('原地繼續', 'Resume in place')
         : _recorder.resumeAsDraft
-        ? tr('繼續錄草稿', 'Continue as draft')
+        ? tr('繼續錄製（有缺口）', 'Continue with a gap')
         : resume
         ? tr('繼續', 'Resume')
         : tr('暫停', 'Pause');
@@ -781,13 +787,17 @@ class _OutdoorRecordingPageState
                       style: Theme.of(context).textTheme.titleLarge,
                     ),
                   ),
-                  Text(outdoorDraftLabel(_track!.draftReason, english)),
-                  Text(
-                    tr(
-                      '\${_track!.distance.round()} 米 · \${_track!.marks.length} 個路標',
-                      '\${_track!.distance.round()} metres · \${_track!.marks.length} landmarks',
+                  Text(outdoorTrackLabel(_track!, english)),
+                  const SizedBox(height: 12),
+                  OutdoorRouteOverview(track: _track!, english: english),
+                  if (_track!.partiallyReplayable)
+                    Text(
+                      tr(
+                        '可先保存同使用已錄路段；補錄缺段屬自選，未核對缺口唔會提供錄路方向。',
+                        'Save and use recorded segments now if desired. Repairing missing sections is optional; unverified gaps do not provide recorded directions.',
+                      ),
                     ),
-                  ),
+                  const SizedBox(height: 12),
                   if (widget.resumeDraft != null)
                     Text(
                       tr(

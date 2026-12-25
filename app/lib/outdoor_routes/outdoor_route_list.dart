@@ -2,9 +2,12 @@ import 'package:flutter/material.dart';
 
 import '../route_memory/route_package.dart';
 import '../settings/app_settings.dart';
+import 'outdoor_gap_repair.dart';
+import 'outdoor_gap_repair_page.dart';
 import 'outdoor_replay_page.dart';
 import 'outdoor_recording_page.dart';
 import 'outdoor_recorder.dart';
+import 'outdoor_route_overview.dart';
 import 'outdoor_route_store.dart';
 
 enum OutdoorRouteListMode { all, ready, drafts }
@@ -33,6 +36,8 @@ class OutdoorRouteList extends StatefulWidget {
 class _OutdoorRouteListState extends State<OutdoorRouteList> {
   OutdoorRouteStore? _store;
   List<RouteLibraryEntry> _entries = const [];
+  Set<String> _partialIds = const {};
+  Set<String> _unreadableDrafts = const {};
   bool _busy = true, _error = false;
   String? _actionError;
 
@@ -51,20 +56,45 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
       final store = _store ??=
           await (widget.openStore ?? OutdoorRouteStore.open)();
       final listing = await store.list();
+      final partial = <String>{};
+      final unreadable = <String>{};
+      // Draft storage deliberately keeps incomplete tracks unpromoted.
+      // Only expose them as replay candidates after validating actual assets
+      // and confirming that there is a usable recorded segment.
+      for (final entry in listing.routes) {
+        if (entry.problem != null || entry.draftVersion == null) continue;
+        try {
+          final snapshot = await store.read(entry);
+          if (snapshot.document.outdoor?.partiallyReplayable == true) {
+            partial.add(entry.id);
+          }
+        } catch (_) {
+          unreadable.add(entry.id);
+        }
+        if (!mounted) return;
+      }
       if (!mounted) return;
       setState(() {
+        _partialIds = partial;
+        _unreadableDrafts = unreadable;
         _entries = switch (widget.mode) {
           OutdoorRouteListMode.all => listing.routes,
           OutdoorRouteListMode.ready =>
             listing.routes
                 .where(
                   (entry) =>
-                      entry.activeVersion != null || entry.problem != null,
+                      entry.activeVersion != null ||
+                      entry.problem != null ||
+                      partial.contains(entry.id) ||
+                      unreadable.contains(entry.id),
                 )
                 .toList(),
           OutdoorRouteListMode.drafts =>
             listing.routes
-                .where((entry) => entry.draftVersion != null)
+                .where(
+                  (entry) =>
+                      entry.draftVersion != null && !partial.contains(entry.id),
+                )
                 .toList(),
         };
         _error = false;
@@ -80,20 +110,111 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
     }
   }
 
+  Future<RouteSnapshot> _readVisible(RouteLibraryEntry entry) =>
+      widget.mode == OutdoorRouteListMode.ready && entry.activeVersion != null
+      ? _store!.store.read(entry.id, version: entry.activeVersion)
+      : _store!.read(entry);
+
+  bool _blocked(RouteLibraryEntry entry) =>
+      entry.problem != null ||
+      (_unreadableDrafts.contains(entry.id) &&
+          !(widget.mode == OutdoorRouteListMode.ready &&
+              entry.activeVersion != null));
+
+  bool _partial(RouteLibraryEntry entry) =>
+      _partialIds.contains(entry.id) &&
+      !(widget.mode == OutdoorRouteListMode.ready &&
+          entry.activeVersion != null);
+
+  Future<void> _preview(RouteLibraryEntry entry) async {
+    if (_busy || _blocked(entry)) return;
+    setState(() {
+      _busy = true;
+      _actionError = null;
+    });
+    var savedRepairCopy = false;
+    var repairing = false;
+    try {
+      final snapshot = await _readVisible(entry);
+      final track = snapshot.document.outdoor;
+      if (!mounted) return;
+      if (track == null) throw const FormatException('Not an outdoor route');
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => OutdoorRoutePreviewPage(
+            name: snapshot.document.name,
+            track: track,
+            english: widget.settings.language == AppLanguage.english,
+            onRepairGap: (left) async {
+              if (!mounted ||
+                  repairing ||
+                  !OutdoorGapRepairSession.canRepair(track, left)) {
+                return;
+              }
+              repairing = true;
+              try {
+                final savedId = await Navigator.of(context).push<String>(
+                  MaterialPageRoute(
+                    builder: (_) => OutdoorGapRepairPage(
+                      settings: widget.settings,
+                      original: track,
+                      leftSegment: left,
+                      sourceName: snapshot.document.name,
+                      openStore: () async => _store!,
+                    ),
+                  ),
+                );
+                if (savedId != null && mounted) {
+                  savedRepairCopy = true;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        tr(
+                          '已另存補錄副本，原路線不變。返回列表可查看。',
+                          'Repair copy saved; the original is unchanged. Return to the list to view it.',
+                        ),
+                      ),
+                    ),
+                  );
+                }
+              } finally {
+                repairing = false;
+              }
+            },
+          ),
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () =>
+              _actionError = tr('暫時未能預覽呢條路線。', 'Could not preview this route.'),
+        );
+      }
+    } finally {
+      if (mounted) {
+        if (savedRepairCopy) {
+          await _load();
+        } else {
+          setState(() => _busy = false);
+        }
+      }
+    }
+  }
+
   Future<void> _open(RouteLibraryEntry entry) async {
-    if (_busy) return;
+    if (_busy || _blocked(entry)) return;
     setState(() {
       _busy = true;
       _actionError = null;
     });
     try {
-      final snapshot = widget.mode == OutdoorRouteListMode.ready
-          ? await _store!.store.read(entry.id, version: entry.activeVersion)
-          : await _store!.read(entry);
+      final snapshot = await _readVisible(entry);
       final outdoor = snapshot.document.outdoor;
       if (!mounted) return;
       if (widget.mode == OutdoorRouteListMode.drafts &&
           outdoor != null &&
+          !outdoor.partiallyReplayable &&
           OutdoorRecorder.canResumeDraft(outdoor)) {
         final resume = await showDialog<bool>(
           context: context,
@@ -234,8 +355,13 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
                     : entry.name,
               ),
               subtitle: Text(
-                entry.problem != null
+                _blocked(entry)
                     ? tr('路線資料未能核對', 'Route data could not be verified')
+                    : _partial(entry)
+                    ? tr(
+                        '部分路段可用 · 未核對路段暫停錄路提示',
+                        'Recorded segments available · cues stop at unverified gaps',
+                      )
                     : entry.activeVersion != null &&
                           widget.mode != OutdoorRouteListMode.drafts
                     ? tr(
@@ -244,10 +370,25 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
                       )
                     : tr('草稿', 'Draft'),
               ),
-              onTap: _busy || entry.problem != null ? null : () => _open(entry),
-              trailing: widget.mode != OutdoorRouteListMode.all
+              onTap: _busy || _blocked(entry) ? null : () => _open(entry),
+              onLongPress: _busy || _blocked(entry)
                   ? null
-                  : IconButton(
+                  : () => _preview(entry),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: tr(
+                      '預覽戶外路線「${entry.name}」',
+                      'Preview outdoor route "${entry.name}"',
+                    ),
+                    onPressed: _busy || _blocked(entry)
+                        ? null
+                        : () => _preview(entry),
+                    icon: const Icon(Icons.map_outlined),
+                  ),
+                  if (widget.mode == OutdoorRouteListMode.all)
+                    IconButton(
                       tooltip: tr(
                         '刪除戶外路線「${entry.name}」',
                         'Delete outdoor route "${entry.name}"',
@@ -255,6 +396,8 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
                       onPressed: _busy ? null : () => _delete(entry),
                       icon: const Icon(Icons.delete_outline),
                     ),
+                ],
+              ),
             ),
           ),
     ],

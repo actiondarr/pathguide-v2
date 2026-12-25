@@ -199,6 +199,13 @@ String outdoorDurationLabel(Duration duration, bool english) {
       : '$hour$minutes 分 $seconds 秒';
 }
 
+String outdoorTrackLabel(OutdoorTrack track, bool english) =>
+    track.partiallyReplayable
+    ? (english
+          ? 'Recorded sections available. Gaps have no recorded directions; repair is optional.'
+          : '已錄路段可用。缺口無實錄指引，可選擇補錄。')
+    : outdoorDraftLabel(track.draftReason, english);
+
 String outdoorDraftLabel(OutdoorDraftReason? reason, bool english) =>
     switch (reason) {
       OutdoorDraftReason.noStart =>
@@ -211,8 +218,8 @@ String outdoorDraftLabel(OutdoorDraftReason? reason, bool english) =>
             : '草稿，未能重行。只記錄到起點一個軌跡點。',
       OutdoorDraftReason.gap =>
         english
-            ? 'Draft only. Cannot replay a track with a gap.'
-            : '草稿，未能重行。錄製軌跡有缺口。',
+            ? 'A gap is recorded and there is not yet enough verified recorded path to guide a walk. Recording saved.'
+            : '軌跡有缺口，且未有足夠已核對路段，未能重行。已保留記錄。',
       OutdoorDraftReason.shortTrack =>
         english
             ? 'Draft only. Replay unavailable. The track is too short to check walking direction.'

@@ -570,16 +570,16 @@ void main() {
       await t.pump(const Duration(seconds: 8));
       expect(find.bySemanticsLabel(RegExp('錄製時間 0 分 6 秒')), findsOneWidget);
       expect(location.stops, 1);
-      expect(find.textContaining('繼續只可存草稿'), findsOneWidget);
+      expect(find.textContaining('繼續會留下缺口'), findsOneWidget);
       expect(find.text('結束錄製並覆核'), findsOneWidget);
-      await t.tap(find.text('繼續錄草稿'));
+      await t.tap(find.text('繼續錄製（有缺口）'));
       await t.pump();
       expect(location.starts, 2);
       seconds = 15;
       location.events.add(fix(15, 50, 0));
       await t.pump();
       expect(find.bySemanticsLabel(RegExp('軌跡點 2')), findsOneWidget);
-      expect(find.textContaining('未能重行'), findsOneWidget);
+      expect(find.textContaining('已錄路段保留'), findsOneWidget);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       await t.pump();
       expect(location.stops, 2);
@@ -596,7 +596,7 @@ void main() {
       await t.pump();
       expect(find.bySemanticsLabel(RegExp('累計距離 0 米')), findsOneWidget);
       expect(find.bySemanticsLabel(RegExp('軌跡點 3')), findsOneWidget);
-      expect(find.textContaining('未能重行'), findsOneWidget);
+      expect(find.textContaining('已錄路段保留'), findsOneWidget);
       await t.tap(find.text('結束錄製並覆核'));
       await t.pump();
       expect(find.textContaining('軌跡有缺口'), findsOneWidget);

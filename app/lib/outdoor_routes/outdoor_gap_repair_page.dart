@@ -1,0 +1,323 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../navigation/navigation_models.dart';
+import 'outdoor_gap_repair.dart';
+import 'outdoor_route_overview.dart';
+import 'outdoor_route_page_state.dart';
+import 'outdoor_route_store.dart';
+import 'outdoor_track.dart';
+
+/// Optional recording by a sighted companion. This screen never provides
+/// directions to either gap boundary or starts navigation.
+class OutdoorGapRepairPage extends OutdoorRoutePage {
+  const OutdoorGapRepairPage({
+    super.key,
+    required super.settings,
+    super.location,
+    super.speaker,
+    super.clock,
+    super.wallClock,
+    required this.original,
+    required this.leftSegment,
+    required this.sourceName,
+    this.openStore,
+  });
+
+  final OutdoorTrack original;
+  final int leftSegment;
+  final String sourceName;
+  final Future<OutdoorRouteStore> Function()? openStore;
+
+  @override
+  State<OutdoorGapRepairPage> createState() => _OutdoorGapRepairPageState();
+}
+
+class _OutdoorGapRepairPageState
+    extends OutdoorRoutePageState<OutdoorGapRepairPage> {
+  OutdoorGapRepairSession? _session;
+  OutdoorTrack? _copy;
+  final _id = OutdoorRouteStore.newId();
+  final _name = TextEditingController();
+  bool _active = false, _saving = false, _confirming = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final suffix = tr('（補錄）', ' (repair)');
+    var prefix = '';
+    for (final character in widget.sourceName.characters) {
+      if (prefix.length + character.length + suffix.length > 120) break;
+      prefix += character;
+    }
+    _name.text = prefix + suffix;
+  }
+
+  String get _status => switch (_session?.phase) {
+    OutdoorGapRepairPhase.waitingStart => tr(
+      '請由同行者自行到達缺口前一段嘅最後已錄點，停低等兩個新鮮精確定位。未開始錄製。',
+      'Companion: reach the last recorded point before the gap independently and stand still for two fresh precise fixes. Recording has not started.',
+    ),
+    OutdoorGapRepairPhase.recording => tr(
+      '起點證據已核對，錄製中。由同行者自行沿安全實際路線到下一段起點，停低等兩個新鮮精確定位。',
+      'Start evidence checked. Recording. The companion must independently walk a safe actual route to the next section start and stand still for two fresh precise fixes.',
+    ),
+    OutdoorGapRepairPhase.ready =>
+      _copy == null
+          ? tr(
+              '補錄超出本機記錄限制，原路線未改。',
+              'The repair exceeds recording limits. The original is unchanged.',
+            )
+          : tr(
+              '已錄得獨立補錄路段及兩端定位證據。確認後另存副本；仍需在重行時重新核對各路段。',
+              'An independent bridge and both endpoint checks were recorded. Save a separate copy after review; replay still rechecks each section.',
+            ),
+    OutdoorGapRepairPhase.failed => tr(
+      '未能取得連續實錄或足夠兩端定位證據。今次唔會接合或覆寫原路線；可以重新嘗試。',
+      'Continuous recorded or endpoint evidence was insufficient. No join or overwrite will occur; you may retry.',
+    ),
+    null => tr(
+      '準備好先開始補錄，原路線會保持不變。',
+      'Start only when ready; the original route stays unchanged.',
+    ),
+  };
+
+  void _start() {
+    if (_active ||
+        _saving ||
+        !foreground ||
+        !OutdoorGapRepairSession.canRepair(widget.original, widget.leftSegment)) {
+      return;
+    }
+    setState(() {
+      _error = null;
+      _copy = null;
+      _session = OutdoorGapRepairSession(
+        source: widget.original,
+        leftSegment: widget.leftSegment,
+      );
+      _active = true;
+    });
+    unawaited(setLocating(true, restart: true));
+    unawaited(say(_status));
+  }
+
+  void _update(VoidCallback action) {
+    final session = _session;
+    if (!_active || session == null || !mounted) return;
+    final previous = session.phase;
+    action();
+    if (previous == session.phase) return;
+    setState(() {
+      if (session.phase == OutdoorGapRepairPhase.ready) {
+        _active = false;
+        try {
+          _copy = session.repairedCopy();
+        } catch (_) {
+          _copy = null;
+        }
+      }
+      if (session.phase == OutdoorGapRepairPhase.failed) _active = false;
+    });
+    if (!_active) unawaited(setLocating(false));
+    unawaited(say(_status));
+  }
+
+  @override
+  void onFix(LocationFix fix) =>
+      _update(() => _session!.fix(fix, now, wallTime));
+
+  @override
+  void onPulse() => _update(() => _session!.tick(now));
+
+  void _interrupt() {
+    if (!_active || _session == null) return;
+    _session!.interrupt();
+    setState(() {
+      _active = false;
+      _copy = null;
+    });
+    unawaited(setLocating(false));
+    unawaited(say(_status));
+  }
+
+  @override
+  void onLocationError(bool permission) {
+    _interrupt();
+    if (mounted) {
+      setState(
+        () => _error = permission
+            ? tr('請先允許精確定位再重新嘗試。', 'Allow precise location before retrying.')
+            : tr('定位中斷，請重新嘗試。', 'Location interrupted. Retry.'),
+      );
+    }
+  }
+
+  @override
+  void onForegroundChanged(bool enabled) {
+    if (!enabled) _interrupt();
+  }
+
+  Future<void> _save() async {
+    final repaired = _copy, name = _name.text.trim();
+    if (repaired == null || _saving) return;
+    if (name.isEmpty || name.length > 120) {
+      setState(
+        () => _error = tr(
+          '請輸入最多 120 字嘅副本名稱。',
+          'Enter a copy name of up to 120 characters.',
+        ),
+      );
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final store = await (widget.openStore ?? OutdoorRouteStore.open)();
+      final snapshot = await store.save(_id, name, repaired);
+      if (!mounted) return;
+      Navigator.pop(context, snapshot.document.id);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = tr(
+            '未能另存副本，補錄暫留供重試。原路線未改。',
+            'Could not save the copy. Evidence is retained for retry; original unchanged.',
+          );
+        });
+      }
+    }
+  }
+
+  Future<void> _back() async {
+    if (_saving || _confirming) return;
+    if (_active || _copy != null) {
+      _confirming = true;
+      final discard = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(tr('離開並放棄今次補錄？', 'Leave and discard this repair?')),
+          content: Text(
+            tr('已保存嘅原路線保持不變。', 'The saved source route stays unchanged.'),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(tr('返回補錄', 'Return to repair')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(tr('放棄補錄', 'Discard repair')),
+            ),
+          ],
+        ),
+      );
+      _confirming = false;
+      if (discard != true || !mounted) return;
+    }
+    Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final canRepair = OutdoorGapRepairSession.canRepair(
+      widget.original,
+      widget.leftSegment,
+    );
+    final left = widget.leftSegment + 1;
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) unawaited(_back());
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(tr('選擇性補錄缺口', 'Optional gap repair')),
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back),
+            tooltip: tr('返回', 'Back'),
+            onPressed: _saving ? null : _back,
+          ),
+        ),
+        body: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.all(20),
+            children: [
+              Text(
+                widget.sourceName,
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              Text(
+                tr(
+                  '原路段 $left 至 ${left + 1} 嘅缺口',
+                  'Gap between original segments $left and ${left + 1}',
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                tr(
+                  '只供同行者自選補錄。未錄段不會提供導航指引；不要依賴地圖紅色缺口標記穿越障礙或道路。',
+                  'Optional companion recording. No recorded directions are provided across an unrecorded gap. Do not use gap map markers as instructions to cross obstacles or roads.',
+                ),
+              ),
+              const SizedBox(height: 8),
+              Semantics(liveRegion: true, child: Text(_status)),
+              if (!canRepair)
+                Text(
+                  tr(
+                    '缺口太短或原有定位不足，暫不允許自動或人工接合；可以另錄獨立路線。',
+                    'Boundary evidence is insufficient or the gap is short. No joining is allowed; record a separate route instead.',
+                  ),
+                ),
+              if (_copy == null && _error != null)
+                Semantics(liveRegion: true, child: Text(_error!)),
+              if (!_active && _copy == null && canRepair)
+                FilledButton(
+                  onPressed: foreground ? _start : null,
+                  child: Text(
+                    tr('開始核對並補錄', 'Start verification and recording'),
+                  ),
+                ),
+              if (_active)
+                OutlinedButton(
+                  onPressed: _interrupt,
+                  child: Text(tr('停止今次補錄', 'Stop this repair recording')),
+                ),
+              if (_copy == null)
+                OutdoorRouteOverview(track: widget.original, english: english)
+              else ...[
+                OutdoorRouteOverview(track: _copy!, english: english),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _name,
+                  maxLength: 120,
+                  enabled: !_saving,
+                  decoration: InputDecoration(
+                    labelText: tr('另存路線副本名稱', 'Route copy name'),
+                  ),
+                ),
+                if (_error != null)
+                  Semantics(liveRegion: true, child: Text(_error!)),
+                FilledButton(
+                  onPressed: _saving ? null : _save,
+                  child: Text(tr('確認並另存副本', 'Confirm and save a copy')),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+}

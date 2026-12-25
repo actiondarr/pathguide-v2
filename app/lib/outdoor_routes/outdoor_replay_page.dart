@@ -16,6 +16,7 @@ import '../scene/live_scene_controller.dart';
 import '../scene/live_scene_signal.dart';
 import '../scene/scene_backend.dart';
 import '../settings/prompt_settings.dart';
+import '../settings/app_settings.dart';
 import '../tts/flutter_tts_speaker.dart';
 import '../tts/speech_coordinator.dart';
 import '../vision/platform_vision.dart';
@@ -25,6 +26,7 @@ import '../navigation/navigation_camera_preview.dart';
 import '../vision/vision_source.dart';
 
 import '../navigation/navigation_models.dart';
+import '../navigation/navigation_page.dart';
 import '../navigation/navigation_help.dart';
 import '../route_memory/route_audio_note_dialog.dart';
 import '../route_memory/route_package.dart';
@@ -61,12 +63,15 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   late final _track = widget.snapshot.document.outdoor!;
   late final _startNotes = _track.startNotes.toList();
   bool get _published =>
-      widget.snapshot.published && _track.draftReason == null;
+      (widget.snapshot.published && _track.draftReason == null) ||
+      _track.partiallyReplayable;
   bool get _showStartNotes =>
       _startNotes.isNotEmpty &&
       _published &&
       (_replay == null ||
-          _replay!.state == OutdoorReplayState.checkingDirection);
+          (_replay!.state == OutdoorReplayState.checkingDirection &&
+              _replay!.currentRecordedSegment == 0 &&
+              !_replay!.inGap));
   bool _canPlay(OutdoorMark mark) =>
       (_showStartNotes && _startNotes.contains(mark)) ||
       (_replay?.nearbyMarks.contains(mark) ?? false);
@@ -570,7 +575,12 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       'You are away from the recorded start. Return there and try again.',
     ),
     OutdoorReplayState.checkingDirection =>
-      _replay!.hasDepartureBearing
+      _replay!.inGap
+          ? tr(
+              '接近下一個已錄路段，仍需核對起步方向，未恢復實錄指引。',
+              'Near the next recorded section. Check its starting direction before recorded guidance resumes.',
+            )
+          : _replay!.hasDepartureBearing
           ? tr(
               '接近起點，行進方向未確認。請企定，手機直立，背面朝前，按「核對起步方向」。',
               'Near the start. Walking direction unconfirmed. Stand still, phone upright with its back facing forward. Tap Check start direction.',
@@ -607,14 +617,43 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       '重行已暫停。按繼續重新核對位置。',
       'Replay paused. Resume to check your position again.',
     ),
-    OutdoorReplayState.nearEnd => tr(
-      '已接近實錄終點，定位未能分辨入口。請核對你當日到達嘅位置。',
-      'Near the recorded endpoint. GPS cannot identify the entrance. Check where the recording ended.',
-    ),
-    OutdoorReplayState.arrived => tr(
-      '你已確認到達，重行結束。',
-      'Arrival confirmed. Replay finished.',
-    ),
+    OutdoorReplayState.nearEnd =>
+      !_replay!.lastRecordedSection
+          ? _replay!.nextVerifiedRepairJoin
+                ? tr(
+                    '接近已覆核補錄接駁位，下一段仍需重新核對。',
+                    'Near the reviewed repair join. The next section must be independently checked.',
+                  )
+                : tr(
+                    '接近目前已錄路段終點，前方有實錄缺口。',
+                    'Near the end of this recorded section. A recorded gap follows.',
+                  )
+          : _replay!.partial
+          ? tr(
+              '已接近最後一個可用實錄路段終點，未代表到達整條路線目的地。',
+              'Near the end of the available recording. This does not establish arrival at the full destination.',
+            )
+          : tr(
+              '已接近實錄終點，定位未能分辨入口。請核對你當日到達嘅位置。',
+              'Near the recorded endpoint. GPS cannot identify the entrance. Check where the recording ended.',
+            ),
+    OutdoorReplayState.gap =>
+      _replay!.atVerifiedRepairJoin
+          ? tr(
+              '已到補錄接駁位，實錄指引暫停，核對下一個實錄路段後恢復。',
+              'At the reviewed repair join. Recorded directions are paused until the next recorded section is independently verified.',
+            )
+          : tr(
+              '前方實錄路線有缺口，已停止實錄方向提示。請停低核對位置或由同行者協助；下一個實錄路段核對後先恢復。',
+              'There is a gap in the recorded route. Recorded directions have stopped. Check your position or ask a companion. Guidance resumes only after the next recorded section is verified.',
+            ),
+    OutdoorReplayState.arrived =>
+      _replay!.partial
+          ? tr(
+              '已結束可用實錄路段，未確認全程到達。',
+              'Available recorded sections finished. Full-trip arrival was not verified.',
+            )
+          : tr('你已確認到達，重行結束。', 'Arrival confirmed. Replay finished.'),
   };
 
   String _markName(OutdoorMark mark) => tr(mark.kind.zh, mark.kind.en);
@@ -662,7 +701,8 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       };
       _feedback.event('state');
     }
-    if (previousTurn != null && replay.nextTurn == null) {
+    if ((previousTurn != null && replay.nextTurn == null) ||
+        (previous != replay.state && replay.state == OutdoorReplayState.gap)) {
       unawaited(_voice.stopOwned(SpeechChannel.navigation));
     }
     if (_playing != null &&
@@ -700,6 +740,88 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       );
     }
   }
+
+  bool _planningGap = false;
+  Future<void> _planGap() async {
+    final replay = _replay;
+    final coordinate = replay?.nextRecordedStart;
+    if (_planningGap ||
+        _leaving ||
+        coordinate == null ||
+        replay!.state != OutdoorReplayState.gap) {
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          tr(
+            '用地圖規劃至下一個實錄路段？',
+            'Plan a map route to the next recorded section?',
+          ),
+        ),
+        content: Text(
+          tr(
+            '會暫停熟路重行，另行核對地圖步行路線；不會補寫缺口或自動更改實錄路線。返回後需要重新核對實錄位置。',
+            'Recorded replay will pause. Review a separate map walking route; it will not fill or change the recorded track. The recorded position must be checked again on return.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(tr('取消', 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(tr('規劃步行路線', 'Plan walking route')),
+          ),
+        ],
+      ),
+    );
+    if (!mounted ||
+        confirmed != true ||
+        _leaving ||
+        replay.state != OutdoorReplayState.gap ||
+        replay.nextRecordedStart != coordinate) {
+      return;
+    }
+    _planningGap = true;
+    try {
+      _pause();
+      await Future.wait([
+        setLocating(false),
+        _voice.stop(),
+        _syncVision(),
+        if (_playing != null) _stopAudio(),
+      ]);
+      if (!mounted || _leaving || !foreground) return;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => _GapMapNavigation(
+            settings: settings,
+            destination: Place(
+              provider: MapProvider.apple,
+              id: 'coordinate/gap/${replay.currentRecordedSegment}',
+              name: tr('下一個實錄路段起點', 'Next recorded section start'),
+              address: tr(
+                '獨立地圖步行路線，非實錄指引',
+                'Independent map walking route, not recorded guidance',
+              ),
+              coordinate: coordinate,
+            ),
+          ),
+        ),
+      );
+      if (mounted && !_leaving) focusGuidanceRecovery(_recoveryFocus);
+    } finally {
+      _planningGap = false;
+    }
+  }
+
+  Widget _gapPlanningButton() => OutlinedButton(
+    onPressed: _planningGap ? null : _planGap,
+    child: Text(tr('用地圖規劃至下一個實錄路段', 'Plan map route to next recorded section')),
+  );
 
   void _begin() {
     _replay ??= OutdoorReplay(_track);
@@ -913,6 +1035,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       OutdoorReplayState.ambiguous,
       OutdoorReplayState.weak,
       OutdoorReplayState.permission,
+      OutdoorReplayState.gap,
     }.contains(state);
     return GuideCameraStage(
       feedback: settings.feedbackEnabled
@@ -946,14 +1069,22 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
               onPressed: _checkingHeading ? null : _checkHeading,
               child: Text(tr('核對起步方向', 'Check start direction')),
             ),
+          if (state == OutdoorReplayState.gap &&
+              replay.nextRecordedStart != null)
+            _gapPlanningButton(),
           if (replay.canConfirmEnd)
             FilledButton(
               onPressed: _confirmEnd,
               child: Text(
-                tr(
-                  '我已核對終點，結束重行',
-                  'I have checked the endpoint. Finish replay.',
-                ),
+                replay.partial
+                    ? tr(
+                        '我已核對目前實錄終點，結束可用路段',
+                        'I have checked the recorded endpoint. Finish available sections.',
+                      )
+                    : tr(
+                        '我已核對終點，結束重行',
+                        'I have checked the endpoint. Finish replay.',
+                      ),
               ),
             ),
           if (replay.nearbyMarks.where((mark) => mark.text != null).firstOrNull
@@ -1130,7 +1261,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
           child: ListView(
             padding: const EdgeInsets.all(20),
             children: [
-              Text(outdoorDraftLabel(_track.draftReason, english)),
+              Text(outdoorTrackLabel(_track, english)),
               Text(
                 tr(
                   '${outdoorDistanceLabel(_track.distance, english)}，${_track.pointCount} 個軌跡點，${_track.marks.length} 個路標',
@@ -1236,10 +1367,15 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                   FilledButton(
                     onPressed: _confirmEnd,
                     child: Text(
-                      tr(
-                        '我已核對終點，結束重行',
-                        'I have checked the endpoint. Finish replay.',
-                      ),
+                      replay.partial
+                          ? tr(
+                              '我已核對目前實錄終點，結束可用路段',
+                              'I have checked the recorded endpoint. Finish available sections.',
+                            )
+                          : tr(
+                              '我已核對終點，結束重行',
+                              'I have checked the endpoint. Finish replay.',
+                            ),
                     ),
                   ),
                 if (state != OutdoorReplayState.arrived) ...[
@@ -1260,6 +1396,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                   OutdoorReplayState.ambiguous,
                   OutdoorReplayState.weak,
                   OutdoorReplayState.permission,
+                  OutdoorReplayState.gap,
                 }.contains(state))
                   FilledButton(
                     onPressed: _begin,
@@ -1272,6 +1409,39 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       ),
     );
   }
+}
+
+/// Separate ordinary navigation task. The recorded task remains paused; no
+/// map route is allowed to masquerade as a recorded piece.
+class _GapMapNavigation extends StatefulWidget {
+  const _GapMapNavigation({required this.settings, required this.destination});
+  final AppSettings settings;
+  final Place destination;
+  @override
+  State<_GapMapNavigation> createState() => _GapMapNavigationState();
+}
+
+class _GapMapNavigationState extends State<_GapMapNavigation> {
+  bool _active = false;
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_active,
+    child: Scaffold(
+      body: NavigationPage(
+        settings: widget.settings,
+        initialDestination: widget.destination,
+        onTaskChanged: (active) {
+          if (mounted && active != _active) setState(() => _active = active);
+        },
+        onBack: () => Navigator.of(context).pop(),
+        onFinished: () {
+          if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+            Navigator.of(context).pop();
+          }
+        },
+      ),
+    ),
+  );
 }
 
 class _ReplayOutput implements Speaker {

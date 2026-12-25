@@ -13,6 +13,34 @@ import UIKit
 import XCTest
 
 class RunnerTests: XCTestCase {
+  @MainActor func testG19RecordedOverviewHasNoInferredGapAndNoLiveLocation() throws {
+    let messenger = NavigationTestMessenger()
+    let channel = FlutterMethodChannel(name: "g19-map-test", binaryMessenger: messenger)
+    let view = OutdoorRecordingMap(frame: CGRect(x: 0, y: 0, width: 320, height: 260), channel: channel)
+    func point(_ x: Double) -> [String: Double] {
+      ["latitude": 0, "longitude": x]
+    }
+    view.update([
+      "overview": true,
+      "segments": [[point(0), point(0.001)], [point(0.005), point(0.006)]],
+      "marks": [
+        ["latitude": 0.0, "longitude": 0.0, "label": "start", "role": "start"],
+        ["latitude": 0.0, "longitude": 0.001, "label": "gap left", "role": "gap"],
+        ["latitude": 0.0, "longitude": 0.005, "label": "gap right", "role": "gap"],
+      ],
+    ])
+    let map = try XCTUnwrap(view.view() as? MKMapView)
+    let lines = map.overlays.compactMap { $0 as? MKPolyline }
+    XCTAssertEqual(lines.count, 2)
+    XCTAssertTrue(lines.allSatisfy { $0.pointCount == 2 })
+    XCTAssertFalse(map.showsUserLocation)
+    XCTAssertTrue(map.isZoomEnabled)
+    XCTAssertTrue(map.isScrollEnabled)
+    XCTAssertEqual(map.annotations.compactMap { $0.title ?? nil }.count, 3)
+    XCTAssertEqual(lines[0].coordinate.longitude, 0.0005, accuracy: 0.0001)
+    XCTAssertEqual(lines[1].coordinate.longitude, 0.0055, accuracy: 0.0001)
+  }
+
   func testOfflineSyntheticLandmarkRepeatedAppearanceDistances() throws {
     let sign = RouteLandmarkProbe.fixtureJPEG()
     let format = UIGraphicsImageRendererFormat(); format.scale = 1

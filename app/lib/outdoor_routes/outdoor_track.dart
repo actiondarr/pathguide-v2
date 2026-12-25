@@ -3,9 +3,13 @@ import 'dart:math' as math;
 import '../navigation/navigation_models.dart';
 import '../route_memory/route_media.dart';
 import '../route_memory/route_package.dart' show RoutePoint;
+import 'outdoor_gap_repair.dart' show OutdoorGapJoin;
 
 const outdoorFixAge = Duration(seconds: 5);
 const outdoorRecordingLoss = Duration(seconds: 20);
+// Short weak observations do not condemn a previously recorded segment.
+const outdoorRecordingBridgeTime = Duration(seconds: 8);
+const outdoorRecordingBridgeDistance = 8.0;
 const outdoorReplayLoss = Duration(seconds: 8);
 const outdoorAccuracy = 15.0;
 const outdoorStartNoteRadius = 5.0;
@@ -142,7 +146,9 @@ class OutdoorTrack {
     required this.elapsed,
     required this.hasGap,
     required this.atCapacity,
-  }) : segments = List.unmodifiable(
+    Iterable<OutdoorGapJoin> gapRepairs = const [],
+  }) : gapRepairs = List.unmodifiable(gapRepairs),
+       segments = List.unmodifiable(
          segments.map(List<OutdoorPoint>.unmodifiable),
        ),
        marks = List.unmodifiable(marks),
@@ -159,6 +165,37 @@ class OutdoorTrack {
   final List<OutdoorSpeed> speeds;
   final Duration elapsed;
   final bool hasGap, atCapacity;
+  // Actual new recordings are appended chronologically. This explicit traversal
+  // metadata places each optional bridge between its original neighbours
+  // without changing any GPS timestamp, mark index or original polyline.
+  final List<OutdoorGapJoin> gapRepairs;
+  int get originalSegmentCount => segments.length - gapRepairs.length;
+  List<int> get traversalSegmentIndices => [
+    for (var i = 0; i < originalSegmentCount; i++) ...[
+      i,
+      for (final repair in gapRepairs.where((r) => r.leftSegment == i))
+        repair.bridgeSegment,
+    ],
+  ];
+
+  bool hasVerifiedTraversalJoin(int from, int to) => gapRepairs.any(
+    (r) =>
+        (from == r.leftSegment && to == r.bridgeSegment) ||
+        (from == r.bridgeSegment && to == r.rightSegment),
+  );
+
+  DateTime? get latestObservationTime {
+    DateTime? latest;
+    for (final time in [
+      for (final segment in segments) segment.last.time,
+      for (final mark in marks) mark.point.time,
+      for (final speed in speeds) speed.time,
+      for (final repair in gapRepairs) repair.endWitnesses.last.time,
+    ]) {
+      if (latest == null || time.isAfter(latest)) latest = time;
+    }
+    return latest;
+  }
 
   // A mark can still point to vertex zero while the recorder is waiting for
   // enough evidence to append a second vertex. Check its actual location too.
@@ -179,6 +216,20 @@ class OutdoorTrack {
       marks.fold(0, (sum, m) => sum + (m.audio?.bytes.length ?? 0));
   int get encodedAudioLength =>
       marks.fold(0, (sum, m) => sum + (m.audio?.encoded.length ?? 0));
+
+  // Completeness is deliberately separate from whether a confirmed portion
+  // can be replayed. Legacy encrypted drafts remain readable without migration.
+  static const minimumReplaySegmentDistance = 12.0;
+  List<int> get replayableSegmentIndices => [
+    for (final i in traversalSegmentIndices)
+      if (segments[i].length >= 2 &&
+          outdoorDistance(segments[i]) >= minimumReplaySegmentDistance)
+        i,
+  ];
+  bool get replayable =>
+      draftReason == null ||
+      (hasGap || atCapacity) && replayableSegmentIndices.isNotEmpty;
+  bool get partiallyReplayable => draftReason != null && replayable;
 
   OutdoorDraftReason? get draftReason {
     if (atCapacity) return OutdoorDraftReason.capacity;
@@ -209,6 +260,9 @@ class OutdoorTrack {
       elapsed: Duration(milliseconds: data['durationMs'] as int),
       hasGap: data['hasGap'] as bool,
       atCapacity: data['atCapacity'] as bool,
+      gapRepairs: ((data['gapRepairs'] as List?) ?? const []).map(
+        (r) => OutdoorGapJoin.fromMap(r as Map),
+      ),
     );
     final savedDistance = (data['distanceMetres'] as num).toDouble();
     if (!savedDistance.isFinite ||
@@ -231,6 +285,8 @@ class OutdoorTrack {
     'distanceMetres': distance,
     'hasGap': hasGap,
     'atCapacity': atCapacity,
+    if (gapRepairs.isNotEmpty)
+      'gapRepairs': gapRepairs.map((r) => r.toMap()).toList(),
   };
 
   void validate() {
@@ -251,6 +307,23 @@ class OutdoorTrack {
           throw const FormatException('Invalid outdoor point');
         }
         previous = point;
+      }
+    }
+    if (gapRepairs.isNotEmpty) {
+      if (!hasGap ||
+          originalSegmentCount < 2 ||
+          gapRepairs.map((r) => r.leftSegment).toSet().length !=
+              gapRepairs.length ||
+          gapRepairs.map((r) => r.bridgeSegment).toSet().length !=
+              gapRepairs.length ||
+          gapRepairs.any(
+            (r) =>
+                r.leftSegment < 0 ||
+                r.rightSegment >= originalSegmentCount ||
+                r.bridgeSegment < originalSegmentCount ||
+                !r.validFor(segments),
+          )) {
+        throw const FormatException('Invalid gap repair evidence');
       }
     }
     for (final mark in marks) {

@@ -46,6 +46,7 @@ class OutdoorRecorder {
 
   static bool canResumeDraft(OutdoorTrack track) =>
       track.draftReason != null &&
+      track.gapRepairs.isEmpty &&
       !track.atCapacity &&
       track.segments.isNotEmpty &&
       track.segments.last.isNotEmpty &&
@@ -62,6 +63,9 @@ class OutdoorRecorder {
   int _points = 0, _audioBytes = 0;
   double _distance = 0;
   bool _split = true, _hasGap = false;
+  // Weak data is not yet a gap; keep the last accepted fix until a bounded
+  // recovery proves continuity or a real interruption is established.
+  bool _recoveringWeak = false;
   OutdoorRecordingState _state = OutdoorRecordingState.waiting;
   OutdoorPoint? _lastFix, _candidate;
   OutdoorPoint? _pauseAnchor, _resumeCandidate;
@@ -75,8 +79,10 @@ class OutdoorRecorder {
   OutdoorRecordingState get state => _state;
   double get distance => _distance;
   double? get speed => _speed;
-  double? get accuracy => _lastFix?.accuracy;
-  OutdoorPoint? get currentPosition => _lastFix;
+  // A preserved last observation is recovery evidence, not live position.
+  OutdoorPoint? get currentPosition =>
+      _state == OutdoorRecordingState.recording ? _lastFix : null;
+  double? get accuracy => currentPosition?.accuracy;
   Iterable<Iterable<Coordinate>> get recordedSegments =>
       _segments.map((segment) => segment.map((point) => point.coordinate));
   Iterable<OutdoorMark> get marks => _marks;
@@ -111,7 +117,6 @@ class OutdoorRecorder {
       final last = _lastFix;
       _pauseAnchor =
           last != null &&
-              !_hasGap &&
               last.accuracy <= _resumeAccuracy &&
               now - _lastFixAt! <= outdoorFixAge
           ? last
@@ -187,6 +192,10 @@ class OutdoorRecorder {
 
   void unavailable({required bool permission}) {
     if (manuallyPaused || atCapacity) return;
+    if (!permission && !checkingResume && _lastFix != null) {
+      _weakObservation();
+      return;
+    }
     final failure = checkingResume
         ? OutdoorRecordingState.resumeFailed
         : OutdoorRecordingState.weak;
@@ -196,8 +205,17 @@ class OutdoorRecorder {
     );
   }
 
+  void _weakObservation() {
+    _recoveringWeak = true;
+    _candidate = null;
+    _speed = null;
+    _stillFixes = 0;
+    _state = OutdoorRecordingState.weak;
+  }
+
   void _interrupt(OutdoorRecordingState state, {bool hasGap = true}) {
     _hasGap |= hasGap && _points > 0;
+    _recoveringWeak = false;
     _state = state;
     _split = true;
     _lastFix = _candidate = _resumeCandidate = null;
@@ -211,7 +229,14 @@ class OutdoorRecorder {
       _interrupt(OutdoorRecordingState.resumeFailed, hasGap: false);
     }
     final last = _lastFixAt;
-    if (last != null && now - last >= outdoorRecordingLoss) {
+    // The same continuity limit used when the next sample arrives must be
+    // visible during recording, not discovered only when the user finishes.
+    if (last != null &&
+        ((_points > 1 || _recoveringWeak)
+            ? now - last > outdoorRecordingBridgeTime
+            : now - last >= outdoorRecordingLoss)) {
+      // A single initial vertex may still receive co-located setup notes
+      // under the original 20 s timeout; it never forms a replayable route.
       _interrupt(OutdoorRecordingState.weak);
     }
   }
@@ -237,7 +262,11 @@ class OutdoorRecorder {
         _resumeCandidate = null;
         return;
       }
-      _interrupt(OutdoorRecordingState.weak);
+      if (_lastFix != null) {
+        _weakObservation();
+      } else {
+        _interrupt(OutdoorRecordingState.weak);
+      }
       return;
     }
 
@@ -246,9 +275,28 @@ class OutdoorRecorder {
       return;
     }
 
-    if (_lastFix != null &&
-        sample.difference(_lastFix!.time) > outdoorReplayLoss) {
-      _interrupt(OutdoorRecordingState.weak);
+    if (_lastFix case final prior?) {
+      final elapsed = sample.difference(prior.time);
+      final moved = prior.coordinate.distanceTo(fix.coordinate);
+      // A short, bounded interruption may be treated like ordinary GPS
+      // sampling, not filled with artificial points. A larger unknown span
+      // is kept separate, even when the next fix is accurate.
+      final anchor = _segments.last.last;
+      final before = anchor.coordinate.distanceTo(prior.coordinate);
+      final uncertainTurn =
+          _recoveringWeak &&
+          before >= 4 &&
+          moved >= 4 &&
+          outdoorTurn(
+                outdoorBearing(anchor.coordinate, prior.coordinate),
+                outdoorBearing(prior.coordinate, fix.coordinate),
+              ).abs() >
+              60;
+      if (elapsed > outdoorRecordingBridgeTime ||
+          (_recoveringWeak && moved > outdoorRecordingBridgeDistance) ||
+          uncertainTurn) {
+        _interrupt(OutdoorRecordingState.weak);
+      }
     }
     final previous = _lastFix;
     final displacement = previous?.coordinate.distanceTo(fix.coordinate) ?? 0;
@@ -279,6 +327,7 @@ class OutdoorRecorder {
         ? speed
         : null;
     final point = OutdoorPoint.fromFix(fix, _speed);
+    _recoveringWeak = false;
     _lastFix = point;
     _lastFixAt = now - Duration(milliseconds: math.max(0, age.inMilliseconds));
     _state = OutdoorRecordingState.recording;
@@ -449,6 +498,8 @@ class OutdoorRecorder {
 
   OutdoorTrack finish(Duration now) {
     tick(now);
+    // A recording ending while quality is unresolved has an unknown tail.
+    if (_recoveringWeak) _interrupt(OutdoorRecordingState.weak);
     return OutdoorTrack(
       segments: _segments,
       marks: _marks,

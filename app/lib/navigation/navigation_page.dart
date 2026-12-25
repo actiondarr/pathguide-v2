@@ -74,7 +74,9 @@ class NavigationPage extends StatefulWidget {
     this.onRecordedRoutes,
     this.onFinished,
     this.openOutdoorStore,
+    this.initialDestination,
   });
+  final Place? initialDestination;
   final VoidCallback? onBack, onRecordedRoutes, onFinished;
   final Future<OutdoorRouteStore> Function()? openOutdoorStore;
   final Future<MallPlan?> Function()? chooseIndoor;
@@ -512,7 +514,19 @@ class _NavigationPageState extends State<NavigationPage>
     _nav.addListener(_changed);
     widget.settings.addListener(_settingsChanged);
     _syncRecognition();
-    unawaited(_nav.initialize());
+    unawaited(_initializeDestination());
+  }
+
+  Future<void> _initializeDestination() async {
+    await _nav.initialize();
+    final initial = widget.initialDestination;
+    if (mounted &&
+        _foreground &&
+        initial != null &&
+        _nav.destination == null &&
+        _nav.state == NavigationState.idle) {
+      await _nav.select(initial);
+    }
   }
 
   String? _cameraNotice;
@@ -1041,7 +1055,15 @@ class _NavigationPageState extends State<NavigationPage>
                   '已另存熟路，仍待實地驗證。',
                   'Familiar walk saved. Field verification pending.',
                 )
-              : _text('已另存草稿，唔可以重行。', 'Saved as draft. Replay unavailable.'),
+              : result == 'partial'
+              ? _text(
+                  '已另存可用實錄路段，缺口可選擇補錄。',
+                  'Recorded sections saved for replay; gap repair is optional.',
+                )
+              : _text(
+                  '已另存草稿，未有足夠實錄路段重行。',
+                  'Saved with insufficient recorded evidence for replay.',
+                ),
         );
       }
     } finally {

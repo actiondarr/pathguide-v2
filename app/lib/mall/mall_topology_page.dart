@@ -1,0 +1,448 @@
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+
+import '../settings/app_settings.dart';
+import 'mall_map.dart';
+import 'mall_widgets.dart';
+
+/// Read-only projection of the actual recorded graph. Node placement is simply
+/// for legibility: saved nodes have no measured indoor coordinates. A pair of
+/// connected walking edges need not have a recorded turn between them.
+class MallTopologyPage extends StatelessWidget {
+  const MallTopologyPage({
+    super.key,
+    required this.map,
+    required this.settings,
+  });
+
+  final MallMap map;
+  final AppSettings settings;
+
+  String t(String zh, String en) => mallText(settings, zh, en);
+
+  String _position(MallNode node) =>
+      '${map.floors[node.floorId]!.label} · ${node.name}';
+
+  List<String> _tags(MallNode node) {
+    final starts = map.starts.values.where((s) => s.nodeId == node.id);
+    final shops = map.shops.values.where(
+      (shop) =>
+          shop.entrances.keys.any((id) => map.segments[id]!.toId == node.id),
+    );
+    final waits = map.lifts.values.where(
+      (lift) => map.anchorNode(lift.waitId)?.id == node.id,
+    );
+    final exits = map.lifts.values.where(
+      (lift) =>
+          lift.exitId != null && map.starts[lift.exitId]?.nodeId == node.id,
+    );
+    final junction =
+        map.segments.values.where((edge) => edge.fromId == node.id).length > 1;
+    return [
+      if (starts.isNotEmpty) t('起點', 'Start'),
+      if (junction) t('分叉', 'Junction'),
+      for (final shop in shops) '${t('店舖', 'Shop')}: ${shop.name}',
+      for (final lift in waits)
+        '${t('候𨋢', 'Lift wait')} ${lift.group}'
+            '${lift.exitId == null ? t('（未配對）', ' (unpaired)') : ''}',
+      for (final lift in exits) '${t('出𨋢', 'Lift exit')} ${lift.group}',
+      if (map.unfinished.keys.any((id) => map.anchorNode(id)?.id == node.id))
+        t('有待補錄', 'Unfinished recording'),
+    ];
+  }
+
+  Widget _heading(String label) =>
+      Semantics(header: true, child: Text(label, textAlign: TextAlign.start));
+
+  String _incoming(String id) {
+    final start = map.starts[id];
+    final edge = map.segments[id];
+    if (start != null) {
+      return t('起點面向 ${start.facing}', 'Start facing ${start.facing}');
+    }
+    return t(
+      '由 ${map.nodes[edge!.fromId]!.name} 行近',
+      'Approaching from ${map.nodes[edge.fromId]!.name}',
+    );
+  }
+
+  Widget _floor(BuildContext context, MallFloor floor) {
+    final nodes = map.nodes.values
+        .where((node) => node.floorId == floor.id)
+        .toList(growable: false);
+    final edges = map.segments.values
+        .where((edge) => map.nodes[edge.fromId]!.floorId == floor.id)
+        .toList(growable: false);
+    final turns = map.turns.entries.where(
+      (turn) => map.anchorNode(turn.key.incomingId)?.floorId == floor.id,
+    );
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Semantics(
+              header: true,
+              child: Text(
+                floor.label,
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+            ),
+            Text(
+              t(
+                '${nodes.length} 個已錄位置 · ${edges.length} 個定向路段',
+                '${nodes.length} recorded locations · ${edges.length} directed passages',
+              ),
+            ),
+            const SizedBox(height: 10),
+            if (nodes.isEmpty)
+              Text(t('本層未有記錄位置。', 'No recorded locations on this floor.'))
+            else
+              _FloorDiagram(
+                nodes: nodes,
+                edges: edges,
+                starts: map.starts.values.map((start) => start.nodeId).toSet(),
+                tags: {for (final node in nodes) node.id: _tags(node)},
+                openLabel: t('實線箭嘴：已錄路段', 'Solid arrows: recorded'),
+                closedLabel: t('虛線箭嘴：已封閉', 'Dashed arrows: closed'),
+                zoomLabel: t(
+                  '雙指放大，拖動查看。',
+                  'Pinch to zoom and drag to explore.',
+                ),
+              ),
+            const SizedBox(height: 12),
+            _heading(t('已錄位置', 'Recorded locations')),
+            for (final node in nodes)
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(node.name),
+                subtitle: _tags(node).isEmpty
+                    ? null
+                    : Text(_tags(node).join(' · ')),
+              ),
+            _heading(t('定向路段', 'Directed passages')),
+            if (edges.isEmpty) Text(t('未有已錄路段。', 'No recorded passages.')),
+            for (final edge in edges)
+              ListTile(
+                key: ValueKey('mall-topology-passage-${edge.id}'),
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  t(
+                    '${map.nodes[edge.fromId]!.name} → ${map.nodes[edge.toId]!.name}',
+                    '${map.nodes[edge.fromId]!.name} to ${map.nodes[edge.toId]!.name}',
+                  ),
+                ),
+                subtitle: Text(
+                  edge.blocked
+                      ? t('已封閉，唔可通行', 'Closed; not usable')
+                      : t('已錄，箭嘴代表記錄方向', 'Recorded in this direction'),
+                ),
+              ),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: Text(t('已記錄面向及轉向', 'Recorded facings and turns')),
+              children: [
+                for (final start in map.starts.values.where(
+                  (start) => map.nodes[start.nodeId]!.floorId == floor.id,
+                ))
+                  ListTile(
+                    title: Text(map.nodes[start.nodeId]!.name),
+                    subtitle: Text(
+                      t('面向 ${start.facing}', 'Facing ${start.facing}'),
+                    ),
+                  ),
+                for (final turn in turns)
+                  ListTile(
+                    title: Text(map.anchorNode(turn.key.incomingId)!.name),
+                    subtitle: Text(
+                      '${_incoming(turn.key.incomingId)} · '
+                      '${mallDirection(settings, turn.value)} → '
+                      '${map.nodes[map.segments[turn.key.outgoingId]!.toId]!.name}',
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: Text(t('路網示意圖', 'Recorded topology'))),
+    body: SafeArea(
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Semantics(
+            header: true,
+            child: Text(
+              map.name,
+              style: Theme.of(context).textTheme.headlineSmall,
+            ),
+          ),
+          Text(
+            t(
+              '只顯示已錄位置及連接。此圖並非實際平面圖，唔代表真實距離、方向或可行路線；未錄轉向唔會自動連接。',
+              'Only recorded locations and connections are shown. This is a schematic, not a physical floor plan or evidence of distance, bearing or traversability. Unrecorded turns are not implied.',
+            ),
+          ),
+          if (map.lifts.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            _heading(t('跨樓層升降機連接', 'Cross-floor lift links')),
+            for (final lift in map.lifts.values)
+              ListTile(
+                key: ValueKey('mall-topology-lift-${lift.waitId}'),
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.elevator_outlined),
+                title: Text('${t('升降機', 'Lift')} ${lift.group}'),
+                subtitle: Text(
+                  lift.exitId == null
+                      ? t(
+                          '${_position(map.anchorNode(lift.waitId)!)} · 未配對出口（唔可作跨層導航）',
+                          '${_position(map.anchorNode(lift.waitId)!)} · No paired exit (not usable across floors)',
+                        )
+                      : t(
+                          '${_position(map.anchorNode(lift.waitId)!)} → ${_position(map.anchorNode(lift.exitId!)!)} · 樓層標示 ${lift.floorSign}',
+                          '${_position(map.anchorNode(lift.waitId)!)} to ${_position(map.anchorNode(lift.exitId!)!)} · Floor sign ${lift.floorSign}',
+                        ),
+                ),
+              ),
+          ],
+          for (final floor in map.floors.values) _floor(context, floor),
+        ],
+      ),
+    ),
+  );
+}
+
+/// Deterministic breadth-first rows with separate columns for each recorded
+/// location. No positional information is inferred from this drawing.
+class _FloorDiagram extends StatelessWidget {
+  const _FloorDiagram({
+    required this.nodes,
+    required this.edges,
+    required this.starts,
+    required this.tags,
+    required this.openLabel,
+    required this.closedLabel,
+    required this.zoomLabel,
+  });
+
+  final List<MallNode> nodes;
+  final List<MallSegment> edges;
+  final Set<String> starts;
+  final Map<String, List<String>> tags;
+  final String openLabel, closedLabel, zoomLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final rank = <String, int>{};
+    void traverse(Iterable<String> seeds) {
+      final queue = <String>[];
+      for (final id in seeds) {
+        if (!rank.containsKey(id)) {
+          rank[id] = 0;
+          queue.add(id);
+        }
+      }
+      for (var i = 0; i < queue.length; i++) {
+        final id = queue[i];
+        for (final edge in edges.where((edge) => edge.fromId == id)) {
+          if (!rank.containsKey(edge.toId)) {
+            rank[edge.toId] = rank[id]! + 1;
+            queue.add(edge.toId);
+          }
+        }
+      }
+    }
+
+    traverse(
+      nodes.where((node) => starts.contains(node.id)).map((node) => node.id),
+    );
+    for (final node in nodes) {
+      if (!rank.containsKey(node.id)) traverse([node.id]);
+    }
+    const cardWidth = 144.0;
+    const cardHeight = 96.0;
+    const stepX = 174.0;
+    const stepY = 132.0;
+    const inset = 12.0;
+    final rowCounts = <int, int>{};
+    final boxes = <String, Rect>{};
+    for (final node in nodes) {
+      final column = rank[node.id]!;
+      final row = rowCounts.update(
+        column,
+        (value) => value + 1,
+        ifAbsent: () => 0,
+      );
+      boxes[node.id] = Rect.fromLTWH(
+        inset + row * stepX,
+        inset + column * stepY,
+        cardWidth,
+        cardHeight,
+      );
+    }
+    final width = boxes.values.map((r) => r.right).reduce(math.max) + inset;
+    final height = boxes.values.map((r) => r.bottom).reduce(math.max) + inset;
+    final color = Theme.of(context).colorScheme;
+    // Accessible readout is provided directly below the diagram, as a list of
+    // actual nodes, edges and directions; the drawing creates no duplicate stops.
+    return ExcludeSemantics(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(openLabel, style: TextStyle(color: color.primary)),
+          Text(closedLabel, style: TextStyle(color: color.error)),
+          Text(zoomLabel, style: Theme.of(context).textTheme.bodySmall),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final fit = math.min(1.0, constraints.maxWidth / width);
+              return SizedBox(
+                width: constraints.maxWidth,
+                height: math.min(360.0, height * fit),
+                child: MediaQuery.withClampedTextScaling(
+                  maxScaleFactor: 1,
+                  child: InteractiveViewer(
+                    minScale: 1,
+                    maxScale: 8,
+                    child: FittedBox(
+                      fit: BoxFit.contain,
+                      alignment: Alignment.topLeft,
+                      child: SizedBox(
+                        width: width,
+                        height: height,
+                        child: Stack(
+                          children: [
+                            Positioned.fill(
+                              child: CustomPaint(
+                                painter: _TopologyArrows(
+                                  edges: edges,
+                                  boxes: boxes,
+                                  open: color.primary,
+                                  closed: color.error,
+                                ),
+                              ),
+                            ),
+                            for (final node in nodes)
+                              Positioned.fromRect(
+                                rect: boxes[node.id]!,
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    color: color.surfaceContainerHighest,
+                                    border: Border.all(color: color.outline),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(7),
+                                    child: Column(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          node.name,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 14,
+                                          ),
+                                        ),
+                                        Text(
+                                          tags[node.id]!.join(' · '),
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(fontSize: 11),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TopologyArrows extends CustomPainter {
+  const _TopologyArrows({
+    required this.edges,
+    required this.boxes,
+    required this.open,
+    required this.closed,
+  });
+
+  final List<MallSegment> edges;
+  final Map<String, Rect> boxes;
+  final Color open, closed;
+
+  Offset _border(Rect rect, Offset vector) {
+    final factor = math.min(
+      vector.dx == 0 ? double.infinity : rect.width / (2 * vector.dx.abs()),
+      vector.dy == 0 ? double.infinity : rect.height / (2 * vector.dy.abs()),
+    );
+    return rect.center + vector * factor;
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (final edge in edges) {
+      final from = boxes[edge.fromId]!;
+      final to = boxes[edge.toId]!;
+      final vector = to.center - from.center;
+      final length = vector.distance;
+      if (length == 0) continue;
+      final unit = vector / length;
+      final tangent = Offset(-unit.dy, unit.dx);
+      final reciprocal = edges.any(
+        (other) => other.fromId == edge.toId && other.toId == edge.fromId,
+      );
+      final displacement = reciprocal ? tangent * 7 : Offset.zero;
+      final begin = _border(from, vector) + displacement;
+      final end = _border(to, -vector) + displacement - unit * 2;
+      final paint = Paint()
+        ..color = edge.blocked ? closed : open
+        ..strokeWidth = 2.5
+        ..style = PaintingStyle.stroke;
+      if (edge.blocked) {
+        final span = (end - begin).distance;
+        for (var step = 0.0; step < span; step += 11) {
+          canvas.drawLine(
+            begin + unit * step,
+            begin + unit * math.min(step + 6, span),
+            paint,
+          );
+        }
+      } else {
+        canvas.drawLine(begin, end, paint);
+      }
+      canvas.drawLine(end, end - unit * 10 + tangent * 5, paint);
+      canvas.drawLine(end, end - unit * 10 - tangent * 5, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_TopologyArrows oldDelegate) =>
+      oldDelegate.edges != edges ||
+      oldDelegate.boxes != boxes ||
+      oldDelegate.open != open ||
+      oldDelegate.closed != closed;
+}

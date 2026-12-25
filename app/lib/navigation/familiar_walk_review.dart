@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../outdoor_routes/outdoor_route_page_state.dart';
+import '../outdoor_routes/outdoor_route_overview.dart';
 import '../outdoor_routes/outdoor_route_store.dart';
 import '../outdoor_routes/outdoor_track.dart';
 
@@ -51,7 +52,13 @@ class _FamiliarWalkReviewState extends State<FamiliarWalkReview> {
       final store = await widget.openStore();
       final saved = await store.save(_id, name, widget.track);
       if (mounted) {
-        Navigator.of(context).pop(saved.published ? 'ready' : 'draft');
+        Navigator.of(context).pop(
+          saved.document.outdoor?.partiallyReplayable == true
+              ? 'partial'
+              : saved.published
+              ? 'ready'
+              : 'draft',
+        );
       }
     } catch (_) {
       if (mounted) {
@@ -88,13 +95,23 @@ class _FamiliarWalkReviewState extends State<FamiliarWalkReview> {
               ),
             ),
             const SizedBox(height: 8),
-            Text(outdoorDraftLabel(track.draftReason, widget.english)),
-            Text(
-              t(
-                '${track.distance.round()} 米 · ${track.pointCount} 個軌跡點 · ${track.segments.length} 段 · ${track.marks.length} 個路標',
-                '${track.distance.round()} metres · ${track.pointCount} points · ${track.segments.length} segments · ${track.marks.length} landmarks',
+            Text(outdoorTrackLabel(track, widget.english)),
+            const SizedBox(height: 12),
+            SizedBox(
+              width: 360,
+              child: OutdoorRouteOverview(
+                track: track,
+                english: widget.english,
               ),
             ),
+            if (track.partiallyReplayable)
+              Text(
+                t(
+                  '可保存已錄路段，補錄缺段屬自選。',
+                  'Recorded segments can be saved; repairing missing sections is optional.',
+                ),
+              ),
+            const SizedBox(height: 12),
             for (final mark in track.marks)
               Text(mark.text ?? t('錄音路標', 'Audio landmark')),
             TextField(
@@ -117,7 +134,7 @@ class _FamiliarWalkReviewState extends State<FamiliarWalkReview> {
             child: Text(
               _saving
                   ? t('保存中', 'Saving')
-                  : track.draftReason == null
+                  : track.replayable
                   ? t('另存熟路', 'Save familiar walk')
                   : t('另存草稿', 'Save as draft'),
             ),

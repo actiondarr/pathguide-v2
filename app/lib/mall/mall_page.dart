@@ -11,6 +11,7 @@ import 'mall_map.dart';
 import 'mall_record_page.dart';
 import 'mall_recording.dart';
 import 'mall_store.dart';
+import 'mall_topology_page.dart';
 import 'mall_widgets.dart';
 
 /// In-memory selection for one outdoor trip. No camera data or GPS coordinates.
@@ -305,6 +306,36 @@ class _MallPageState extends State<MallPage> {
     }
   }
 
+  Future<void> _previewTopology(
+    MallStore store,
+    RouteLibraryEntry entry,
+  ) async {
+    if (_opening || entry.problem != null) return;
+    setState(() {
+      _opening = true;
+      _notice = null;
+    });
+    try {
+      final saved = await store.read(entry);
+      if (!mounted) return;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) =>
+              MallTopologyPage(map: saved.map, settings: widget.settings),
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        _notice = t(
+          '未能核對呢個商場嘅路網預覽。',
+          'Could not verify the recorded mall map for preview.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _opening = false);
+    }
+  }
+
   Widget _handoffNotice(String next) => Semantics(
     liveRegion: true,
     child: Text(
@@ -467,10 +498,28 @@ class _MallPageState extends State<MallPage> {
                   subtitle: entry.problem == null
                       ? null
                       : Text(t('資料未能核對', 'Map could not be verified')),
-                  trailing: const Icon(Icons.chevron_right),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: t(
+                          '查看 ${entry.name} 路網示意圖',
+                          'Preview ${entry.name} recorded map',
+                        ),
+                        onPressed: !_opening && entry.problem == null
+                            ? () => _previewTopology(store, entry)
+                            : null,
+                        icon: const Icon(Icons.account_tree_outlined),
+                      ),
+                      const Icon(Icons.chevron_right),
+                    ],
+                  ),
                   enabled: !_opening && entry.problem == null,
-                  onTap: entry.problem == null
+                  onTap: !_opening && entry.problem == null
                       ? () => _open(store, entry)
+                      : null,
+                  onLongPress: !_opening && entry.problem == null
+                      ? () => _previewTopology(store, entry)
                       : null,
                 ),
               if (!widget.planning &&
