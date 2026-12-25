@@ -134,6 +134,7 @@ class _AppShellState extends State<AppShell> {
 
   void _openOutdoorLibrary({
     OutdoorRouteListMode mode = OutdoorRouteListMode.ready,
+    bool startFavoritesImmediately = false,
   }) => Navigator.of(context).push<void>(
     MaterialPageRoute(
       builder: (_) => Scaffold(
@@ -154,6 +155,7 @@ class _AppShellState extends State<AppShell> {
                 settings: widget.settings,
                 showHeading: false,
                 mode: mode,
+                startFavoritesImmediately: startFavoritesImmediately,
                 onFinished: _finishAndGoHome,
               ),
             ],
@@ -272,7 +274,9 @@ class _AppShellState extends State<AppShell> {
     AppSection.navigation => NavigationHubPage(
       settings: widget.settings,
       onOutdoor: () => _select(AppSection.outdoor),
-      onFamiliar: _outdoorTracksSupported ? () => _openOutdoorLibrary() : null,
+      onFamiliar: _outdoorTracksSupported
+          ? () => _openOutdoorLibrary(startFavoritesImmediately: true)
+          : null,
       onIndoor: _outdoorTracksSupported ? _openIndoorNavigation : null,
       onManage: _outdoorTracksSupported ? _openRouteManagement : null,
       onBack: () => _select(AppSection.home),

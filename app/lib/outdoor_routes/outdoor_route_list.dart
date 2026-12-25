@@ -20,6 +20,7 @@ class OutdoorRouteList extends StatefulWidget {
     this.showHeading = true,
     this.openStore,
     this.replayBuilder,
+    this.startFavoritesImmediately = false,
     this.onFinished,
     this.mode = OutdoorRouteListMode.all,
   });
@@ -27,7 +28,8 @@ class OutdoorRouteList extends StatefulWidget {
   final OutdoorRouteListMode mode;
   final VoidCallback? onFinished;
   final bool showHeading;
-  final Widget Function(RouteSnapshot)? replayBuilder;
+  final Widget Function(RouteSnapshot, bool startImmediately)? replayBuilder;
+  final bool startFavoritesImmediately;
   final Future<OutdoorRouteStore> Function()? openStore;
 
   @override
@@ -140,6 +142,12 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
 
   bool _favorite(RouteLibraryEntry entry) =>
       widget.settings.outdoorRouteFavorites.contains(entry.id);
+
+  bool _quickStart(RouteLibraryEntry entry) =>
+      widget.startFavoritesImmediately &&
+      widget.mode == OutdoorRouteListMode.ready &&
+      _eligible(entry) &&
+      _favorite(entry);
 
   bool _recent(RouteLibraryEntry entry) =>
       widget.settings.outdoorRouteRecent.contains(entry.id);
@@ -302,13 +310,19 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
           return;
         }
       }
+      final startImmediately =
+          _quickStart(entry) &&
+          outdoor != null &&
+          ((snapshot.published && outdoor.draftReason == null) ||
+              outdoor.partiallyReplayable);
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
           builder: (_) =>
-              widget.replayBuilder?.call(snapshot) ??
+              widget.replayBuilder?.call(snapshot, startImmediately) ??
               OutdoorReplayPage(
                 settings: widget.settings,
                 snapshot: snapshot,
+                startImmediately: startImmediately,
                 onFinished: widget.onFinished,
               ),
         ),
@@ -445,6 +459,8 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
                   [
                     if (_eligible(entry) && _favorite(entry))
                       tr('已收藏', 'Favourite'),
+                    if (_quickStart(entry))
+                      tr('點按開始核對起點', 'Tap to check start and begin'),
                     if (_eligible(entry) && _recent(entry))
                       tr('曾完成重行', 'Previously completed'),
                     _blocked(entry)

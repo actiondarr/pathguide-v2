@@ -48,12 +48,14 @@ class OutdoorReplayPage extends OutdoorRoutePage {
     this.visionFactory,
     this.preview,
     this.onFinished,
+    this.startImmediately = false,
   });
 
   final RouteSnapshot snapshot;
   final VisionSource Function()? visionFactory;
   final Widget? preview;
   final VoidCallback? onFinished;
+  final bool startImmediately;
 
   @override
   State<OutdoorReplayPage> createState() => _OutdoorReplayPageState();
@@ -191,6 +193,11 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   bool _leaving = false;
   bool _confirmingExit = false;
   bool _exitInterrupted = false;
+  bool _selectionAnnouncementPending = false;
+  String get _selectionIntro => tr(
+    "已選擇熟路「${widget.snapshot.displayName}」。",
+    'Selected recorded walk "${widget.snapshot.displayName}".',
+  );
   bool get _recognize => settings.navigationRecognition;
   bool _sceneStarting = false, _sceneRequested = false;
   String? _fallbackAnnouncement;
@@ -234,6 +241,19 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   void initState() {
     super.initState();
     settings.addListener(_settingsChanged);
+    // The user explicitly tapped a usable favourite, not the hub itself.
+    if (widget.startImmediately) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            foreground &&
+            !_leaving &&
+            _published &&
+            _replay == null) {
+          _selectionAnnouncementPending = true;
+          _begin();
+        }
+      });
+    }
   }
 
   void _refresh() {
@@ -490,6 +510,9 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
 
   Future<void> _output(String text) async {
     if (!mounted || !foreground || _leaving || _confirmingExit) return;
+    if (_selectionAnnouncementPending && text.startsWith(_selectionIntro)) {
+      _selectionAnnouncementPending = false;
+    }
     if (MediaQuery.accessibleNavigationOf(context)) {
       _voice.protectScreenReaderCue(text);
     }
@@ -726,6 +749,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     final newMarks = replay.takeNewMarks();
     final turn = replay.nextTurn;
     final message = [
+      if (_selectionAnnouncementPending) _selectionIntro,
       if (announce || previous != replay.state) _status(replay.state),
       if (turn != null &&
           (previousTurn == null || previousTurn.left != turn.left))

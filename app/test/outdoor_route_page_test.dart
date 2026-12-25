@@ -727,19 +727,23 @@ void main() {
               body: OutdoorRouteList(
                 settings: settings,
                 openStore: () async => store,
-                replayBuilder: (snapshot) => OutdoorReplayPage(
-                  settings: settings,
-                  location: location,
-                  speaker: speech,
-                  clock: () => elapsed(time),
-                  wallClock: () => at(time),
-                  snapshot: snapshot,
-                  visionFactory: () {
-                    starts++;
-                    return camera;
-                  },
-                  preview: const SizedBox(key: ValueKey('live-replay-preview')),
-                ),
+                replayBuilder: (snapshot, startImmediately) =>
+                    OutdoorReplayPage(
+                      startImmediately: startImmediately,
+                      settings: settings,
+                      location: location,
+                      speaker: speech,
+                      clock: () => elapsed(time),
+                      wallClock: () => at(time),
+                      snapshot: snapshot,
+                      visionFactory: () {
+                        starts++;
+                        return camera;
+                      },
+                      preview: const SizedBox(
+                        key: ValueKey('live-replay-preview'),
+                      ),
+                    ),
               ),
             ),
           ),

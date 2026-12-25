@@ -136,6 +136,12 @@ Build51 2840c15 已保全，用戶批准剩餘三項，依序1 導航hub直入�
 - Phase 3: 戶外實錄列表按穩定 route ID 本機保存收藏及最近確認完成重行；收藏、最近、其餘名稱/ID 穩定排序且去重。部分有效路段可收藏，草稿/封閉或不可用路線不作快捷重行。開始、暫停、提前結束、未核對終點不寫入最近；改名不影響 metadata，確認刪除只清除該 ID，舊資料無新欄位兼容。合成加密路線、實際確認控件、預覽、恢復、持久化回歸通過。
 - 整合：靜態分析零問題，預設及雙模型+四AI（Firebase=false）各 1014 通過／8 原預設跳過／0 失敗；iOS Simulator RunnerTests 90/90；5 張實際 Flutter 合成 fixture（hub、室內全局、單一商場、確認、戶外收藏最近），不等於真機 VoiceOver。1.12.4 (52) 原 Bundle ID arm64 未簽署 Release 123.7 MB / 77.6 s；舊私人 Profile 133.8 MB / 60.8 s，兩者 188 檔，4 個 TFLite 比對 Build51 完全一致。Release 只啟用雙模型，Profile 原 Firebase/四AI/雙模型/App Check debug 設定保留，scene/舊 photo trial 關閉；新 readingChat 仍未部署。保留 Build48–51，無安裝、真實路線刪除、雲端部署或付費 AI。待主控獨立審查、陪同真機及實地導航驗收。
 
+### G1.9 後續：收藏熟路單步開始（Build 53）
+
+按用戶批准，在「照熟路行」內單次明確點選已收藏及可重行路線，直接以原本共用導航相機/GPS 流程核對起點；保留持久化辨識選擇、長按/按鈕預覽、管理、非收藏詳情頁、結束確認、所有定位和方向安全門檻。語音使用原導航協調器先讀實錄路線名稱及當前狀態，未有地址不假編。戶外地圖、室內及戶外接續室內的開始語音唯讀核對：地圖首步無固定名稱；室內先讀起點樓層，詳細模式個別定位成功才讀店名；自動接續先讀入口及起點，不固定最終店名/樓層。本輪不改其餘三導航模式。合成 iOS Flutter 核心測試涵蓋持久化辨識開關、長按、普通路線、草稿、雙點、錯起點及返回確認。
+
+驗證：focused 29/29；完整 Flutter 預設及雙模型+四AI/Firebase=false 各 1016 通過／8 預設跳過／0 失敗，靜態0，iOS Simulator 90/90。合成路線點按後直接進入實際 Flutter 運行畫面截圖，GPS 等待時無實錄方向。1.12.4 (53) 原 Bundle ID arm64 未簽署 Release 123.7 MB/83.4s 及舊私人 Profile 133.8 MB/69.4s，各188 檔，4 模型比對 Build52 逐 byte 相同；Profile Firebase/四AI/雙模型/原 debug 保留，scene 舊 photo trial off，readingChat 未部署。保留 Build52 及以前版本，無裝機、付費 AI、部署或真實資料刪除。實際 VoiceOver/GPS/步行驗收仍待 G2。
+
 <a id="g18"></a>
 ## G1.8　主控驗收修正與效能改善
 

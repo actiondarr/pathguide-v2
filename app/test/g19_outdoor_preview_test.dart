@@ -192,7 +192,8 @@ void main() {
               settings: AppSettings.memory(),
               mode: OutdoorRouteListMode.ready,
               openStore: () async => store,
-              replayBuilder: (s) {
+              replayBuilder: (s, startImmediately) {
+                expect(startImmediately, isFalse);
                 opened++;
                 expect(s, snapshot);
                 return const Scaffold(body: Text('replay entry'));
