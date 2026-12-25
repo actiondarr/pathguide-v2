@@ -19,8 +19,18 @@ class OutdoorRouteStore {
   Future<RouteSnapshot> read(RouteLibraryEntry entry) =>
       store.read(entry.id, version: entry.draftVersion ?? entry.activeVersion);
 
-  Future<void> delete(RouteLibraryEntry entry) =>
-      store.delete(entry.id, expectedRevision: entry.revision);
+  Future<void> rename(RouteLibraryEntry entry, String name) => store.rename(
+    entry.id,
+    name,
+    expectedRevision: entry.revision,
+    expectedName: entry.name,
+  );
+
+  Future<void> delete(RouteLibraryEntry entry) => store.delete(
+    entry.id,
+    expectedRevision: entry.revision,
+    expectedName: entry.problem == null ? entry.name : null,
+  );
 
   Future<RouteSnapshot> save(String id, String name, OutdoorTrack track) async {
     final document = RouteDocument(

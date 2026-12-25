@@ -347,17 +347,17 @@ class _OutdoorRecordingPageState
       if (!mounted) return;
       final message = saved.document.outdoor?.partiallyReplayable == true
           ? tr(
-              '已保存「${saved.document.name}」；部分已錄路段可喺「已錄戶外路線」試行，未核對缺段會暫停提示。',
-              'Saved "${saved.document.name}". Recorded segments are available in Recorded outdoor routes; cues stop at unverified gaps.',
+              '已保存「${saved.displayName}」；部分已錄路段可喺「已錄戶外路線」試行，未核對缺段會暫停提示。',
+              'Saved "${saved.displayName}". Recorded segments are available in Recorded outdoor routes; cues stop at unverified gaps.',
             )
           : saved.published
           ? tr(
-              '已保存「${saved.document.name}」，可喺「已錄戶外路線」試行。',
-              'Saved "${saved.document.name}". Open it in Recorded outdoor routes.',
+              '已保存「${saved.displayName}」，可喺「已錄戶外路線」試行。',
+              'Saved "${saved.displayName}". Open it in Recorded outdoor routes.',
             )
           : tr(
-              '已保存草稿「${saved.document.name}」。',
-              'Saved draft "${saved.document.name}".',
+              '已保存草稿「${saved.displayName}」。',
+              'Saved draft "${saved.displayName}".',
             );
       Navigator.pop(context, message);
     } catch (error) {

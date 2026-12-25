@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../route_memory/route_package.dart';
 import '../settings/app_settings.dart';
+import '../ui/saved_route_actions.dart';
 import 'outdoor_gap_repair.dart';
 import 'outdoor_gap_repair_page.dart';
 import 'outdoor_replay_page.dart';
@@ -142,7 +143,7 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
           builder: (_) => OutdoorRoutePreviewPage(
-            name: snapshot.document.name,
+            name: snapshot.displayName,
             track: track,
             english: widget.settings.language == AppLanguage.english,
             onRepairGap: (left) async {
@@ -159,7 +160,7 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
                       settings: widget.settings,
                       original: track,
                       leftSegment: left,
-                      sourceName: snapshot.document.name,
+                      sourceName: snapshot.displayName,
                       openStore: () async => _store!,
                     ),
                   ),
@@ -246,7 +247,7 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
                 settings: widget.settings,
                 openStore: () async => _store!,
                 resumeDraft: outdoor,
-                resumeName: snapshot.document.name,
+                resumeName: snapshot.displayName,
               ),
             ),
           );
@@ -276,35 +277,48 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
     }
   }
 
-  Future<void> _delete(RouteLibraryEntry entry) async {
+  Future<void> _manage(RouteLibraryEntry entry, SavedRouteAction action) async {
     if (_busy) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(tr('刪除「${entry.name}」？', 'Delete "${entry.name}"?')),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(tr('取消', 'Cancel')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(tr('刪除', 'Delete')),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted || _busy) return;
     setState(() {
       _busy = true;
       _actionError = null;
     });
     try {
-      await _store!.delete(entry);
+      if (action == SavedRouteAction.rename) {
+        final name = await askSavedRouteName(context, entry.name, tr);
+        if (name != null && mounted) await _store!.rename(entry, name);
+      } else {
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(tr('刪除「${entry.name}」？', 'Delete "${entry.name}"?')),
+            content: Text(
+              tr(
+                '會永久刪除整條戶外路線、全部已錄路段、路標、錄音及 ${entry.versions.length} 個已保存版本。其他路線不受影響。',
+                'Permanently delete this entire outdoor route, all recorded sections, markers, audio and ${entry.versions.length} saved versions. Other routes are unaffected.',
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: Text(tr('取消', 'Cancel')),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text(tr('刪除', 'Delete')),
+              ),
+            ],
+          ),
+        );
+        if (confirmed == true && mounted) await _store!.delete(entry);
+      }
     } catch (_) {
       if (mounted) {
         setState(
-          () => _actionError = tr('暫時未能確認刪除結果。', 'Could not confirm deletion.'),
+          () => _actionError = tr(
+            '暫時未能確認變更結果。請核對刷新後嘅列表。',
+            'Could not confirm the change. Check the refreshed list.',
+          ),
         );
       }
     } finally {
@@ -387,15 +401,13 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
                         : () => _preview(entry),
                     icon: const Icon(Icons.map_outlined),
                   ),
-                  if (widget.mode == OutdoorRouteListMode.all)
-                    IconButton(
-                      tooltip: tr(
-                        '刪除戶外路線「${entry.name}」',
-                        'Delete outdoor route "${entry.name}"',
-                      ),
-                      onPressed: _busy ? null : () => _delete(entry),
-                      icon: const Icon(Icons.delete_outline),
-                    ),
+                  SavedRouteActions(
+                    name: entry.name,
+                    tr: tr,
+                    enabled: !_busy,
+                    allowRename: !_blocked(entry),
+                    onSelected: (action) => _manage(entry, action),
+                  ),
                 ],
               ),
             ),

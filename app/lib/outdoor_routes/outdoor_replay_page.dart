@@ -1055,7 +1055,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       title: Text(tr('戶外重行', 'Recorded walk')),
       guidance: Column(
         children: [
-          Text(widget.snapshot.document.name),
+          Text(widget.snapshot.displayName),
           GuideStatus(
             message:
                 _headingMessage ??
@@ -1238,7 +1238,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       child: Scaffold(
         appBar: AppBar(
           leading: BackButton(onPressed: _back),
-          title: Text(widget.snapshot.document.name),
+          title: Text(widget.snapshot.displayName),
           actions: [
             if (replay != null && state != OutdoorReplayState.arrived)
               NavigationHelpButton(

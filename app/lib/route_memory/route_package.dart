@@ -640,8 +640,11 @@ class RouteSnapshot {
     this.document,
     this.version,
     this.published,
-    this.manifestSha,
-  );
+    this.manifestSha, {
+    this.catalogName,
+  });
+  final String? catalogName;
+  String get displayName => catalogName ?? document.name;
   final RouteDocument document;
   final int version;
   final bool published;

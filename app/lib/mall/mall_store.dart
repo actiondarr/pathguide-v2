@@ -34,10 +34,26 @@ class MallStore {
 
   Future<MallSavedMap> read(RouteLibraryEntry entry) => readCurrent(entry.id);
 
+  Future<void> rename(RouteLibraryEntry entry, String name) => _store.rename(
+    entry.id,
+    name,
+    expectedRevision: entry.revision,
+    expectedName: entry.name,
+  );
+
+  Future<void> delete(RouteLibraryEntry entry) => _store.delete(
+    entry.id,
+    expectedRevision: entry.revision,
+    expectedName: entry.name,
+  );
+
   Future<MallSavedMap> readCurrent(String id) async {
     final state = await _store.readActiveMall(id);
     final snapshot = state.snapshot;
     var map = snapshot.document.mall!;
+    if (map.name != snapshot.displayName) {
+      map = MallMap.fromMap(map.id, snapshot.displayName, map.toMap());
+    }
     for (final passage in state.passages.entries) {
       map = map.withPassageStatus(passage.key, blocked: passage.value);
     }
@@ -104,7 +120,10 @@ class MallStore {
         activate: true,
         media: media,
       );
-      return MallSavedMap(map, snapshot.version, revision + 1, views, media);
+      final named = snapshot.displayName == map.name
+          ? map
+          : MallMap.fromMap(map.id, snapshot.displayName, map.toMap());
+      return MallSavedMap(named, snapshot.version, revision + 1, views, media);
     } on RouteStoreFailure catch (error) {
       if (error.problem != RouteProblem.outcomeUnknown &&
           error.problem != RouteProblem.conflict) {
@@ -124,13 +143,7 @@ class MallStore {
           jsonEncode(document.toMap())) {
         rethrow;
       }
-      return MallSavedMap(
-        map,
-        persisted.version,
-        current.revision,
-        views,
-        media,
-      );
+      return readCurrent(map.id);
     }
   }
 }

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../ui/guide_design.dart';
+import '../ui/saved_route_actions.dart';
 
 import '../route_memory/route_package.dart';
 import '../settings/app_settings.dart';
@@ -210,6 +211,83 @@ class _MallPageState extends State<MallPage> {
       }
     }
     return (store, entries);
+  }
+
+  Future<void> _manage(
+    MallStore store,
+    RouteLibraryEntry entry,
+    SavedRouteAction action,
+  ) async {
+    if (_opening || entry.problem != null) return;
+    setState(() {
+      _opening = true;
+      _notice = null;
+    });
+    try {
+      if (action == SavedRouteAction.rename) {
+        final name = await askSavedRouteName(context, entry.name, t);
+        if (name != null && mounted) await store.rename(entry, name);
+      } else {
+        final saved = await store.read(entry);
+        if (!mounted) return;
+        if (saved.revision != entry.revision || saved.map.name != entry.name) {
+          throw const RouteStoreFailure(RouteProblem.conflict);
+        }
+        final map = saved.map;
+        final uses = <String, int>{};
+        for (final start in map.starts.keys) {
+          for (final shop in map.shops.values) {
+            final path = map.route(start, shop.id, includeBlocked: true);
+            for (final id
+                in (path ?? const <MallSegment>[]).map((s) => s.id).toSet()) {
+              uses[id] = (uses[id] ?? 0) + 1;
+            }
+          }
+        }
+        final shared = uses.values.where((count) => count > 1).length;
+        if (!mounted) return;
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(
+              t(
+                '刪除整個商場「${entry.name}」？',
+                'Delete entire mall "${entry.name}"?',
+              ),
+            ),
+            content: Text(
+              t(
+                '會永久刪除此商場嘅 ${map.starts.length} 個起點、${map.shops.length} 間店舖、${map.segments.length} 段定向路段（其中 $shared 段由多條起點至店舖路線共用）、相片、樓層及升降機連接，以及 ${entry.versions.length} 個已保存版本。其他商場不受影響。',
+                'Permanently delete ${map.starts.length} starts, ${map.shops.length} shops, ${map.segments.length} directed passages ($shared shared by multiple start-to-shop routes), photos, floors, lift links and ${entry.versions.length} saved versions. Other malls are unaffected.',
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: Text(t('取消', 'Cancel')),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text(t('刪除整個商場', 'Delete entire mall')),
+              ),
+            ],
+          ),
+        );
+        if (confirmed == true && mounted) await store.delete(entry);
+      }
+    } catch (_) {
+      if (mounted) {
+        _notice = t(
+          '暫時未能確認變更結果。請核對刷新後嘅列表。',
+          'Could not confirm the change. Check the refreshed list.',
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _opening = false);
+        _refreshLibrary();
+      }
+    }
   }
 
   void _refreshLibrary() {
@@ -511,7 +589,13 @@ class _MallPageState extends State<MallPage> {
                             : null,
                         icon: const Icon(Icons.account_tree_outlined),
                       ),
-                      const Icon(Icons.chevron_right),
+                      SavedRouteActions(
+                        mall: true,
+                        name: entry.name,
+                        tr: t,
+                        enabled: !_opening && entry.problem == null,
+                        onSelected: (action) => _manage(store, entry, action),
+                      ),
                     ],
                   ),
                   enabled: !_opening && entry.problem == null,

@@ -311,6 +311,14 @@ class EncryptedRouteStore {
             throw const FormatException();
           }
         }
+        final displayName = v['displayName'];
+        if (displayName != null &&
+            (displayName is! String ||
+                displayName.isEmpty ||
+                displayName.length > 120 ||
+                displayName.trim() != displayName)) {
+          throw const FormatException();
+        }
         final passages = v['mallPassageStatus'];
         if (passages != null &&
             (passages is! Map ||
@@ -470,6 +478,7 @@ class EncryptedRouteStore {
         version,
         published,
         v['manifestSha'] as String,
+        catalogName: entry['displayName'] as String?,
       );
     } on RouteStoreFailure {
       rethrow;
@@ -521,7 +530,7 @@ class EncryptedRouteStore {
             recover.add(version);
           }
           if (version == (v['draft'] ?? v['active'])) {
-            name = snapshot.document.name;
+            name = snapshot.displayName;
           }
           if ((version == v['active'] || version == v['draft']) &&
               !snapshot.document.compatible) {
@@ -850,6 +859,8 @@ class EncryptedRouteStore {
       );
       cat['routes'][document.id] = {
         'revision': expectedRevision + 1,
+        if (previous?['displayName'] != null)
+          'displayName': previous!['displayName'],
         'next': version + 1,
         'active': activate ? version : previous?['active'],
         'draft': activate ? null : version,
@@ -897,7 +908,13 @@ class EncryptedRouteStore {
       _guard(token);
       await _files.rename(temp, '${folder.path}/$filename');
       await _commit(cat, key, token: token);
-      return RouteSnapshot(document, version, activate, hash);
+      return RouteSnapshot(
+        document,
+        version,
+        activate,
+        hash,
+        catalogName: previous?['displayName'] as String?,
+      );
     });
   }
 
@@ -925,10 +942,46 @@ class EncryptedRouteStore {
     });
   }
 
+  /// Update only the encrypted catalog label. Keep immutable recording bytes,
+  /// version, revision, IDs and existing navigation references unchanged.
+  Future<void> rename(
+    String id,
+    String name, {
+    required int expectedRevision,
+    required String expectedName,
+  }) {
+    if (name.isEmpty || name.length > 120 || name.trim() != name) {
+      throw const RouteStoreFailure(RouteProblem.invalid);
+    }
+    final token = capture(id);
+    return _locked((key) async {
+      _guard(token);
+      final cat = await _catalog(key);
+      final entry = cat['routes'][id] as Map?;
+      if (entry == null) throw const RouteStoreFailure(RouteProblem.notFound);
+      if (entry['revision'] != expectedRevision) {
+        throw const RouteStoreFailure(RouteProblem.conflict);
+      }
+      final snapshot = await _read(
+        id,
+        (entry['draft'] ?? entry['active']) as int,
+        entry,
+        key,
+      );
+      if (snapshot.displayName != expectedName) {
+        throw const RouteStoreFailure(RouteProblem.conflict);
+      }
+      if (name == expectedName) return;
+      entry['displayName'] = name;
+      await _commit(cat, key, token: token, maintenance: true);
+    });
+  }
+
   Future<void> delete(
     String id, {
     required int expectedRevision,
     Future<void> Function()? beforeDelete,
+    String? expectedName,
   }) {
     _actor.routeEpoch[id] = (_actor.routeEpoch[id] ?? 0) + 1;
     return _locked((key) async {
@@ -939,6 +992,17 @@ class EncryptedRouteStore {
       }
       if (e != null && e['revision'] != expectedRevision) {
         throw const RouteStoreFailure(RouteProblem.conflict);
+      }
+      if (e != null && expectedName != null) {
+        final snapshot = await _read(
+          id,
+          (e['draft'] ?? e['active']) as int,
+          e,
+          key,
+        );
+        if (snapshot.displayName != expectedName) {
+          throw const RouteStoreFailure(RouteProblem.conflict);
+        }
       }
       await beforeDelete?.call();
       cat['routes'].remove(id);
