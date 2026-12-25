@@ -416,6 +416,37 @@ class RunnerTests: XCTestCase {
     XCTAssertEqual(try storage.inspect()["allExcludedFromBackup"] as? Bool, true)
   }
 
+  func testMallDraftStorageScopeUsesSameProtectionAndLeavesMallCatalogUntouched() throws {
+    let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: support) }
+    let plugin = RouteStoragePlugin(support: support)
+    func call(_ method: String, _ args: [String: Any]) -> Any? {
+      let done = expectation(description: method)
+      var response: Any?
+      plugin.handle(FlutterMethodCall(methodName: method, arguments: args)) {
+        response = $0; done.fulfill()
+      }
+      wait(for: [done], timeout: 5)
+      return response
+    }
+    let mall = try XCTUnwrap(call("prepare", ["scope": "mall"]) as? String)
+    let draft = try XCTUnwrap(call("prepare", ["scope": "mallDraft"]) as? String)
+    XCTAssertNotEqual(mall, draft)
+    XCTAssertTrue(draft.hasSuffix("/mall_drafts_v1"))
+    let temp = String(repeating: "a", count: 32) + ".tmp"
+    for (scope, bytes) in [("mall", Data([1,2,3])), ("mallDraft", Data([4,5,6]))] {
+      XCTAssertNil(call("write", ["scope": scope, "path": temp, "bytes": FlutterStandardTypedData(bytes: bytes)]))
+      XCTAssertNil(call("move", ["scope": scope, "from": temp, "to": "catalog.enc"]))
+    }
+    XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: mall).appendingPathComponent("catalog.enc")), Data([1,2,3]))
+    XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: draft).appendingPathComponent("catalog.enc")), Data([4,5,6]))
+    let info = try XCTUnwrap(call("inspect", ["scope":"mallDraft"]) as? [String:Any])
+    XCTAssertEqual(info["allExcludedFromBackup"] as? Bool,true)
+    XCTAssertTrue(call("write", ["scope":"mallDraft","path":"../mall_routes_v1/catalog.enc","bytes":FlutterStandardTypedData(bytes:Data([9]))]) is FlutterError)
+    XCTAssertTrue(call("prepare", ["scope":"arbitrary"]) is FlutterError)
+    XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: mall).appendingPathComponent("catalog.enc")), Data([1,2,3]))
+  }
+
   func testRouteStorageRejectsTraversalAndImmutableOverwrite() throws {
     let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: base) }

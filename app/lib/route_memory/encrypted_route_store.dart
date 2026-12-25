@@ -31,6 +31,7 @@ class DeviceRouteKeyVault implements RouteKeyVault {
   DeviceRouteKeyVault.outdoor() : _key = 'pathguide.outdoor_routes.aes.v1';
   DeviceRouteKeyVault.feedback() : _key = 'pathguide.feedback.aes.v1';
   DeviceRouteKeyVault.mall() : _key = 'pathguide.mall_routes.aes.v1';
+  DeviceRouteKeyVault.mallDraft() : _key = 'pathguide.mall_drafts.aes.v1';
   final String _key;
   Future<void> deleteProbeKey() async {
     if (_key != _probeKey) throw StateError('Not a probe vault');
@@ -69,6 +70,14 @@ class RouteStoreLimits {
       versionsPerRoute,
       viewsPerNode,
       viewsPerRoute;
+}
+
+/// Mall published storage and independent draft journal share this support-root
+/// serial budget gate; the journal also acquires the existing active OS lock.
+class MallStorageBudgetGate {
+  static final _queues = <String, SerialQueue>{};
+  static Future<T> run<T>(Directory support, Future<T> Function() action) =>
+      _queues.putIfAbsent(support.path, SerialQueue.new).run(action);
 }
 
 class _RouteActor extends SerialQueue {
@@ -179,7 +188,11 @@ class EncryptedRouteStore {
       Directory('${directory.path}/${routeSha256(utf8.encode(id))}');
   File get _catalogFile => File('${directory.path}/catalog.enc');
 
-  Future<T> _locked<T>(Future<T> Function(SecretKey) action) =>
+  Future<T> _locked<T>(Future<T> Function(SecretKey) action) => _mall
+      ? MallStorageBudgetGate.run(directory.parent, () => _lockedInner(action))
+      : _lockedInner(action);
+
+  Future<T> _lockedInner<T>(Future<T> Function(SecretKey) action) =>
       _actor.run(() async {
         RandomAccessFile? lock;
         try {
@@ -398,7 +411,10 @@ class EncryptedRouteStore {
     // Reserve one maximum-sized catalog transaction so explicit deletion/pruning
     // remains possible when the normal data budget has been reached.
     final reserve = min(2 * 1024 * 1024, limits.libraryBytes ~/ 4);
-    if (await _diskBytes(directory) + additional >
+    final draftBytes = _mall
+        ? await _diskBytes(Directory('${directory.parent.path}/mall_drafts_v1'))
+        : 0;
+    if (await _diskBytes(directory) + draftBytes + additional >
             limits.libraryBytes - (maintenance ? 0 : reserve) ||
         (routeId != null &&
             await _diskBytes(_routeDir(routeId)) + routeAdditional >

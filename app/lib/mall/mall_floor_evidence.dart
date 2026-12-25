@@ -61,6 +61,15 @@ class MallFloorEvidence {
     return above == null ? null : int.parse((above[1] ?? above[2])!).toString();
   }
 
+  /// Shared vocabulary for explicit floor selection; prevents recording a
+  /// second floor when G, 地下 or equivalent labels denote the same level.
+  static bool sameFloorLabel(String a, String b) {
+    final left = _normal(a), right = _normal(b);
+    if (left == right) return true;
+    final key = _key(left);
+    return key != null && key == _key(right);
+  }
+
   static Set<String> _terms(Iterable<String> lines) => {
     for (final line in lines) ...[
       _normal(line),

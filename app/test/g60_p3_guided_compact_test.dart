@@ -1,0 +1,145 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pathguide/mall/mall_record_page.dart';
+
+import 'support/g15_capture.dart';
+import 'support/g60_guided_fixture.dart';
+
+void main() {
+  for (final english in [false, true]) {
+    testWidgets(
+      'P3 guided live status and door choices stay fixed at 320x568 2x with long floor ($english)',
+      (t) async {
+        final h = G60GuidedHost(
+          t,
+          english: english,
+          compact: true,
+          mapName: 'P3 compact synthetic',
+        );
+        await h.setup();
+        // Give the companion's typed setup/dialogs normal-size viewport while
+        // retaining the exact 2x text. Test the actual recording dock at 320x568.
+        try {
+          await h.showManagement();
+          t.view.physicalSize = const Size(430, 932);
+          await t.pumpAndSettle();
+          await h.press(h.l('開始智能錄路', 'Start guided recording'));
+          await h.enter(h.l('商場名稱', 'Mall name'), h.mapName);
+          final floor = english
+              ? List.filled(10, 'Long floor ').join().trim()
+              : List.filled(25, '實際樓層').join();
+          await h.enter(h.l('樓層名稱', 'Floor name'), floor);
+          await h.press(h.l('繼續錄路', 'Continue to recording'));
+          await h.wait(find.byType(MallRecordPage));
+          await h.press(h.l('開啟錄路相機', 'Start camera'));
+          await h.startPoint();
+          t.view.physicalSize = const Size(320, 568);
+          await t.pumpAndSettle();
+          final semantics = t.ensureSemantics();
+          try {
+            await h.press(h.l('直行', 'Straight'));
+            h.alternate = true;
+            final count = find.byKey(const ValueKey('guided-candidate-count'));
+            await h.wait(count);
+            await h.wait(find.textContaining(h.l('已暫存 2 張', '2 photos held')));
+            final countText = find.descendant(
+              of: count,
+              matching: find.byType(Text),
+            );
+            expect(countText, findsOneWidget);
+            final text = t.widget<Text>(countText);
+            expect(text.maxLines, 2);
+            expect(text.overflow, TextOverflow.ellipsis);
+            expect(text.semanticsLabel, contains(floor));
+            expect(text.semanticsLabel, contains(h.l('相片未儲存', 'not saved')));
+            final visible = Offset.zero & const Size(320, 568);
+            expect(visible.contains(t.getRect(count).topLeft), isTrue);
+            expect(t.getRect(count).bottom, lessThanOrEqualTo(568));
+            final stop = find.bySemanticsLabel(
+              h.l('停止取景，揀沿路相片', 'Stop capture and choose route photos'),
+            );
+            final manual = find.bySemanticsLabel(
+              h.l('拍攝接近相片', 'Capture approach photo'),
+            );
+            expect(stop.hitTestable(), findsOneWidget);
+            expect(manual.hitTestable(), findsOneWidget);
+            Finder buttonFor(Finder label) => find.ancestor(
+              of: label,
+              matching: find.byWidgetPredicate(
+                (w) => w is FilledButton || w is OutlinedButton,
+              ),
+              matchRoot: true,
+            );
+            expect(t.getSize(buttonFor(stop)).height, greaterThanOrEqualTo(48));
+            expect(
+              t.getSize(buttonFor(manual)).height,
+              greaterThanOrEqualTo(48),
+            );
+            expect(t.takeException(), isNull);
+            await captureG15(
+              t,
+              'g60-p3-guided-compact-count-${english ? 'en' : 'zh'}',
+            );
+            h.alternate = false;
+            await t.tap(manual);
+            await t.pump(const Duration(milliseconds: 350));
+            final door = find.bySemanticsLabel(
+              h.l('拍攝目的地店門', 'Capture destination entrance'),
+            );
+            await h.wait(door);
+            expect(door.hitTestable(), findsOneWidget);
+            h.ocr = ['測試店'];
+            await t.tap(door);
+            await t.pump(const Duration(milliseconds: 350));
+            t.view.physicalSize = const Size(430, 932);
+            await t.pump(const Duration(milliseconds: 350));
+            await h.wait(
+              find.text(h.l('確認目的地資料', 'Confirm destination details')),
+            );
+            await h.enter(h.l('目的地名稱', 'Destination name'), '測試店');
+            await h.press(
+              h.l('入口位於行走方向嘅邊一側', 'Entrance side as you approached'),
+            );
+            await h.press(h.l('右邊', 'on your right'));
+            await h.press(h.l('確認目的地', 'Confirm destination'));
+            await h.wait(
+              find.text(h.l('已記錄目的地：測試店', 'Destination recorded: 測試店')),
+            );
+            t.view.physicalSize = const Size(320, 568);
+            await t.pumpAndSettle();
+            final known = find.bySemanticsLabel(
+              h.l('到達已錄位置後繼續', 'Continue after reaching a recorded position'),
+            );
+            final finish = find.bySemanticsLabel(
+              h.l(
+                '完成本次錄製，覆核未儲存路網',
+                'Finish this recording and review unsaved map',
+              ),
+            );
+            final fromHere = find.bySemanticsLabel(
+              h.l('由目前位置繼續錄路', 'Continue recording from here'),
+            );
+            expect(known.hitTestable(), findsOneWidget);
+            expect(finish.hitTestable(), findsOneWidget);
+            expect(fromHere.hitTestable(), findsOneWidget);
+            expect(
+              t.getSize(buttonFor(known)).height,
+              greaterThanOrEqualTo(48),
+            );
+            expect(t.takeException(), isNull);
+            await captureG15(
+              t,
+              'g60-p3-guided-compact-door-${english ? 'en' : 'zh'}',
+            );
+            await h.expectNoPublished();
+          } finally {
+            semantics.dispose();
+          }
+        } finally {
+          await h.close();
+        }
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+}

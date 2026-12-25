@@ -16,6 +16,7 @@ class RouteFilePolicy {
     bool outdoor = false,
     bool feedback = false,
     bool mall = false,
+    bool mallDraft = false,
   }) async {
     if ([
           probe,
@@ -23,11 +24,14 @@ class RouteFilePolicy {
           outdoor,
           feedback,
           mall,
+          mallDraft,
         ].where((enabled) => enabled).length >
         1) {
       throw ArgumentError('Conflicting storage scope');
     }
-    final scope = mall
+    final scope = mallDraft
+        ? 'mallDraft'
+        : mall
         ? 'mall'
         : feedback
         ? "feedback"

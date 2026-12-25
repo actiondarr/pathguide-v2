@@ -214,6 +214,28 @@ Build51 2840c15 已保全，用戶批准剩餘三項，依序1 導航hub直入�
 
 **N5 回歸**：scoped及全程 analyzer0；首輪完整1177/8/1僅原熟路測例仍尋找舊「重新算路」字眼，改核對新標籤「戶外路線重新規劃」，不移除保存、位置及原流程斷言，精確重跑1/1；最終預設及 dual + assistant-only/Firebase=false 兩套各1178通過／8既有預設skip／0失敗。N2首回新增測例SemanticsHandle未即時dispose及舊GPS失位字眼預期已修fixture，focused最終全通過。原生 iOS RunnerTests 三次完整均92/93（兩次正常、一次只用預建二進制隔離重跑），同一舊測例 `testDualTrialAlternatesAndFallsBackUsingBundledModels` 行2030第二次推理為nil；相同預建二進制獨立專項1/1，非完整通過。Build58同原生及模型此前93/93；本輪未修改iOS原生、模型、原生測試、時序及安全門檻。共用相機雙模型feed及錄路影格等通過；測例固定等待0.15s與動態推理間隔可能存在負載相關，但未證實根因。完整回歸未全綠，交主控獨立審查；R4/O4 FeaturePrint真機可靠性仍待G2。兩個未簽署工程候選 1.12.4(59) 獨立建置及檔案驗證通過：Release 124,094,292 bytes（離線dual），私人 Profile 134,226,896 bytes（沿用Firebase/AppCheck私人測試及Question/Reading開關；餐牌、場景、photo trial關閉）。兩者原Bundle、arm64/iOS15、四模型SHA同Build58、無簽署或embedded provisioning。保留Build58實裝及所有原資料；未安裝、部署或呼叫付費AI。
 
+### G1.11 後續：同行者引導式完整錄路（Build60）
+
+2026-12-26，Darr 確認「可以就咁樣做」及「直接做到build60再俾我睇」。獨立基準 Build59 `adc5556c4b9daa508d90ce380e55d619984b3a45`；其 N0–N5 名稱整理及兩候選保留，原生未全綠 (92/93 ×3，獨立1/1)。原 Build58 實裝不改。以同一錄製工作階段完成商場多層多目標，而非每層正式存檔再開；原手動流程、合法有向路網、共享相機、語音及所有定位證據保留。禁止新部署、付費AI、簽署/裝機、真資料刪除或其他分支。
+
+| 階段 | 實作及驗收 |
+| --- | --- |
+| P0 | 單一 guided session id、工作層及 baseVersion/revision；獨立有界裝置加密日誌、安全原子更新/復原/衝突，不發布成正式圖。容量不得破壞原128/64圖限制、64MiB路線/256MiB庫/八版本；恢復不沿用舊相機、方向或未核實位置。 |
+| P1 | 逐步引導起點→正常行/自動候選→關鍵點真人分類、確認方向及獨立端點。自動候選只建議，保留原清晰度/新鮮/重複/順序門檻及手動後備；不自動生成轉向。 |
+| P2 | 同一草稿兩次轉層：實際候梯→暫存→停止原相機租用→真實新層牌/出口相/面向→同組升降機確認配對→續錄；不返回列表/正式存檔/猜樓層或舊幀。取消/錯樓/中斷/未配對不能假連線。 |
+| P3 | 同一圖多店、分叉、到實際已錄位置再次核實方向補分支；整圖拓撲一次覆核，明確只發布一次，保護舊版本、部分缺口及未配對不能導航，容量/未知結果/衝突可恢復。 |
+| P4 | 同情境3層2組升降機5段2店（Build59基準77按掣16輸入14拍攝3次正式存檔），真實UI合成連續錄製→重開同一加密圖導航；量度實際操作及2次跨層無列表/存檔重開；中斷恢復、容量/衝突、雙語/compact、Flutter兩套/原生全回歸及實際截圖。Build60獨立未簽署候選，只g1-dot。R4/O4、實際相機/物理定位/VoiceOver/GPS/跨層仍需G2監督真機驗收。 |
+
+**P0 Dart 工程核對**：新增獨立 `mall_drafts_v1` 原生受保護scope、裝置本機AES-GCM金鑰及有界加密journal（每圖一草稿、最多8、每草稿64MiB；與正式圖共用256MiB計數、保留原正式歷史版本限制）。使用獨立加密索引/原子commit/精確journal revision+內容digest；重試、截斷及未知確認不盲目重寫；正式圖不因暫存更新。工作圖、已確認參照、待覆核店招及實際未配對候梯留草稿，未完成路段只有hint，恢復不保留incoming、方向、舊幀或camera lease。原rename只改displayName不改revision，首次2/3發現後在guided base核對加入名稱；更新3/3。四個session及八個journal＋十個舊錄路回歸最後22/22，合成真JPEG及隔離加密庫。scoped analyzer0；新獨立原生scope、backup exclusion、原catalog不變及既有路徑穿越/符號連結/不可覆蓋3/3專項通過。P0完成工程核對，P1開始；完整原生及G2仍待後續。
+
+**P1 實際引導流程**：管理頁主要「開始智能錄路」，舊手動入口及既有圖補錄保留。已確認起點及方向後，用同一相機開始原有有界候選收集，真人選相/獨立終點及手動後備保留；草稿續錄不沿用舊位置，相機中斷及保存失敗阻止額外變更，明確重試/保留或放棄。實際新圖→選兩候選/途中參照→真人終點→日誌→離開重開→重新確認位置→手動第二段，以及原子commit前故障→原進度/停止相機→重試，2/2、4張實際Flutter合成畫面、0雲端。另發現尚未完成通道嘅途中店招不能在journal恢復後假錨定原起點，guided暫存/中斷或取消明確排除未定位該段店招，已錄完整通道及手動流程保持；P0新增安全回歸。最終P1及P0五項、舊30項錄路同跑37/37、scoped analyzer0。跨樓層尚待P2。
+
+**P2 同一工作階段跨層**：實際候梯pending先加密checkpoint、確認相機停止、同行者實到另一樓層（同義樓層拒絕），明確新樓層後同一相機新租用、獨立實際出口相、名稱/面向/固定牌文字；OCR吻合或親眼核對新相內標牌，矛盾樓層拒絕。中斷、stop未確認或舊capture不配對；取消保留未配對候梯，guided禁止任意舊起點直接pair，只從實到原候梯點面向再走同一流程，原手動不變。每層容量及店招按node原樓層。模型兩次lift、重開中間草稿、單一v1與舊回歸17/17；同義樓層及existing locator/cross-floor27/27。實際P1+P2 UI 5/5，其中P2三項包括錯樓/無核實拒絕、新出口、中斷重開、取消及候梯限定續錄，0雲端、無正式發布；初回3/4為fixture非法lifecycle切換，修正合法狀態序列而保留所有安全斷言；scoped analyzer0。P2工程完成，P3開始。
+
+**P3 多店／一次覆核及保全**：guided同一圖在店門後固定「由目前位置繼續」及「到達已錄位置後繼續」；已錄位置選擇即同行者實際面向確認，有明確取消及generation/樓層/incoming/direction核對，非自動定位。固定候選數、實際當前樓層/相機/下一步狀態；長樓層視覺最多兩行且完整語義。店招覆核原拍攝樓層，已選錯樓可確認停止後改實到樓層，新未發布圖只移除未曾有節點的臨時空樓層，舊圖不刪。唯一無矛盾OCR樓層牌預填仍明確核對，衝突草稿可精確確認只捨棄journal；兩種320×568/2×中英文長樓層固定控制及更正錯樓/預填3/3，model2/2。實際已有v1圖補錄新店/未配對候梯→完整拓撲→首次prewrite故障→明確查核原v1→第二次真實點按Save已啟用後lost acknowledgement：前commit hook2、完成hook1，正式只v2/r2，11/11舊參照、22/22媒體SHA不變，journal清空，原同層及另一層獨立路仍用且無虛構跨層；27按掣3輸入6合成拍攝。獨立真加密core重試1/1，衝突草稿取消及明確放棄1/1，實際UI重試初回FakeAsync懸住active callback（保留診斷），改real execution zone的真實啟用按掣與IO等待後43秒實際通過，未改發布邏輯或放寬安全。最終P0–P3與既有錄路回歸54/54、另上述實際extension及conflict兩個獨立通過。P3完成，P4整合開始。
+
+**P4 同情境實際Flutter端到端**：兩個獨立真實操作合成案例正常中文430×932及英文320×568/2×，同Build59三樓兩店五段兩lift一張此前參照。兩者實際56按掣（原77，少21／27.3%）、中途零返回列表或正式保存重開、單次完整未儲存拓撲覆核→實際發布v1（原3個正式版本）；14有效參照及實錄方向全部保留，18次合成捕獲包括4個未選自動候選，不寫盤，3次相機租用（跨層安全停止、明確新地點重開），每語言11錄路截圖、0雲端。正常中文沿原刻意輸入策略仍16次；compact English核實現有OCR預填6名稱及新增唯一樓層牌預填2文字後只手動8次，不將原已有名稱預填歸功於本輪。正式存後新讀取同一加密圖v1及所有reference，普通視障從該圖收藏目標→開始→完成，各3 taps、20 synthetic frame/20 compare/1相機/3截圖、0雲端，兩次跨層錯樓hold→各2幀新鮮正確停步核對；移動/歧義起點不發布方向，未錄回程未虛構。舊導航14/26含其他replan步驟，不可直接聲稱導航減少按掣比例。2/2完整連續通過（正常37s、compact36s，合成fixture非真機或實地效能），28實際Flutter PNG。初輪完整offline default/dual各1205通過／8預設skip／1相同compact testcase（極端無截圖字型下長已錄位置選項在scroll viewport中心被clip）；改測試核對同一實際啟用控件可見hit-point後揭露真正候梯modal168px及固定dock112px溢出。只guided短顯示保留完整語義、scrollable候梯/恢復彈窗、bounded dock（主要狀態/操作優先、次要可捲），不改定位、證據、路網、舊手動或正常主要動作。無截圖字型2× EN完整1/1、修後實際正常及compact 2/2重測67秒，仍56/16與56/8、14參照v1、同圖導航3/20/1，刷新28PNG。rare guided2×取消、保留、實際候梯重新核對與放棄草稿1/1，30次點按、無正式發布；P1/P2/compact及舊錄路38/38。完整最終Flutter預設及dual+assistant-only/Firebase=false各1207通過／8既有預設skip／0失敗，全analyzer0及三項退出碼0；包含P4無額外截圖字體正常及compact各自實際同圖完整錄製與導航，上述P3實際失ack重試v2一次。iOS RunnerTests獨立完整94/94、0失敗/skip，實際xcresult Passed及xcodebuild TEST SUCCEEDED；Build59三輪舊dual timing失敗同一未修改測例今輪1.439s通過，新draft native scope0.011s及共用dual0.762s通過。外部驗收包裝script於測試已完成後因zsh保留變數status未能記exit，已由實際xcresult和原始結果核對，未再跑／改任何模型及門檻。R4/O4模擬器同異圖仍不能證明實際位置分辨與iPhone時序，G2保留。兩未簽署候選均實際建置及校驗：1.12.4(60)、原hk.pathguide.pathguide/arm64/iOS15、Release 124,259,688 bytes／私人Profile 134,425,316 bytes，各188files，四模型SHA同Build59，沒有Runner簽署及embedded provisioning，也沒有供應商credential define。Release dual與離線；Profile沿用既有Firebase/AppCheckDebug/dual/Question/Reading true，Menu/MenuQuestion/Scene/Photo trial false，未調用live AI。獨立保留Build59/58及手機原版，未安裝、部署或刪真資料。工程完成交主控獨立審查，G2需實地受監督驗證。
+
 ### G1.11 前置 UI hotfix（Build56）
 
 2026-12-25：Darr 實裝 Build55 戶外重行錄影見共用 UI 捲動遮擋；全頁唯讀審查後明確要求先處理 UI。M1–M4 暫停，M0 保留；下一輪智能錄路整合候選改用 Build57 或下一未使用號碼。只 g1-dot，保存 Build55 手機及候選，唔改安全門檻、導航引擎、相機租用、服務旗標、原資料、私密設定；不部署、簽署、裝機或付費 AI。

@@ -8,6 +8,8 @@ import '../route_memory/route_media.dart';
 import '../route_memory/route_observation_source.dart';
 import '../route_memory/route_token.dart';
 import 'mall_map.dart';
+import 'mall_floor_evidence.dart';
+import 'mall_draft_journal.dart';
 import 'mall_segment_evidence.dart';
 
 class MallCapture {
@@ -84,9 +86,11 @@ class MallRecording {
   MallRecording({
     required this.id,
     required this.name,
-    required this.floor,
+    required MallFloor floor,
     MallSavedMap? existing,
-  }) : baseRevision = existing?.revision ?? 0,
+  }) : _floor = floor,
+       baseVersion = existing?.version ?? 0,
+       baseRevision = existing?.revision ?? 0,
        _floors = {...?existing?.map.floors, floor.id: floor},
        _nodes = {...?existing?.map.nodes},
        _starts = {...?existing?.map.starts},
@@ -110,8 +114,10 @@ class MallRecording {
   }
 
   final String id, name;
-  final MallFloor floor;
-  final int baseRevision;
+  MallFloor _floor;
+  MallFloor get floor => _floor;
+  Iterable<MallFloor> get floors => List.unmodifiable(_floors.values);
+  final int baseVersion, baseRevision;
   final Map<String, MallFloor> _floors;
   final Map<String, MallNode> _nodes;
   final Map<String, MallStart> _starts;
@@ -183,6 +189,43 @@ class MallRecording {
     _lifts[wait] = MallLift(group, wait);
   }
 
+  /// Change only the working floor of the same uncommitted guided map.
+  /// This is not a location fix or a lift connection. Pairing still needs a
+  /// new actually captured start and explicit same-lift/floor/facing check.
+  void selectLiftFloor(String waitId, String label) {
+    final wait = _lifts[waitId];
+    final source = node(waitId)?.floorId;
+    if (wait == null ||
+        wait.exitId != null ||
+        source == null ||
+        _direction != null ||
+        _approach != null ||
+        !MallMap.validLabel(label)) {
+      throw const FormatException('Invalid lift floor transition');
+    }
+    final matches = _floors.values
+        .where((f) => MallFloorEvidence.sameFloorLabel(f.label, label))
+        .toList();
+    if (matches.length > 1 ||
+        (matches.isNotEmpty && matches.single.id == source)) {
+      throw const FormatException('Verify a different floor');
+    }
+    final target = matches.firstOrNull ?? MallFloor(newId(), label);
+    final abandoned = _floor.id;
+    _floors[target.id] = target;
+    // A corrected selection in a brand-new unpublished map may drop only a
+    // purely provisional empty floor. Never prune an existing saved floor or
+    // a floor containing any captured node/route evidence.
+    if (baseVersion == 0 &&
+        abandoned != source &&
+        abandoned != target.id &&
+        !_nodes.values.any((node) => node.floorId == abandoned)) {
+      _floors.remove(abandoned);
+    }
+    interruptCapture(discardUnanchoredSigns: true);
+    _floor = target;
+  }
+
   void pairLift(String wait, String floorSign) {
     final l = _lifts[wait];
     final exit = incomingId;
@@ -213,7 +256,11 @@ class MallRecording {
 
   int get _availableViews => math.min(
     MallMap.maxReferences - _views.length - _pendingSigns.length,
-    MallMap.maxFloorReferences - _floorViews - _pendingSigns.length,
+    MallMap.maxFloorReferences -
+        _floorViews -
+        _pendingSigns.values
+            .where((sign) => _nodes[sign.nodeId]?.floorId == floor.id)
+            .length,
   );
 
   // Pending signs and the complete approach/end group are reserved before
@@ -451,11 +498,11 @@ class MallRecording {
     _turns[(incomingId: _incomingId!, outgoingId: outgoingId)] = direction;
   }
 
-  void interruptCapture() {
+  void interruptCapture({bool discardUnanchoredSigns = false}) {
     if (_direction != null && _incomingId != null) {
       _unfinished[_incomingId!] = _direction!;
     }
-    cancelSegment();
+    cancelSegment(discardUnanchoredSigns: discardUnanchoredSigns);
     _incomingId = null;
   }
 
@@ -547,7 +594,14 @@ class MallRecording {
     _approach = captures.last;
   }
 
-  void cancelSegment() {
+  void cancelSegment({bool discardUnanchoredSigns = false}) {
+    if (discardUnanchoredSigns) {
+      // These signs were captured within an interrupted passage but have no
+      // verified endpoint/segment. They are not anchored at the old start.
+      for (final sign in _segmentSigns) {
+        if (sign._segmentId == null) _pendingSigns.remove(sign.id);
+      }
+    }
     _direction = null;
     _approach = null;
     _intermediate = const [];
@@ -688,7 +742,7 @@ class MallRecording {
       final sameName = _shops.values
           .where(
             (shop) =>
-                shop.floorId == floor.id &&
+                shop.floorId == _nodes[draft.nodeId]?.floorId &&
                 [
                   shop.name,
                   ...shop.aliases,
@@ -710,6 +764,103 @@ class MallRecording {
     _pendingSigns.remove(signId);
   }
 
+  /// Persist only the completed graph plus draft-only sign review metadata.
+  /// A partially captured passage becomes a resume hint, not an edge. This
+  /// snapshot never changes the live session or publishes any route.
+  MallDraftSnapshot journalSnapshot({String? pendingLiftWaitId}) {
+    final resumeHints = <String, MallDirection>{
+      ..._unfinished,
+      if (_incomingId != null && _direction != null) _incomingId!: _direction!,
+    };
+    final pending = <MallDraftPendingSign>[], media = {..._media};
+    for (final sign in _pendingSigns.values) {
+      // An unfinished passage cannot establish a sign's location. It remains
+      // transient inside the live recording, never promoted on recovery.
+      if (sign._segmentId == null && _segmentSigns.contains(sign)) continue;
+      final ref = sign.capture.reference(sign.id, 'pending-${sign.id}');
+      pending.add(
+        MallDraftPendingSign(
+          id: sign.id,
+          nodeId: sign.nodeId,
+          reference: ref,
+          segmentId: sign._segmentId,
+          order: sign._order,
+          confirmedName: sign.confirmedName,
+          recognizedLabels: sign.capture.recognizedLabels,
+        ),
+      );
+      media[ref.imageSha] = sign.capture.frame.bytes;
+      media[ref.featureSha!] = sign.capture.analysis.feature;
+    }
+    return MallDraftSnapshot(
+      mapId: id,
+      name: name,
+      floor: floor,
+      baseVersion: baseVersion,
+      baseRevision: baseRevision,
+      map: hasStart ? _mapSnapshot(resumeHints: resumeHints) : null,
+      views: _views,
+      media: media,
+      committedSegmentIds: _committedSegmentIds,
+      pendingSigns: pending,
+      pendingLiftWaitId: pendingLiftWaitId,
+    );
+  }
+
+  /// Never recreate a live position proof, active direction, lease or pending
+  /// approach from disk. The companion must physically verify a new pose.
+  factory MallRecording.restoreJournal(MallDraftSnapshot snapshot) {
+    final committedMedia = <String, Uint8List>{
+      for (final view in snapshot.views) ...{
+        view.imageSha: snapshot.media[view.imageSha]!,
+        if (view.featureSha != null)
+          view.featureSha!: snapshot.media[view.featureSha!]!,
+      },
+    };
+    final map = snapshot.map;
+    // A new yet unpublished map still has version/revision zero.
+    final draft = MallRecording(
+      id: snapshot.mapId,
+      name: snapshot.name,
+      floor: snapshot.floor,
+      existing: map == null
+          ? null
+          : MallSavedMap(
+              map,
+              snapshot.baseVersion,
+              snapshot.baseRevision,
+              snapshot.views,
+              committedMedia,
+            ),
+    );
+    draft._committedSegmentIds
+      ..clear()
+      ..addAll(snapshot.committedSegmentIds);
+    for (final sign in snapshot.pendingSigns) {
+      final view = sign.reference;
+      final capture = MallCapture(
+        RouteKeyframe(
+          snapshot.media[view.imageSha]!,
+          view.width,
+          view.height,
+          view.observation,
+        ),
+        LandmarkAnalysis(
+          view.imageSha,
+          snapshot.media[view.featureSha!]!,
+          sign.recognizedLabels,
+        ),
+        capturedAt: DateTime.parse(view.savedAtUtc),
+      );
+      draft._pendingSigns[sign.id] =
+          MallSignDraft._(sign.id, sign.nodeId, capture)
+            .._segmentId = sign.segmentId
+            .._order = sign.order
+            .._confirmedName = sign.confirmedName;
+    }
+    return draft;
+  }
+
   MallMap build() {
     if (_direction != null || _pendingSigns.isNotEmpty) {
       throw const FormatException(
@@ -729,7 +880,7 @@ class MallRecording {
     return _mapSnapshot();
   }
 
-  MallMap _mapSnapshot() {
+  MallMap _mapSnapshot({Map<String, MallDirection>? resumeHints}) {
     return MallMap(
       id: id,
       name: name,
@@ -740,7 +891,7 @@ class MallRecording {
       turns: _turns,
       shops: _shops.values,
       signs: _signs.values,
-      unfinished: unfinished,
+      unfinished: resumeHints ?? unfinished,
       gates: _gates.values,
       exits: _exits.values,
       lifts: _lifts.values,

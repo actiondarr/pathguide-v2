@@ -9,6 +9,8 @@ import '../route_memory/route_package.dart';
 import '../settings/app_settings.dart';
 import '../ui/guide_design.dart';
 import 'mall_camera.dart';
+import 'mall_guided_session.dart';
+import 'mall_floor_evidence.dart';
 import 'mall_candidate_recording.dart';
 import 'mall_entrance_alignment.dart';
 import 'mall_map.dart';
@@ -25,12 +27,14 @@ class MallRecordPage extends StatefulWidget {
     required this.recording,
     required this.store,
     this.previewBuilder,
+    this.guidedSession,
   });
 
   final AppSettings settings;
   final MallRecording recording;
   final MallStore store;
   final WidgetBuilder? previewBuilder;
+  final MallGuidedSession? guidedSession;
 
   @override
   State<MallRecordPage> createState() => _MallRecordPageState();
@@ -39,11 +43,29 @@ class MallRecordPage extends StatefulWidget {
 class _MallRecordPageState extends State<MallRecordPage> {
   late final _camera = MallCamera()..addListener(_changed);
   bool _busy = false, _reviewing = false, _wasRunning = false;
+  bool _checkpointBlocked = false, _publicationUnconfirmed = false;
+  MallGuidedSession? get _guided => widget.guidedSession;
+  bool get _guidedMode => _guided != null;
+  MallLift? get _pendingLift {
+    final waitId = _guided?.pendingLiftWaitId;
+    return waitId == null
+        ? null
+        : draft.lifts
+              .where((lift) => lift.waitId == waitId && lift.exitId == null)
+              .firstOrNull;
+  }
+
+  bool get _targetFloorSelected {
+    final lift = _pendingLift;
+    return lift != null && draft.node(lift.waitId)?.floorId != draft.floor.id;
+  }
+
+  bool _published = false;
   String? _notice;
   MallDoorDetails? _recordedDoor;
   bool _smartSelectionPending = false, _smartCompleted = false;
   bool get _needsTopologyReview =>
-      _smartCompleted || draft.newIntermediateCount > 0;
+      _guidedMode || _smartCompleted || draft.newIntermediateCount > 0;
   String get _destinationPhotoHint => t(
     '企喺目的地外嘅實際停靠點，保持行近時嘅方向，影入左右兩邊有分別嘅固定景物。',
     'Stand at the actual stopping point outside the destination. Keep facing the way you approached and include distinctive fixed features on both sides.',
@@ -61,6 +83,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
 
   bool _bound(MallCandidateBuffer buffer) =>
       mounted &&
+      _pendingLift == null &&
       _camera.running &&
       buffer.generation == _camera.generation &&
       draft.id == buffer.routeId &&
@@ -72,6 +95,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
   void _startCandidates() {
     final incoming = draft.incomingId, direction = draft.direction;
     if (_busy ||
+        _pendingLift != null ||
         _collecting ||
         _candidateReview ||
         !_camera.running ||
@@ -255,7 +279,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
       final unfinished = draft.direction != null;
       _recordedDoor = null;
       _smartSelectionPending = false;
-      draft.interruptCapture();
+      draft.interruptCapture(discardUnanchoredSigns: _guidedMode);
       if (unfinished) {
         _notice = t(
           '相機已停，已保留未完成路段嘅起點及方向，要重拍呢段。請返到已錄位置重新核實面向。',
@@ -276,8 +300,32 @@ class _MallRecordPageState extends State<MallRecordPage> {
     super.dispose();
   }
 
-  Future<void> _act(FutureOr<void> Function() action) async {
-    if (_busy) return;
+  Future<void> _checkpoint() async {
+    final session = _guided;
+    if (session == null || _published) return;
+    try {
+      await session.checkpoint();
+      _checkpointBlocked = false;
+    } on RouteStoreFailure {
+      _checkpointBlocked = true;
+      await _cancelCandidates();
+      if (_camera.running) await _camera.stop();
+      _notice = t(
+        '錄路進度未能確認儲存。請重試；未有建立正式路網。',
+        'Recording progress could not be confirmed. Retry; no map has been published.',
+      );
+    }
+  }
+
+  Future<void> _act(
+    FutureOr<void> Function() action, {
+    bool allowBlocked = false,
+  }) async {
+    if (_busy ||
+        ((_checkpointBlocked || _publicationUnconfirmed) && !allowBlocked) ||
+        _published) {
+      return;
+    }
     setState(() {
       _busy = true;
       _notice = null;
@@ -322,6 +370,10 @@ class _MallRecordPageState extends State<MallRecordPage> {
         'Retake ordered passage together' => t(
           '有序路段唔可以單獨重拍一張。請重新錄製整段，原相保留。',
           'An ordered passage cannot be retaken one view at a time. Record the entire passage again; original views are retained.',
+        ),
+        'Verify a different floor' => t(
+          '請核對實際到達嘅另一樓層，未有建立接駁。',
+          'Verify a different actual floor. No connection was created.',
         ),
         'Check the shop name and unit' => t(
           '請核對目的地名稱。同層同名目的地要填舖號或者附近路標。',
@@ -382,7 +434,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
         );
         _recordedDoor = null;
         if (!_camera.running) {
-          draft.interruptCapture();
+          draft.interruptCapture(discardUnanchoredSigns: _guidedMode);
           _notice = t(
             '起點已記低。開返相機後，可以由已錄位置繼續。',
             'The start is recorded. Reopen the camera to continue from the recorded position.',
@@ -406,6 +458,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
         _smartSelectionPending = false;
         _recordedDoor = values.door;
       }
+      await _checkpoint();
     });
   }
 
@@ -426,6 +479,10 @@ class _MallRecordPageState extends State<MallRecordPage> {
   }
 
   Future<void> _continueFrom({String? excludeApproachId}) async {
+    final generation = _camera.generation,
+        floorId = draft.floor.id,
+        incoming = draft.incomingId,
+        direction = draft.direction;
     final value = await showDialog<String>(
       context: context,
       builder: (context) => SimpleDialog(
@@ -435,8 +492,12 @@ class _MallRecordPageState extends State<MallRecordPage> {
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
             child: Text(
               t(
-                '請先返回所選位置，面向當初錄製嘅方向。選擇位置唔會自動定位。',
-                'Return to the selected position and face the way you did when it was recorded. Selecting a position does not locate you automatically.',
+                _guidedMode
+                    ? '只喺你實際返到以下位置，並面向當初錄製方向後先揀；揀選即代表你已核實位置及面向。選擇位置唔會自動定位。'
+                    : '請先返回所選位置，面向當初錄製嘅方向。選擇位置唔會自動定位。',
+                _guidedMode
+                    ? 'Choose only after physically returning to the location and facing as recorded. Selecting it confirms both position and facing. Selecting a position does not locate you automatically.'
+                    : 'Return to the selected position and face the way you did when it was recorded. Selecting a position does not locate you automatically.',
               ),
             ),
           ),
@@ -456,10 +517,29 @@ class _MallRecordPageState extends State<MallRecordPage> {
                   ),
                 ),
               ),
+          if (_guidedMode)
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(t('取消', 'Cancel')),
+            ),
         ],
       ),
     );
     if (!mounted || !_camera.running || value == null) return;
+    if (_guidedMode &&
+        (_camera.generation != generation ||
+            draft.floor.id != floorId ||
+            draft.incomingId != incoming ||
+            draft.direction != direction ||
+            _pendingLift != null)) {
+      setState(
+        () => _notice = t(
+          '錄路位置或相機已變更，請重新核對現場位置。',
+          'Recording position or camera changed; verify the physical position again.',
+        ),
+      );
+      return;
+    }
     await _act(() {
       draft.continueFrom(value);
       _smartSelectionPending = false;
@@ -471,16 +551,28 @@ class _MallRecordPageState extends State<MallRecordPage> {
     MallSignDraft? recorded;
     await _act(() async {
       final image = await _takePhoto(text: true);
-      if (image != null && mounted) recorded = draft.recordSign(image);
+      if (image != null && mounted) {
+        recorded = draft.recordSign(image);
+        await _checkpoint();
+      }
     });
     final sign = recorded;
-    if (!mounted || sign == null) return;
+    if (!mounted || sign == null || _checkpointBlocked) return;
     final name = await _askSignName(sign, duringRecording: true);
     if (!mounted) return;
-    setState(() {
-      if (name != null) draft.confirmSignName(sign.id, name);
+    await _act(() async {
+      if (name != null) {
+        draft.confirmSignName(sign.id, name);
+        await _checkpoint();
+      }
+      if (_checkpointBlocked) return;
       if (_camera.running) {
-        _notice = name == null
+        _notice = _guidedMode && draft.direction != null
+            ? t(
+                '店招暫存，完成本段後先會保留。',
+                'Sign held temporarily; retained when this passage is completed.',
+              )
+            : name == null
             ? t('店招已記低，可以喺儲存前覆核。', 'Sign recorded for review before saving.')
             : t('已記低店招「$name」。', 'Recorded the sign “$name”.');
       }
@@ -502,7 +594,10 @@ class _MallRecordPageState extends State<MallRecordPage> {
   Future<void> _reviewSign(MallSignDraft sign) async {
     final name = await _askSignName(sign);
     if (mounted && name != null) {
-      await _act(() => draft.reviewSign(sign.id, name));
+      await _act(() async {
+        draft.reviewSign(sign.id, name);
+        await _checkpoint();
+      });
     }
   }
 
@@ -535,7 +630,10 @@ class _MallRecordPageState extends State<MallRecordPage> {
         choice == null) {
       return;
     }
-    await _act(() => draft.verifyConnection(choice.$1, choice.$2));
+    await _act(() async {
+      draft.verifyConnection(choice.$1, choice.$2);
+      await _checkpoint();
+    });
   }
 
   Widget _button(
@@ -560,6 +658,15 @@ class _MallRecordPageState extends State<MallRecordPage> {
             'Finish this recording and review unsaved map' =>
               'Review unsaved map',
             'Start recording camera' => 'Start camera',
+            'Confirm arrival on another floor' when _guidedMode =>
+              'Confirm floor',
+            'Start exit recording camera' when _guidedMode => 'Exit camera',
+            'Capture lift exit' when _guidedMode => 'Exit photo',
+            'Cancel lift connection' when _guidedMode => 'Cancel lift',
+            'Finish and review unpaired map' when _guidedMode => 'Review map',
+            'Retry stopping camera' when _guidedMode => 'Retry stop',
+            'Resume unpaired lift' when _guidedMode => 'Resume lift',
+            'Change actual floor reached' when _guidedMode => 'Change floor',
             'Continue after reaching a recorded position' =>
               'Continue at saved point',
             _ => label,
@@ -700,6 +807,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
         '已另錄 $name 嘅離開方向，請揀下一段實際行走方向。原有到店路線保留。',
         'A separate departure from $name is recorded. Choose the actual next direction. The existing approach is retained.',
       );
+      await _checkpoint();
     });
   }
 
@@ -775,7 +883,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
       ),
     );
     if (confirmed != true || !current()) return;
-    await _act(() {
+    await _act(() async {
       // Core validates same node, actual arrival and verified gate.
       draft.recordExit(gateId);
       _recordedDoor = null;
@@ -783,6 +891,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
         '已記錄戶外出口：$name。請儲存路網。',
         'Outdoor exit recorded: $name. Save the map.',
       );
+      await _checkpoint();
     });
   }
 
@@ -857,44 +966,61 @@ class _MallRecordPageState extends State<MallRecordPage> {
       MallGate(id, point, accuracy: fix.accuracy, stepFree: accessible),
     );
     _notice = t('已連接戶外入口，請儲存路網。', 'Entrance linked. Save the map.');
+    await _checkpoint();
   });
 
+  Widget _guidedDialogLabel(String zh, String en, String shortEnglish) {
+    final label = t(zh, en);
+    return Text(
+      _guidedMode && _compactActions && settings.language == AppLanguage.english
+          ? shortEnglish
+          : label,
+      semanticsLabel: label,
+    );
+  }
+
   Future<void> _lift([MallLift? waiting]) async {
+    if (_guidedMode && waiting != null) return;
     final arrival = draft.incomingId;
     String value = '';
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(
-          waiting == null
-              ? t('確認目前位置係候梯點', 'Confirm lift waiting point')
-              : t(
-                  '確認同一組升降機 ${waiting.group} 嘅出口及面向',
-                  'Confirm exit and facing for lift ${waiting.group}',
-                ),
-        ),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (waiting != null)
-                Text(
-                  t(
-                    '出口參照必須拍到目的層獨有嘅固定樓層標示，唔可以用按鈕。',
-                    'Include a unique fixed floor sign in the exit view. Never use a button.',
-                  ),
-                ),
-              TextField(
-                onChanged: (s) => value = s.trim(),
-                maxLength: 120,
-                decoration: InputDecoration(
-                  labelText: waiting == null
-                      ? t('升降機組別', 'Lift group')
-                      : t('現場樓層牌文字', 'Text on the floor sign at this location'),
+        scrollable: true,
+        title: waiting == null && _guidedMode
+            ? _guidedDialogLabel(
+                '確認目前位置係候梯點',
+                'Confirm lift waiting point',
+                'Lift wait',
+              )
+            : Text(
+                waiting == null
+                    ? t('確認目前位置係候梯點', 'Confirm lift waiting point')
+                    : t(
+                        '確認同一組升降機 ${waiting.group} 嘅出口及面向',
+                        'Confirm exit and facing for lift ${waiting.group}',
+                      ),
+              ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (waiting != null)
+              Text(
+                t(
+                  '出口參照必須拍到目的層獨有嘅固定樓層標示，唔可以用按鈕。',
+                  'Include a unique fixed floor sign in the exit view. Never use a button.',
                 ),
               ),
-            ],
-          ),
+            TextField(
+              onChanged: (s) => value = s.trim(),
+              maxLength: 120,
+              decoration: InputDecoration(
+                labelText: waiting == null
+                    ? t('升降機組別', 'Lift group')
+                    : t('現場樓層牌文字', 'Text on the floor sign at this location'),
+              ),
+            ),
+          ],
         ),
         actions: [
           TextButton(
@@ -903,11 +1029,17 @@ class _MallRecordPageState extends State<MallRecordPage> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: Text(
-              waiting == null
-                  ? t('確認候梯位置', 'Confirm waiting point')
-                  : t('確認出口樓層及面向', 'Confirm exit floor and facing'),
-            ),
+            child: waiting == null && _guidedMode
+                ? _guidedDialogLabel(
+                    '確認候梯位置',
+                    'Confirm waiting point',
+                    'Confirm wait',
+                  )
+                : Text(
+                    waiting == null
+                        ? t('確認候梯位置', 'Confirm waiting point')
+                        : t('確認出口樓層及面向', 'Confirm exit floor and facing'),
+                  ),
           ),
         ],
       ),
@@ -918,9 +1050,13 @@ class _MallRecordPageState extends State<MallRecordPage> {
         arrival != draft.incomingId) {
       return;
     }
-    await _act(() {
+    await _act(() async {
       if (waiting == null) {
         draft.recordLiftWait(value);
+        if (_guidedMode) {
+          await _enterLiftTransition(arrival!);
+          return;
+        }
       } else {
         draft.pairLift(waiting.waitId, value);
       }
@@ -930,7 +1066,556 @@ class _MallRecordPageState extends State<MallRecordPage> {
               'Waiting point recorded. Save and add the exit start on the target floor.',
             )
           : t('已配對，請錄往店舖嘅路段。', 'Paired. Record the walk to the shop.');
+      await _checkpoint();
     });
+  }
+
+  MallLift? get _currentUnpairedWait {
+    final incoming = draft.incomingId;
+    return !_guidedMode ||
+            incoming == null ||
+            !draft.atArrival ||
+            draft.direction != null
+        ? null
+        : draft.lifts
+              .where((lift) => lift.waitId == incoming && lift.exitId == null)
+              .firstOrNull;
+  }
+
+  Future<void> _enterLiftTransition(String waitId) async {
+    final session = _guided;
+    if (session == null ||
+        _currentUnpairedWait?.waitId != waitId ||
+        !_camera.running) {
+      return;
+    }
+    session.pendingLiftWaitId = waitId;
+    _notice = t(
+      '已確認候梯位置。請停止取景後乘升降機，到達另一樓層再錄出口。',
+      'Waiting point confirmed. Stop capture, take the lift, then record the exit at the other floor.',
+    );
+    await _checkpoint();
+    if (_checkpointBlocked || !mounted) return;
+    await _cancelCandidates();
+    if (!await _camera.stop()) {
+      _notice = t(
+        '相機未確認停止。請重試停止先至繼續。',
+        'Camera stop not confirmed. Retry stopping before continuing.',
+      );
+    }
+  }
+
+  Future<void> _resumeUnpairedLift() async {
+    final wait = _currentUnpairedWait;
+    if (wait == null || _busy || !_camera.running) return;
+    // Incoming is the explicitly chosen actual recorded wait, not an arbitrary
+    // old exit start. Companion attests the actual wait before a new lift trip.
+    final generation = _camera.generation;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        scrollable: true,
+        title: _guidedDialogLabel(
+          '繼續未配對升降機 ${wait.group}',
+          'Resume unpaired lift ${wait.group}',
+          'Resume lift',
+        ),
+        content: Text(
+          t(
+            '請確認已實際返到 ${draft.node(wait.waitId)!.name}，保持錄製時嘅面向，先乘搭同一組升降機。',
+            'Confirm you physically returned to ${draft.node(wait.waitId)!.name}, facing as recorded, before taking this same lift.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: Text(t('取消', 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: _guidedDialogLabel(
+              '確認候梯位置',
+              'Confirm waiting point',
+              'Confirm wait',
+            ),
+          ),
+        ],
+      ),
+    );
+    if (!mounted ||
+        confirm != true ||
+        !_camera.running ||
+        _camera.generation != generation ||
+        _currentUnpairedWait?.waitId != wait.waitId) {
+      return;
+    }
+    await _act(() => _enterLiftTransition(wait.waitId));
+  }
+
+  Future<void> _startLiftExitCamera() async {
+    if (_pendingLift == null ||
+        !_targetFloorSelected ||
+        !_camera.supported ||
+        _camera.running ||
+        _camera.status == RouteCaptureStatus.stopUnconfirmed) {
+      return;
+    }
+    await _camera.start(draft.id, draft.baseRevision + 1, monitorHealth: true);
+  }
+
+  Future<void> _chooseLiftFloor() async {
+    final wait = _pendingLift;
+    if (_busy ||
+        wait == null ||
+        _camera.running ||
+        _camera.status == RouteCaptureStatus.stopUnconfirmed) {
+      return;
+    }
+    final sourceId = draft.node(wait.waitId)!.floorId;
+    final source = draft.floors.singleWhere((floor) => floor.id == sourceId);
+    final known = draft.floors.where((floor) => floor.id != sourceId).toList();
+    String selected = 'new', typed = '';
+    final target = await showDialog<String>(
+      context: context,
+      builder: (dialog) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          scrollable: true,
+          title: _guidedDialogLabel(
+            '確認已到達另一樓層',
+            'Confirm actual arrival on another floor',
+            'Confirm floor',
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                t(
+                  '請實際乘搭 ${wait.group} 並離開升降機，企喺出口，核對目前樓層。唔好用升降機按鈕作樓層證據。',
+                  'Take lift ${wait.group}, exit it, stand at the landing and check the actual floor. Do not use a lift button as floor evidence.',
+                ),
+              ),
+              DropdownButtonFormField<String>(
+                initialValue: selected,
+                isExpanded: true,
+                decoration: InputDecoration(
+                  labelText: t('實際到達樓層', 'Actual floor reached'),
+                ),
+                items: [
+                  for (final floor in known)
+                    DropdownMenuItem(value: floor.id, child: Text(floor.label)),
+                  DropdownMenuItem(
+                    value: 'new',
+                    child: Text(t('新增樓層', 'Add a floor')),
+                  ),
+                ],
+                onChanged: (value) => update(() => selected = value ?? 'new'),
+              ),
+              if (selected == 'new')
+                TextField(
+                  maxLength: 120,
+                  onChanged: (value) => update(() => typed = value.trim()),
+                  decoration: InputDecoration(
+                    labelText: t('樓層名稱', 'Floor name'),
+                  ),
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: Text(t('取消', 'Cancel')),
+            ),
+            FilledButton(
+              onPressed: selected == 'new' && !MallMap.validLabel(typed)
+                  ? null
+                  : () => Navigator.pop(
+                      dialog,
+                      selected == 'new'
+                          ? typed
+                          : known.singleWhere((f) => f.id == selected).label,
+                    ),
+              child: _guidedDialogLabel(
+                '已到達此樓層，繼續錄製',
+                'At this floor, continue recording',
+                'Continue',
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted ||
+        target == null ||
+        _pendingLift?.waitId != wait.waitId ||
+        _camera.running) {
+      return;
+    }
+    await _act(() async {
+      // A spelling alias of the same physical source floor is not a lift trip.
+      if (MallFloorEvidence.sameFloorLabel(source.label, target)) {
+        throw const FormatException('Verify a different floor');
+      }
+      final aliases = known
+          .where((f) => MallFloorEvidence.sameFloorLabel(f.label, target))
+          .toList();
+      if (aliases.length > 1) {
+        throw const FormatException('Verify a different floor');
+      }
+      draft.selectLiftFloor(wait.waitId, aliases.firstOrNull?.label ?? target);
+      await _checkpoint();
+      if (_checkpointBlocked || !mounted) return;
+      _notice = t(
+        '已選現場樓層。請拍攝固定樓層牌及面向。',
+        'Actual floor selected. Capture the fixed floor sign and facing.',
+      );
+      await _startLiftExitCamera();
+    });
+  }
+
+  Future<void> _changeLiftFloor() async {
+    final wait = _pendingLift;
+    if (wait == null || !_targetFloorSelected || _busy) return;
+    bool stopped = false;
+    await _act(() async {
+      await _cancelCandidates();
+      stopped = await _camera.stop();
+    });
+    if (mounted && stopped && _pendingLift?.waitId == wait.waitId) {
+      await _chooseLiftFloor();
+    }
+  }
+
+  Future<void> _captureLiftExit() async {
+    final wait = _pendingLift;
+    if (_busy || wait == null || !_targetFloorSelected || !_camera.running) {
+      return;
+    }
+    final generation = _camera.generation, floorId = draft.floor.id;
+    bool current() =>
+        mounted &&
+        _camera.running &&
+        _camera.generation == generation &&
+        _pendingLift?.waitId == wait.waitId &&
+        draft.floor.id == floorId &&
+        _targetFloorSelected &&
+        !_checkpointBlocked;
+    MallCapture? captured;
+    await _act(() async {
+      final image = await _takePhoto(text: true);
+      if (image == null || !current()) return;
+      final layout = await MallEntranceAlignment.decode(image.frame.bytes);
+      if (!current()) return;
+      if (!layout.matches(layout)) {
+        _notice = t(
+          '出口畫面未能分辨左右，請對準固定樓層牌及易認景物重拍。',
+          'Exit view cannot distinguish facing. Retake with a fixed floor sign and distinctive features.',
+        );
+        return;
+      }
+      captured = image;
+    });
+    final image = captured;
+    if (!mounted || image == null || !current()) return;
+    final values = await showDialog<MallPointEntry>(
+      context: context,
+      builder: (_) => MallPointDialog(
+        settings: settings,
+        kind: MallPointKind.start,
+        nodes: draft.floorNodes.toList(),
+        shops: draft.floorShops.toList(),
+        photoLabels: image.recognizedLabels,
+        nearbySignLabels: const [],
+      ),
+    );
+    if (values == null || !mounted) return;
+    if (!current()) {
+      setState(
+        () => _notice = t(
+          '相機已中斷，請重新拍攝升降機出口。',
+          'Camera interrupted. Capture the lift exit again.',
+        ),
+      );
+      return;
+    }
+    final recognizedFloorSigns = image.recognizedLabels
+        .where(
+          (label) => MallFloorEvidence.sameFloorLabel(draft.floor.label, label),
+        )
+        .toList();
+    String sign =
+        recognizedFloorSigns.length == 1 &&
+            !MallFloorEvidence.conflicts(
+              draft.previewMap(),
+              floorId,
+              image.recognizedLabels,
+              verifiedFloorSign: recognizedFloorSigns.single,
+            )
+        ? recognizedFloorSigns.single
+        : '';
+    bool manualAttested = false;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          scrollable: true,
+          title: _guidedDialogLabel(
+            '確認同一組升降機 ${wait.group} 嘅出口及面向',
+            'Confirm the exit and facing for lift ${wait.group}',
+            'Lift exit',
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                t(
+                  '請核對固定樓層牌及實際面向：${draft.floor.label}。唔好用按鈕或估計樓層。',
+                  'Check the actual fixed floor sign and facing: ${draft.floor.label}. Do not use buttons or guess the floor.',
+                ),
+              ),
+              Semantics(
+                label: t('今次拍攝嘅升降機出口相片', 'Newly captured lift exit photo'),
+                image: true,
+                child: ExcludeSemantics(
+                  child: Image.memory(
+                    image.frame.bytes,
+                    height: 144,
+                    fit: BoxFit.contain,
+                  ),
+                ),
+              ),
+              TextFormField(
+                initialValue: sign,
+                maxLength: 120,
+                onChanged: (value) => update(() {
+                  sign = value.trim();
+                  manualAttested = false;
+                }),
+                decoration: InputDecoration(
+                  labelText: t(
+                    '現場樓層牌文字',
+                    'Text on the floor sign at this location',
+                  ),
+                ),
+              ),
+              if (MallMap.validLabel(sign) &&
+                  !MallFloorEvidence.reads(sign, image.recognizedLabels)) ...[
+                Text(
+                  t(
+                    '相片文字未能自動核實。只有親眼睇清楚相片內嘅固定樓層牌先可以確認，否則取消重拍。',
+                    'The sign was not read automatically. Confirm only if you can clearly see the fixed floor sign in the photo; otherwise cancel and retake.',
+                  ),
+                ),
+                CheckboxListTile(
+                  value: manualAttested,
+                  onChanged: (value) =>
+                      update(() => manualAttested = value == true),
+                  title: Text(
+                    t(
+                      '我已親眼核實相片內固定樓層牌及面向',
+                      'I visually verified the fixed floor sign and facing in this photo',
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: Text(t('取消', 'Cancel')),
+            ),
+            FilledButton(
+              onPressed:
+                  MallMap.validLabel(sign) &&
+                      (MallFloorEvidence.reads(sign, image.recognizedLabels) ||
+                          manualAttested)
+                  ? () => Navigator.pop(dialog, true)
+                  : null,
+              child: _guidedDialogLabel(
+                '確認出口樓層及面向',
+                'Confirm exit floor and facing',
+                'Confirm exit',
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    if (!current()) {
+      setState(
+        () => _notice = t(
+          '相機已中斷，請重新拍攝升降機出口。',
+          'Camera interrupted. Capture the lift exit again.',
+        ),
+      );
+      return;
+    }
+    await _act(() async {
+      if (!current()) return;
+      if (!MallMap.validLabel(sign) ||
+          (!MallFloorEvidence.reads(sign, image.recognizedLabels) &&
+              !manualAttested) ||
+          MallFloorEvidence.conflicts(
+            draft.previewMap(),
+            floorId,
+            image.recognizedLabels,
+            verifiedFloorSign: sign,
+          )) {
+        _notice = t(
+          '樓層牌未能核對，或畫面有其他樓層。未配對，請重新拍攝。',
+          'Floor sign could not be verified or another floor is visible. Not paired. Retake the exit.',
+        );
+        return;
+      }
+      // Only this freshly captured and confirmed start may pair this wait.
+      // There is no await between the new start, actual link and clearing pending.
+      draft.recordStart(
+        name: values.name,
+        facing: mallStartFacing(settings, values.facing),
+        capture: image,
+        existingNodeId: values.existingNodeId,
+      );
+      draft.pairLift(wait.waitId, sign);
+      _guided!.pendingLiftWaitId = null;
+      _recordedDoor = null;
+      await _checkpoint();
+      if (!_checkpointBlocked) {
+        _notice = t(
+          '已配對 ${wait.group}，可以繼續錄製呢層路線。',
+          'Lift ${wait.group} paired. Continue recording on this floor.',
+        );
+      }
+    });
+  }
+
+  Future<void> _cancelLiftTransition() async {
+    final wait = _pendingLift;
+    if (wait == null || _busy) return;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        scrollable: true,
+        title: _guidedDialogLabel(
+          '取消升降機接駁？',
+          'Cancel lift connection?',
+          'Cancel lift?',
+        ),
+        content: Text(
+          t(
+            '保留已錄候梯位置，唔會建立跨樓層連接。繼續前要重新核對現場位置。',
+            'Keep the recorded waiting point without creating a floor connection. Verify your physical position before continuing.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: Text(t('繼續接駁', 'Keep pairing')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: _guidedDialogLabel(
+              '保留候梯位置並取消',
+              'Keep waiting point and cancel',
+              'Cancel lift',
+            ),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirm != true || _pendingLift?.waitId != wait.waitId) {
+      return;
+    }
+    await _act(() async {
+      await _cancelCandidates();
+      if (!await _camera.stop() || !mounted) return;
+      draft.interruptCapture(discardUnanchoredSigns: true);
+      _guided!.pendingLiftWaitId = null;
+      await _checkpoint();
+      if (!_checkpointBlocked) {
+        _notice = t(
+          '候梯位置保留，未配對。請重新核對現場位置。',
+          'Waiting point retained, unpaired. Verify physical position again.',
+        );
+      }
+    });
+  }
+
+  ({List<Widget> details, List<Widget> actions}) _liftRecordingStep(
+    MallLift lift,
+  ) {
+    final busy =
+        _camera.status == RouteCaptureStatus.starting ||
+        _camera.status == RouteCaptureStatus.stopping;
+    final unconfirmed = _camera.status == RouteCaptureStatus.stopUnconfirmed;
+    final selected = _targetFloorSelected;
+    return (
+      details: <Widget>[
+        Semantics(
+          header: true,
+          child: Text(
+            t('升降機接駁 · ${lift.group}', 'Lift connection · ${lift.group}'),
+          ),
+        ),
+        Text(
+          t(
+            '由 ${draft.floorLabel(lift.waitId)} 出發；未配對，暫不可跨樓層導航。',
+            'From ${draft.floorLabel(lift.waitId)}; not paired, no cross-floor guidance yet.',
+          ),
+        ),
+        if (selected)
+          _nextStep(
+            '已選 ${draft.floor.label}。請實際站喺升降機出口，對準固定樓層牌及清晰面向。',
+            '${draft.floor.label} selected. Stand at the lift landing and aim at the fixed floor sign with a clear facing.',
+          )
+        else
+          _nextStep(
+            '確認相機停止後乘升降機。實際到達另一層先揀樓層。',
+            'Take the lift only after camera capture stops. Choose the floor after actual arrival.',
+          ),
+        if (mallCameraStatus(settings, _camera.status) case final status?)
+          Semantics(liveRegion: true, child: Text(status)),
+        if (selected && !busy && !unconfirmed)
+          _button('更改實際到達樓層', 'Change actual floor reached', _changeLiftFloor),
+      ],
+      actions: <Widget>[
+        if (!busy) ...[
+          if (unconfirmed || (!selected && _camera.running))
+            _button(
+              '重試停止相機',
+              'Retry stopping camera',
+              () => _act(() async {
+                await _camera.stop();
+              }),
+              filled: true,
+            )
+          else if (!selected)
+            _button(
+              '確認已到達另一樓層',
+              'Confirm arrival on another floor',
+              _chooseLiftFloor,
+              filled: true,
+            )
+          else if (_camera.running)
+            _shutter('拍攝升降機出口', 'Capture lift exit', _captureLiftExit)
+          else
+            _button(
+              '開啟出口錄路相機',
+              'Start exit recording camera',
+              _camera.supported ? _startLiftExitCamera : null,
+              filled: true,
+            ),
+          if (!unconfirmed) ...[
+            _button('取消升降機接駁', 'Cancel lift connection', _cancelLiftTransition),
+            _button(
+              '完成本次錄製，覆核未配對路網',
+              'Finish and review unpaired map',
+              _finishRecording,
+            ),
+          ],
+        ],
+      ],
+    );
   }
 
   Future<void> _retake() async {
@@ -983,6 +1668,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
       draft.replaceReference(id, image);
       _recordedDoor = null;
       _notice = t('已替換，請覆核後儲存。', 'View replaced. Review before saving.');
+      await _checkpoint();
     });
   }
 
@@ -1008,9 +1694,10 @@ class _MallRecordPageState extends State<MallRecordPage> {
       );
       if (discard != true || !mounted) return;
     }
-    await _act(() {
-      draft.cancelSegment();
+    await _act(() async {
+      draft.cancelSegment(discardUnanchoredSigns: _guidedMode);
       _smartSelectionPending = false;
+      await _checkpoint();
     });
   }
 
@@ -1034,7 +1721,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
         if (draft.atStart) ('連接戶外入口', 'Link outdoor entrance', _connectGate),
         if (draft.atArrival && !draft.lifts.any((l) => l.waitId == incoming))
           ('記錄升降機候梯點', 'Record lift waiting point', () => _lift()),
-        if (draft.atStart)
+        if (!_guidedMode && draft.atStart)
           for (final l in draft.lifts)
             if (l.exitId == null &&
                 draft.node(l.waitId)!.floorId != draft.floor.id)
@@ -1082,15 +1769,30 @@ class _MallRecordPageState extends State<MallRecordPage> {
     child: Text(t(zh, en), style: Theme.of(context).textTheme.titleMedium),
   );
 
+  Future<void> _beginDirection(MallDirection direction, {String? from}) async {
+    if (_pendingLift != null) return;
+    await _act(() async {
+      if (from != null) draft.continueFrom(from);
+      _smartSelectionPending = false;
+      draft.beginSegment(direction);
+      await _checkpoint();
+    });
+    if (_guidedMode &&
+        !_checkpointBlocked &&
+        mounted &&
+        _camera.running &&
+        draft.direction == direction) {
+      _startCandidates();
+    }
+  }
+
   Widget _chooseDirection() => Row(
     spacing: 8,
     children: [
       for (final (direction, _, _) in mallDirectionButtons)
         Expanded(
           child: OutlinedButton(
-            onPressed: _busy
-                ? null
-                : () => _act(() => draft.beginSegment(direction)),
+            onPressed: _busy ? null : () => _beginDirection(direction),
             style: OutlinedButton.styleFrom(
               minimumSize: const Size(0, 48),
               padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
@@ -1193,13 +1895,20 @@ class _MallRecordPageState extends State<MallRecordPage> {
             ),
           if (draft.exitGateChoices.isNotEmpty)
             _button('記錄戶外出口', 'Record outdoor exit', _recordOutdoorExit),
-          _button(
-            '到達已錄位置後繼續',
-            'Continue after reaching a recorded position',
-            () => _continueFrom(excludeApproachId: incoming),
-          ),
+          if (!_guidedMode)
+            _button(
+              '到達已錄位置後繼續',
+              'Continue after reaching a recorded position',
+              () => _continueFrom(excludeApproachId: incoming),
+            ),
         ],
         actions: [
+          if (_guidedMode && draft.approaches.keys.any((id) => id != incoming))
+            _button(
+              '到達已錄位置後繼續',
+              'Continue after reaching a recorded position',
+              () => _continueFrom(excludeApproachId: incoming),
+            ),
           _button(
             '由目前位置繼續錄路',
             'Continue recording from here',
@@ -1254,7 +1963,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
               '到地標、分叉或店門前幾步停低，手機向前。先拍到達前嘅畫面，未到點住。',
               'Stop a few steps before the landmark, junction or shop entrance. Aim forward and capture the approach view before reaching it.',
             ),
-            if (_collecting)
+            if (_collecting && !_guidedMode)
               Text(
                 t(
                   '自動取景：已暫存 ${_candidates?.frames.length ?? 0} 張。相片不會自動儲存或建立路網。',
@@ -1271,9 +1980,16 @@ class _MallRecordPageState extends State<MallRecordPage> {
         ],
       ],
       actions: [
-        if (direction == null)
-          _chooseDirection()
-        else if (draft.hasApproach)
+        if (direction == null) ...[
+          if (_currentUnpairedWait != null)
+            _button(
+              '繼續未配對升降機',
+              'Resume unpaired lift',
+              _resumeUnpairedLift,
+              filled: true,
+            ),
+          _chooseDirection(),
+        ] else if (draft.hasApproach)
           _captureArrivalActions()
         else ...[
           _button(
@@ -1295,6 +2011,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
   }
 
   ({List<Widget> details, List<Widget> actions}) _recording() {
+    if (_pendingLift case final lift?) return _liftRecordingStep(lift);
     final cameraBusy =
         _camera.status == RouteCaptureStatus.starting ||
         _camera.status == RouteCaptureStatus.stopping;
@@ -1314,12 +2031,15 @@ class _MallRecordPageState extends State<MallRecordPage> {
               'Verify and resume draft: ${draft.node(entry.key)!.name} · ${mallDirection(settings, entry.value)}',
               !_camera.running
                   ? null
-                  : () => _act(() {
-                      draft.continueFrom(entry.key);
-                      _smartSelectionPending = false;
-                      draft.beginSegment(entry.value);
-                    }),
+                  : () => _beginDirection(entry.value, from: entry.key),
             ),
+        if (_guidedMode)
+          Semantics(
+            header: true,
+            child: Text(
+              t('智能錄路 · 未發布路網', 'Guided recording · Unpublished map'),
+            ),
+          ),
         if (cameraStatus != null)
           Semantics(liveRegion: true, child: Text(cameraStatus)),
         ...?step?.details,
@@ -1374,8 +2094,12 @@ class _MallRecordPageState extends State<MallRecordPage> {
   Future<void> _finishRecording({bool saveIfReady = false}) => _act(() async {
     await _cancelCandidates();
     if (!mounted) return;
-    if (draft.direction != null) draft.interruptCapture();
+    if (draft.direction != null) {
+      draft.interruptCapture(discardUnanchoredSigns: _guidedMode);
+    }
     if (!await _camera.stop() || !mounted) return;
+    await _checkpoint();
+    if (_checkpointBlocked || !mounted) return;
     // Keep the review page available for recovery if the write fails.
     setState(() => _reviewing = true);
     if (_needsTopologyReview) {
@@ -1399,13 +2123,89 @@ class _MallRecordPageState extends State<MallRecordPage> {
     );
   }
 
+  // A lost acknowledgement is not permission to create another version.
+  Future<MallSavedMap?> _publishCandidate() async {
+    final session = _guided;
+    if (session == null) return widget.store.saveRecording(draft);
+    try {
+      return await session.publish();
+    } on RouteStoreFailure catch (failure) {
+      bool verifiedCapacityRefusal = false;
+      try {
+        final same = await MallGuidedSession.reconcilePublished(
+          session.entry,
+          session.store,
+          session.journal,
+        );
+        if (same != null) return same;
+        verifiedCapacityRefusal =
+            failure.problem == RouteProblem.capacity &&
+            await _unchangedPublicationBase();
+      } on RouteStoreFailure {
+        /* Cannot verify the write. */
+      }
+      // Only a verified capacity refusal can use the existing explicit fallback.
+      if (verifiedCapacityRefusal) rethrow;
+      _publicationUnconfirmed = true;
+      _notice = t(
+        '正式儲存結果未能確認。請先核對，唔好重複發布。',
+        'Publication could not be confirmed. Check the result before publishing again.',
+      );
+      return null;
+    }
+  }
+
+  Future<bool> _unchangedPublicationBase() async {
+    final item = (await widget.store.list())
+        .where((row) => row.id == draft.id)
+        .firstOrNull;
+    return draft.baseRevision == 0 && draft.baseVersion == 0 && item == null ||
+        item != null &&
+            item.problem == null &&
+            item.name == draft.name &&
+            item.revision == draft.baseRevision &&
+            item.activeVersion == draft.baseVersion;
+  }
+
+  Future<void> _checkPublication() async {
+    final session = _guided!;
+    try {
+      final same = await MallGuidedSession.reconcilePublished(
+        session.entry,
+        session.store,
+        session.journal,
+      );
+      if (same != null) {
+        await _completePublication(same);
+        return;
+      }
+      if (await _unchangedPublicationBase()) {
+        await _checkpoint();
+        _publicationUnconfirmed = false;
+        if (!_checkpointBlocked) {
+          _notice = t(
+            '已核對：未有發布新路網。可重新確認儲存。',
+            'Verified: no new map was published. You can explicitly save again.',
+          );
+        }
+        return;
+      }
+    } catch (_) {
+      /* Preserve the last confirmed journal, never assume. */
+    }
+    _notice = t(
+      '仍未能核對正式儲存結果。保留草稿，請返回管理頁再核對。',
+      'Still unable to verify publication. Keep the draft and check the management list.',
+    );
+  }
+
   Future<void> _saveRecording() async {
     for (final sign in draft.pendingSigns.toList()) {
       draft.reviewSign(sign.id, sign.confirmedName!);
     }
-    MallSavedMap saved;
+    MallSavedMap? saved;
     try {
-      saved = await widget.store.saveRecording(draft);
+      saved = await _publishCandidate();
     } on RouteStoreFailure catch (failure) {
       final extras = draft.newIntermediateCount;
       if (failure.problem != RouteProblem.capacity || extras == 0) rethrow;
@@ -1442,13 +2242,50 @@ class _MallRecordPageState extends State<MallRecordPage> {
         return;
       }
       draft.discardNewIntermediateViews();
-      saved = await widget.store.saveRecording(draft);
+      saved = await _publishCandidate();
+    }
+    if (saved != null) await _completePublication(saved);
+  }
+
+  Future<void> _completePublication(MallSavedMap saved) async {
+    _published = true;
+    if (_guided case final session?) {
+      try {
+        await session.discardJournal();
+      } on RouteStoreFailure {
+        if (mounted) {
+          await showDialog<void>(
+            context: context,
+            builder: (dialog) => AlertDialog(
+              scrollable: true,
+              title: _guidedDialogLabel(
+                '正式路網已儲存',
+                'Map published',
+                'Map saved',
+              ),
+              content: Text(
+                t(
+                  '草稿清理未完成，可稍後喺錄路草稿頁核對。請勿重複儲存。',
+                  'Draft cleanup is pending. Check the recording draft list later; do not publish again.',
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialog),
+                  child: Text(t('知道', 'OK')),
+                ),
+              ],
+            ),
+          );
+        }
+      }
     }
     if (mounted) Navigator.pop(context, saved);
   }
 
   ({List<Widget> details, List<Widget> actions}) _review() {
     final signs = draft.pendingSigns;
+    final reviewedMap = _guidedMode ? draft.previewMap() : null;
     final remaining = signs.where((sign) => sign.confirmedName == null).length;
     final readyToSave = remaining == 0;
     final reviewOrder = [
@@ -1482,6 +2319,10 @@ class _MallRecordPageState extends State<MallRecordPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (reviewedMap?.nodes[sign.nodeId]?.floorId
+                      case final floorId?)
+                    if (reviewedMap?.floors[floorId]?.label case final floor?)
+                      Text(t('樓層：$floor', 'Floor: $floor')),
                   ExcludeSemantics(
                     child: Image.memory(sign.capture.frame.bytes, height: 110),
                   ),
@@ -1508,7 +2349,10 @@ class _MallRecordPageState extends State<MallRecordPage> {
                   _button(
                     '略過店招',
                     'Skip sign',
-                    () => _act(() => draft.reviewSign(sign.id, null)),
+                    () => _act(() async {
+                      draft.reviewSign(sign.id, null);
+                      await _checkpoint();
+                    }),
                   ),
                 ],
               ),
@@ -1518,8 +2362,12 @@ class _MallRecordPageState extends State<MallRecordPage> {
           Text(
             lift.exitId == null
                 ? t(
-                    '${lift.group} 未配對，只存草稿。',
-                    '${lift.group} unpaired. Draft only.',
+                    _guidedMode
+                        ? '${lift.group} 未配對，唔可用作跨樓層導航。'
+                        : '${lift.group} 未配對，只存草稿。',
+                    _guidedMode
+                        ? '${lift.group} unpaired. Not available for cross-floor guidance.'
+                        : '${lift.group} unpaired. Draft only.',
                   )
                 : t(
                     '${lift.group} 由 ${draft.floorLabel(lift.waitId)} 到 ${draft.floorLabel(lift.exitId!)}',
@@ -1567,8 +2415,158 @@ class _MallRecordPageState extends State<MallRecordPage> {
     );
   }
 
+  Widget _guidedDockStatus() {
+    final status = _camera.status;
+    final count = _candidates?.frames.length ?? 0;
+    final waiting = _pendingLift;
+    final short = _collecting
+        ? t('已暫存 $count 張（未儲存）', '$count photos held (not saved)')
+        : status == RouteCaptureStatus.starting
+        ? t('開啟相機中', 'Starting camera')
+        : status == RouteCaptureStatus.stopping
+        ? t('停止相機中', 'Stopping camera')
+        : status == RouteCaptureStatus.stopUnconfirmed
+        ? t('停止相機未確認', 'Stop not confirmed')
+        : waiting != null && !_targetFloorSelected
+        ? t('待確認到達樓層', 'Verify floor reached')
+        : !_camera.running
+        ? t('相機未開啟', 'Camera stopped')
+        : waiting != null
+        ? t('待拍攝升降機出口', 'Capture lift exit')
+        : draft.hasApproach
+        ? t('待拍攝實際終點', 'Capture actual endpoint')
+        : draft.direction != null
+        ? t('待拍攝接近相片', 'Capture approach photo')
+        : draft.incomingId == null
+        ? t('待核對現場位置', 'Verify position')
+        : t('已確認位置', 'Position confirmed');
+    return Semantics(
+      key: _collecting
+          ? const ValueKey('guided-candidate-count')
+          : const ValueKey('guided-live-status'),
+      liveRegion: true,
+      child: Text(
+        '$short · ${draft.floor.label}',
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        semanticsLabel: _collecting
+            ? t(
+                '錄製樓層 ${draft.floor.label}，自動取景：已暫存 $count 張。相片未儲存，需同行者覆核。',
+                'Recording floor ${draft.floor.label}. Automatic capture: $count photos held, not saved. Companion review required.',
+              )
+            : t(
+                '錄製樓層 ${draft.floor.label}，$short',
+                'Recording floor ${draft.floor.label}, $short',
+              ),
+        textAlign: TextAlign.center,
+      ),
+    );
+  }
+
+  Widget _boundedGuidedDock(
+    BoxConstraints body,
+    List<Widget> actions, {
+    required bool showStatus,
+  }) {
+    final height = (body.maxHeight - 4 - (body.maxHeight >= 240 ? 48 : 0))
+        .clamp(0.0, body.maxHeight);
+    final leading = <Widget>[
+      if (showStatus) _guidedDockStatus(),
+      if (actions.isNotEmpty) actions.first,
+    ];
+    final secondary = actions.skip(1).toList();
+    Widget scroll(List<Widget> children, {Key? key}) => SingleChildScrollView(
+      key: key,
+      primary: false,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 4,
+        children: children,
+      ),
+    );
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: height),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+        child: LayoutBuilder(
+          builder: (context, dock) {
+            // When the keyboard leaves almost no room, all controls still have
+            // a scroll path instead of overflowing the underlying route.
+            if (dock.maxHeight < 140 || secondary.isEmpty) {
+              return scroll([
+                ...leading,
+                ...secondary,
+              ], key: const ValueKey('guided-dock-all-scroll'));
+            }
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 4,
+              children: [
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: dock.maxHeight * .65),
+                  child: scroll(
+                    leading,
+                    key: const ValueKey('guided-dock-primary-scroll'),
+                  ),
+                ),
+                Flexible(
+                  child: scroll(
+                    secondary,
+                    key: const ValueKey('guided-dock-secondary-scroll'),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   Widget _body() {
-    final parts = _reviewing ? _review() : _recording();
+    final parts = _publicationUnconfirmed
+        ? (
+            details: <Widget>[
+              Text(
+                t(
+                  '唔會重複發布。先核對正式儲存結果。',
+                  'Do not publish twice. Check the publication result first.',
+                ),
+              ),
+            ],
+            actions: <Widget>[
+              _button(
+                '核對正式儲存結果',
+                'Check publication result',
+                () => _act(_checkPublication, allowBlocked: true),
+                filled: true,
+              ),
+            ],
+          )
+        : _checkpointBlocked
+        ? (
+            details: <Widget>[
+              Text(
+                t(
+                  '上一次已確認嘅進度仍保留。請重試儲存今次進度。',
+                  'The last confirmed progress is retained. Retry saving this progress.',
+                ),
+              ),
+            ],
+            actions: <Widget>[
+              _button(
+                '重試保存錄路進度',
+                'Retry saving recording progress',
+                () => _act(_checkpoint, allowBlocked: true),
+                filled: true,
+              ),
+            ],
+          )
+        : _reviewing
+        ? _review()
+        : _recording();
     return LayoutBuilder(
       builder: (context, body) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1580,7 +2578,11 @@ class _MallRecordPageState extends State<MallRecordPage> {
           Expanded(
             child: LayoutBuilder(
               builder: (context, constraints) {
-                final preview = !_reviewing && _camera.running;
+                final preview =
+                    !_publicationUnconfirmed &&
+                    !_checkpointBlocked &&
+                    !_reviewing &&
+                    _camera.running;
                 final compact =
                     MediaQuery.textScalerOf(context).scale(16) > 22 ||
                     body.maxWidth < 360;
@@ -1632,22 +2634,96 @@ class _MallRecordPageState extends State<MallRecordPage> {
           Material(
             key: const ValueKey('mall-record-action-dock'),
             color: Theme.of(context).colorScheme.surface,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: 4,
-                children: parts.actions,
-              ),
-            ),
+            child: _guidedMode
+                ? _boundedGuidedDock(
+                    body,
+                    parts.actions,
+                    showStatus:
+                        !_reviewing &&
+                        !_checkpointBlocked &&
+                        !_publicationUnconfirmed,
+                  )
+                : Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      spacing: 4,
+                      children: parts.actions,
+                    ),
+                  ),
           ),
         ],
       ),
     );
   }
 
+  Future<void> _confirmGuidedExit() async {
+    final choice = await showDialog<int>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        scrollable: true,
+        title: _guidedDialogLabel(
+          '離開智能錄路？',
+          'Leave guided recording?',
+          'Leave recording?',
+        ),
+        content: Text(
+          t(
+            '已確認嘅錄路進度可稍後繼續。未確認相片唔會變成正式路網。',
+            'Confirmed recording progress can be resumed later. Unconfirmed photos will not become a published map.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: _guidedDialogLabel('返回錄路', 'Keep recording', 'Continue'),
+          ),
+          if (!_publicationUnconfirmed)
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, 2),
+              child: _guidedDialogLabel(
+                '放棄本次錄製',
+                'Discard this recording',
+                'Discard draft',
+              ),
+            ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, 1),
+            child: (_checkpointBlocked || _publicationUnconfirmed)
+                ? _guidedDialogLabel(
+                    '保留上次確認進度並離開',
+                    'Keep last confirmed progress and leave',
+                    'Keep prior & leave',
+                  )
+                : _guidedDialogLabel(
+                    '保留錄路進度並離開',
+                    'Keep progress and leave',
+                    'Keep & leave',
+                  ),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || choice == null) return;
+    await _act(() async {
+      await _cancelCandidates();
+      if (!await _camera.stop() || !mounted) return;
+      if (choice == 2) {
+        await _guided!.discardJournal();
+      } else if (!_checkpointBlocked && !_publicationUnconfirmed) {
+        await _checkpoint();
+        if (_checkpointBlocked) return;
+      }
+      if (mounted) Navigator.pop(context);
+    }, allowBlocked: true);
+  }
+
   Future<void> _confirmDiscard() async {
+    if (_guidedMode) {
+      await _confirmGuidedExit();
+      return;
+    }
     final discard = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -1669,7 +2745,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
 
   @override
   Widget build(BuildContext context) => PopScope<MallSavedMap>(
-    canPop: !_busy && !draft.hasStart,
+    canPop: !_guidedMode && !_busy && !draft.hasStart,
     onPopInvokedWithResult: (didPop, _) {
       if (didPop) {
         unawaited(_camera.stop());
@@ -1681,12 +2757,20 @@ class _MallRecordPageState extends State<MallRecordPage> {
       appBar: AppBar(
         title: Text(
           t(
-            _reviewing ? '覆核店招' : '錄商場路網',
-            _reviewing ? 'Review shop signs' : 'Record mall map',
+            _reviewing
+                ? (_guidedMode ? '覆核完整路網' : '覆核店招')
+                : _guidedMode
+                ? '智能錄路'
+                : '錄商場路網',
+            _reviewing
+                ? (_guidedMode ? 'Review complete map' : 'Review shop signs')
+                : _guidedMode
+                ? 'Guided recording'
+                : 'Record mall map',
           ),
         ),
         actions: [
-          if (!_reviewing && _camera.running)
+          if (!_checkpointBlocked && !_reviewing && _camera.running)
             IconButton(
               tooltip: t('暫停相機', 'Pause camera'),
               onPressed: _busy

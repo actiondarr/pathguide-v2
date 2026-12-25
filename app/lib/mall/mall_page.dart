@@ -9,6 +9,8 @@ import '../ui/saved_route_actions.dart';
 import '../route_memory/route_package.dart';
 import '../settings/app_settings.dart';
 import 'mall_guidance_page.dart';
+import 'mall_draft_journal.dart';
+import 'mall_guided_session.dart';
 import 'mall_map.dart';
 import 'mall_record_page.dart';
 import 'mall_return_page.dart';
@@ -36,6 +38,7 @@ class MallPage extends StatefulWidget {
     super.key,
     required this.settings,
     this.openStore,
+    this.openJournal,
     this.planning = false,
     this.management = true,
     this.managementFocus = MallManagementFocus.all,
@@ -49,6 +52,7 @@ class MallPage extends StatefulWidget {
 
   final AppSettings settings;
   final Future<MallStore> Function()? openStore;
+  final Future<MallDraftJournal> Function()? openJournal;
   final bool planning, management;
   final MallManagementFocus managementFocus;
   final MallManagementHeading? managementHeading;
@@ -256,6 +260,274 @@ class _MallPageState extends State<MallPage> {
 
   String? _notice;
   String t(String zh, String en) => mallText(widget.settings, zh, en);
+  Future<MallDraftJournal> Function()? get _journalOpener =>
+      widget.management && !widget.planning
+      ? widget.openJournal ??
+            (widget.openStore == null ? MallDraftJournal.open : null)
+      : null;
+  Future<(MallDraftJournal, List<MallDraftEntry>)>? _drafts;
+  Future<(MallDraftJournal, List<MallDraftEntry>)> _loadDrafts() async {
+    final journal = await _journalOpener!();
+    return (journal, await journal.list());
+  }
+
+  void _refreshDrafts() {
+    if (_journalOpener != null &&
+        widget.managementFocus != MallManagementFocus.floorsAndLifts) {
+      _drafts = _loadDrafts();
+    }
+  }
+
+  Future<void> _beginGuided(
+    MallStore store,
+    List<RouteLibraryEntry> entries,
+  ) async {
+    if (_opening || _journalOpener == null) return;
+    setState(() {
+      _opening = true;
+      _notice = null;
+    });
+    try {
+      final (journal, drafts) = await _loadDrafts();
+      if (!mounted) return;
+      await _record(
+        context,
+        widget.settings,
+        store,
+        widget.previewBuilder,
+        journal: journal,
+        existingNames: [
+          for (final item in entries) item.name,
+          for (final d in drafts) d.name,
+        ],
+      );
+    } catch (_) {
+      if (mounted) {
+        _notice = t(
+          '未能開啟智能錄路草稿。原有路網不變，請重試。',
+          'Could not open guided recording. Existing maps are unchanged. Retry.',
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _opening = false);
+        _refreshLibrary();
+      }
+    }
+  }
+
+  Widget _guidedDialogLabel(String zh, String en, String shortEnglish) {
+    final compactEnglish =
+        widget.settings.language == AppLanguage.english &&
+        (MediaQuery.sizeOf(context).width < 360 ||
+            MediaQuery.textScalerOf(context).scale(16) > 22);
+    final label = t(zh, en);
+    return Text(compactEnglish ? shortEnglish : label, semanticsLabel: label);
+  }
+
+  Future<void> _resumeGuided(
+    MallStore store,
+    MallDraftJournal journal,
+    MallDraftEntry entry,
+  ) async {
+    if (_opening) return;
+    setState(() {
+      _opening = true;
+      _notice = null;
+    });
+    try {
+      MallGuidedSession? session;
+      try {
+        session = await MallGuidedSession.restore(entry, store, journal);
+      } on RouteStoreFailure catch (failure) {
+        if (failure.problem != RouteProblem.conflict) rethrow;
+        final published = await MallGuidedSession.reconcilePublished(
+          entry,
+          store,
+          journal,
+        );
+        if (!mounted) return;
+        if (published == null) {
+          _notice = t(
+            '正式路網已更改，未能安全續錄。草稿保留，請先核對路網。',
+            'The published map changed. Cannot safely resume; draft retained. Check the map first.',
+          );
+          return;
+        }
+        final clean = await showDialog<bool>(
+          context: context,
+          builder: (dialog) => AlertDialog(
+            scrollable: true,
+            title: _guidedDialogLabel(
+              '正式路網已儲存',
+              'Map already published',
+              'Map saved',
+            ),
+            content: Text(
+              t(
+                '已核對係同一份路網。只清理已完成嘅錄路草稿？',
+                'Verified this is the same published map. Clear only its finished recording draft?',
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialog),
+                child: Text(t('保留', 'Keep')),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialog, true),
+                child: _guidedDialogLabel(
+                  '清理已完成草稿',
+                  'Clear finished draft',
+                  'Clear draft',
+                ),
+              ),
+            ],
+          ),
+        );
+        if (clean == true) await journal.discard(entry);
+        return;
+      }
+      if (!mounted) return;
+      final resumed = session;
+      await Navigator.of(context).push<MallSavedMap>(
+        MaterialPageRoute(
+          builder: (_) => MallRecordPage(
+            settings: widget.settings,
+            recording: resumed.recording,
+            store: store,
+            previewBuilder: widget.previewBuilder,
+            guidedSession: resumed,
+          ),
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        _notice = t(
+          '未能核對智能錄路草稿，未有更改任何路網。',
+          'Could not verify the recording draft. No map was changed.',
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _opening = false);
+        _refreshLibrary();
+      }
+    }
+  }
+
+  Future<void> _discardGuidedDraft(
+    MallDraftJournal journal,
+    MallDraftEntry entry,
+  ) async {
+    if (_opening) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        scrollable: true,
+        title: Text(
+          t(
+            '放棄「${entry.name}」錄路草稿？',
+            'Discard recording draft “${entry.name}”?',
+          ),
+        ),
+        content: Text(
+          t(
+            '只會刪除呢份未完成錄路草稿；已發布嘅正式路網、舊版本及其他錄路唔會刪除。',
+            'Only this unfinished recording draft will be discarded. Published maps, previous versions, and other recordings are retained.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: Text(t('取消', 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: _guidedDialogLabel(
+              '放棄呢份錄路草稿',
+              'Discard this recording draft',
+              'Discard draft',
+            ),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true || _opening) return;
+    setState(() {
+      _opening = true;
+      _notice = null;
+    });
+    try {
+      await journal.discard(entry);
+    } on RouteStoreFailure {
+      if (mounted) {
+        _notice = t(
+          '未能確認放棄草稿結果，請重新核對。正式路網不受影響。',
+          'Could not confirm draft discard. Check again. Published maps are unaffected.',
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _opening = false);
+        _refreshLibrary();
+      }
+    }
+  }
+
+  Widget _guidedDraftSection(MallStore store) => FutureBuilder(
+    future: _drafts ??= _loadDrafts(),
+    builder: (context, snapshot) {
+      if (snapshot.connectionState != ConnectionState.done) {
+        return const LinearProgressIndicator();
+      }
+      final result = snapshot.data;
+      if (result == null) {
+        return TextButton(
+          onPressed: _refreshLibrary,
+          child: Text(
+            t('智能錄路草稿未能讀取，重試', 'Could not read guided drafts. Retry.'),
+          ),
+        );
+      }
+      final (journal, drafts) = result;
+      if (drafts.isEmpty) return const SizedBox.shrink();
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
+            header: true,
+            child: Text(t('未完成智能錄路', 'Unfinished guided recordings')),
+          ),
+          for (final d in drafts)
+            ListTile(
+              leading: const Icon(Icons.edit_location_alt_outlined),
+              title: Text(
+                t('繼續智能錄路草稿：${d.name}', 'Resume guided recording: ${d.name}'),
+              ),
+              subtitle: Text(
+                t(
+                  '未發布 · 需重新核對現場位置',
+                  'Unpublished · Verify physical position again',
+                ),
+              ),
+              trailing: IconButton(
+                tooltip: t(
+                  '放棄呢份錄路草稿：${d.name}',
+                  'Discard recording draft: ${d.name}',
+                ),
+                icon: const Icon(Icons.delete_outline),
+                onPressed: _opening
+                    ? null
+                    : () => _discardGuidedDraft(journal, d),
+              ),
+              enabled: !_opening,
+              onTap: _opening ? null : () => _resumeGuided(store, journal, d),
+            ),
+        ],
+      );
+    },
+  );
 
   Future<(MallStore, List<RouteLibraryEntry>)> _load() async {
     final store = await (widget.openStore?.call() ?? MallStore.open());
@@ -383,6 +655,7 @@ class _MallPageState extends State<MallPage> {
     final next = _load();
     setState(() {
       _library = next;
+      _refreshDrafts();
     });
   }
 
@@ -410,6 +683,7 @@ class _MallPageState extends State<MallPage> {
               initial: saved,
               focus: widget.managementFocus,
               previewBuilder: widget.previewBuilder,
+              openJournal: _journalOpener,
             ),
           ),
         );
@@ -452,6 +726,7 @@ class _MallPageState extends State<MallPage> {
             store: store,
             initial: saved,
             previewBuilder: widget.previewBuilder,
+            openJournal: _journalOpener,
             onFinished: widget.onFinished,
           ),
         ),
@@ -605,6 +880,18 @@ class _MallPageState extends State<MallPage> {
                 )
               else if (_notice != null)
                 Semantics(liveRegion: true, child: Text(_notice!)),
+              if (_journalOpener != null &&
+                  widget.managementFocus !=
+                      MallManagementFocus.floorsAndLifts) ...[
+                if (widget.managementFocus == MallManagementFocus.all)
+                  FilledButton(
+                    onPressed: _opening
+                        ? null
+                        : () => _beginGuided(store, entries),
+                    child: Text(t('開始智能錄路', 'Start guided recording')),
+                  ),
+                _guidedDraftSection(store),
+              ],
               if (_regularSearch) ...[
                 FutureBuilder(
                   key: const ValueKey('indoor-familiar-shortcuts'),
@@ -737,7 +1024,7 @@ class _MallPageState extends State<MallPage> {
               if (!widget.planning &&
                   widget.management &&
                   widget.managementFocus == MallManagementFocus.all)
-                FilledButton(
+                OutlinedButton(
                   onPressed: _opening
                       ? null
                       : () async {
@@ -751,6 +1038,14 @@ class _MallPageState extends State<MallPage> {
                           if (mounted && saved != null) _refreshLibrary();
                         },
                   child: Text(t('新增商場並錄路', 'Add mall and record')),
+                ),
+              if (_journalOpener != null &&
+                  widget.managementFocus == MallManagementFocus.all)
+                Text(
+                  t(
+                    '新增商場並錄路：手動錄製模式',
+                    'Add mall and record: manual recording mode',
+                  ),
                 ),
             ],
           );
@@ -767,12 +1062,14 @@ class _MallManagementDetails extends StatefulWidget {
     required this.initial,
     required this.focus,
     this.previewBuilder,
+    this.openJournal,
   });
   final AppSettings settings;
   final MallStore store;
   final MallSavedMap initial;
   final MallManagementFocus focus;
   final WidgetBuilder? previewBuilder;
+  final Future<MallDraftJournal> Function()? openJournal;
 
   @override
   State<_MallManagementDetails> createState() => _MallManagementDetailsState();
@@ -784,12 +1081,13 @@ class _MallManagementDetailsState extends State<_MallManagementDetails> {
   bool get _drafts => widget.focus == MallManagementFocus.drafts;
   String t(String zh, String en) => mallText(widget.settings, zh, en);
 
-  Future<void> _extend() async {
+  Future<void> _extend({bool guided = false}) async {
     if (_opening) return;
     setState(() => _opening = true);
     try {
       // Backups and version checks continue through the original recorder.
       final refreshed = await widget.store.readCurrent(saved.map.id);
+      final journal = guided ? await widget.openJournal!() : null;
       if (!mounted) return;
       final result = await _record(
         context,
@@ -797,6 +1095,7 @@ class _MallManagementDetailsState extends State<_MallManagementDetails> {
         widget.store,
         widget.previewBuilder,
         existing: refreshed,
+        journal: journal,
       );
       if (mounted) setState(() => saved = result ?? refreshed);
     } catch (_) {
@@ -874,6 +1173,11 @@ class _MallManagementDetailsState extends State<_MallManagementDetails> {
                               .label,
                   ),
                 ),
+              if (widget.openJournal != null)
+                FilledButton(
+                  onPressed: _opening ? null : () => _extend(guided: true),
+                  child: Text(t('智能補錄樓層', 'Guided floor extension')),
+                ),
               FilledButton(
                 onPressed: _opening ? null : _extend,
                 child: Text(t('補錄樓層或配對升降機', 'Extend a floor or pair a lift')),
@@ -893,6 +1197,7 @@ Future<MallSavedMap?> _record(
   WidgetBuilder? previewBuilder, {
   MallSavedMap? existing,
   Iterable<String> existingNames = const [],
+  MallDraftJournal? journal,
 }) async {
   final draft = await showDialog<MallRecording>(
     context: context,
@@ -903,6 +1208,10 @@ Future<MallSavedMap?> _record(
     ),
   );
   if (!context.mounted || draft == null) return null;
+  final session = journal == null
+      ? null
+      : await MallGuidedSession.begin(draft, store, journal);
+  if (!context.mounted) return null;
   return Navigator.of(context).push<MallSavedMap>(
     MaterialPageRoute(
       builder: (_) => MallRecordPage(
@@ -910,6 +1219,7 @@ Future<MallSavedMap?> _record(
         recording: draft,
         store: store,
         previewBuilder: previewBuilder,
+        guidedSession: session,
       ),
     ),
   );
@@ -1045,6 +1355,7 @@ class _MallSearchPage extends StatefulWidget {
     required this.store,
     required this.initial,
     this.previewBuilder,
+    this.openJournal,
     this.onFinished,
   });
   final AppSettings settings;
@@ -1055,6 +1366,7 @@ class _MallSearchPage extends StatefulWidget {
   final bool Function() takeRecognitionPreference;
   final MallPlan? initialPlan;
   final WidgetBuilder? previewBuilder;
+  final Future<MallDraftJournal> Function()? openJournal;
   final VoidCallback? onFinished;
 
   @override
@@ -1063,6 +1375,7 @@ class _MallSearchPage extends StatefulWidget {
 
 class _MallSearchPageState extends State<_MallSearchPage> {
   late MallSavedMap _saved = widget.initial;
+  bool _guidedExtending = false;
   late String? _shop = widget.initialPlan?.shopId ?? widget.preferredShopId;
   String? _deliberateStart;
   bool _changingStart = false;
@@ -1752,17 +2065,58 @@ class _MallSearchPageState extends State<_MallSearchPage> {
             if (results.isEmpty)
               Text(t('搵唔到符合嘅已錄店舖。', 'No recorded shops match.')),
             for (final result in results) _result(result),
+            if (!widget.planning &&
+                widget.management &&
+                widget.openJournal != null)
+              FilledButton(
+                onPressed: _guidedExtending
+                    ? null
+                    : () async {
+                        setState(() => _guidedExtending = true);
+                        try {
+                          final journal = await widget.openJournal!();
+                          if (!context.mounted) return;
+                          final saved = await _record(
+                            context,
+                            widget.settings,
+                            widget.store,
+                            widget.previewBuilder,
+                            existing: _saved,
+                            journal: journal,
+                          );
+                          if (mounted) _update(saved);
+                        } catch (_) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  t(
+                                    '未能開始智能補錄，原路網不變。',
+                                    'Could not start guided extension; the existing map is unchanged.',
+                                  ),
+                                ),
+                              ),
+                            );
+                          }
+                        } finally {
+                          if (mounted) setState(() => _guidedExtending = false);
+                        }
+                      },
+                child: Text(t('智能補錄本商場', 'Guided extension of this mall')),
+              ),
             if (!widget.planning && widget.management)
               OutlinedButton(
-                onPressed: () async => _update(
-                  await _record(
-                    context,
-                    widget.settings,
-                    widget.store,
-                    widget.previewBuilder,
-                    existing: _saved,
-                  ),
-                ),
+                onPressed: _guidedExtending
+                    ? null
+                    : () async => _update(
+                        await _record(
+                          context,
+                          widget.settings,
+                          widget.store,
+                          widget.previewBuilder,
+                          existing: _saved,
+                        ),
+                      ),
                 child: Text(t('補錄本商場', 'Extend this mall map')),
               ),
             if (!widget.planning && widget.management)
