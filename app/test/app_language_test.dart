@@ -40,7 +40,7 @@ void main() {
           .where((data) => data.hasAction(ui.SemanticsAction.tap))
           .map((data) => [data.label, data.tooltip].join(' '))
           .toList();
-      final labels = ['設定與使用教學', '即時物件辨識', '路線導航', 'AI 智能閱讀', '使用教學'];
+      final labels = ['設定與使用教學', '即時物件辨識', '路線導航', 'AI智能助手', '使用教學'];
       expect(actions, hasLength(labels.length));
       for (var i = 0; i < labels.length; i++) {
         expect(actions[i], contains(appText(labels[i], language)));

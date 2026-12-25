@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pathguide/menu/menu_page.dart';
+import 'package:pathguide/chat/chat_page.dart';
 import 'package:pathguide/settings/app_settings.dart';
 import 'package:pathguide/ui/guide_reading.dart';
 
@@ -43,13 +43,13 @@ void main() {
       await tap('暫停並開啟閱讀');
       expect(prepared, 1);
       expect(returned, 1);
-      expect(find.byType(MenuPage), findsNothing);
+      expect(find.byType(ChatPage), findsNothing);
       await tester.pump(const Duration(seconds: 5));
       safePause = true;
       await tap('Read during trip');
       await tap('暫停並開啟閱讀');
       expect(prepared, 2);
-      expect(find.byType(MenuPage), findsOneWidget);
+      expect(find.byType(ChatPage), findsOneWidget);
       await tester.pageBack();
       await tester.pumpAndSettle();
       expect(returned, 2);

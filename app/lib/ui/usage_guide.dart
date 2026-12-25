@@ -1,4 +1,3 @@
-import '../menu/menu_question.dart' show photoOnlyReadingTrial;
 import '../l10n/app_language.dart';
 
 import 'package:flutter/material.dart';
@@ -23,12 +22,10 @@ Future<void> showUsageGuide(BuildContext context) => showDialog<void>(
           '缺乏可靠深度時顯示「距離未知」，不可用作避障。\n\n',
         ),
         context.tr(
-          '「AI 智能閱讀」會直接開相機。開啟 VoiceOver 時預設語音取景拍攝。直放手機，跟提示移動鏡頭，再按拍攝。對準可見文字未必影齊全頁。取消後可在「更多選項」轉用另一款相機或選取照片。',
+          '「AI智能助手」會直接開對話，不強制拍攝。可以打字、粵語語音輸入，或拍攝及選相。開啟 VoiceOver 時語音取景拍攝提供提示；直放手機，跟提示移動鏡頭，再按拍攝。對準可見文字未必影齊全頁。',
         ),
         context.tr(
-          photoOnlyReadingTrial
-              ? '拍攝後，按問題框旁的箭嘴。有問題就送出，留空問題框就完整朗讀。可以打字或按「語音輸入問題」填寫，語音唔會自動送出。Apple 線上語音另需同意。如手機辨識到文字，可在「更多選項」或 AI 失敗後按「讀手機原文」離線朗讀。'
-              : '可按「讀手機原文」聽取辨識結果。「更多選項」可讀原文同找字詞，亦可切換到「菜單查價」。',
+          '按送出才傳送問題、有限對話上下文及已加入的相片；語音只填入問題，不會自動送出。可以繼續追問、朗讀或停止。無網絡或 AI 未就緒時，有相片可按「讀手機原文」離線閱讀；無相片不能離線對話。開始新對話會清除今次暫存內容。',
         ),
         '\n\n',
         context.tr(

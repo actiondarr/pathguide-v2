@@ -1933,7 +1933,7 @@ class _NavigationPageState extends State<NavigationPage>
                       },
               ),
           ],
-          _button(_text('用智能閱讀', 'Open smart reading'), () {
+          _button(_text('開啟AI智能助手', 'Open AI Assistant'), () {
             Navigator.pop(sheetContext);
             unawaited(_readDuringTrip());
           }),

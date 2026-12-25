@@ -97,8 +97,12 @@ class MenuDocument {
     this.menuUnavailable = false,
     this.photo,
     this.readingPhoto,
+    this.localReadingImage,
   });
   final MenuPhoto? photo, readingPhoto;
+
+  /// Chat-only local high-resolution JPEG. Never sent to the AI gateway.
+  final Uint8List? localReadingImage;
   final List<String> warnings;
   final List<MenuLine> readingLines;
   final bool readingLimited, menuUnavailable;

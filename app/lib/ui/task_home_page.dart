@@ -112,7 +112,7 @@ class TaskHomePage extends StatelessWidget {
                       : GuideActionSize.primary,
                   tone: GuideTone.yellow,
                   icon: Icons.document_scanner_rounded,
-                  label: context.tr('AI 智能閱讀'),
+                  label: context.tr('AI智能助手'),
                   onPressed: onMenu,
                   boldLabel: true,
                 ),

@@ -1115,6 +1115,51 @@ class RunnerTests: XCTestCase {
     XCTAssertTrue(albumRequested, "Album opens directly from the camera instead of a cancel action")
   }
 
+  func testChatCapturePreparesOnlyThenDeferredOCRUsesSameLocalJpeg() throws {
+    let coordinator = CameraCoordinator()
+    let controller = UIImagePickerController()
+    var dismissed: (() -> Void)?
+    let plugin = MenuPlugin(messenger: NavigationTestMessenger(), cameraCoordinator: coordinator,
+      cameraAuthorizationStatus: { .authorized }, cameraPresenter: { _ in controller },
+      pickerDismisser: { _, completion in dismissed = completion })
+    let capture = expectation(description: "chat photo prepared without OCR")
+    var captured: [String: Any]?
+    plugin.handle(FlutterMethodCall(methodName: "readMenu", arguments: [
+      "requestId": "chat-capture", "source": "camera", "includeGeneral": true,
+      "prepareMenuImage": true, "photoOnly": true, "chatCaptureOnly": true
+    ])) { value in
+      captured = value as? [String: Any]; capture.fulfill()
+    }
+    let format = UIGraphicsImageRendererFormat(); format.scale = 1
+    let image = UIGraphicsImageRenderer(size: CGSize(width: 1000, height: 600), format: format).image { ctx in
+      UIColor.white.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 1000, height: 600))
+      ("DINNER HK$48" as NSString).draw(at: CGPoint(x: 100, y: 160),
+        withAttributes: [.font: UIFont.boldSystemFont(ofSize: 80), .foregroundColor: UIColor.black])
+    }
+    plugin.imagePickerController(controller, didFinishPickingMediaWithInfo: [.originalImage: image])
+    dismissed?()
+    wait(for: [capture], timeout: 10)
+    let result = try XCTUnwrap(captured)
+    XCTAssertTrue((result["readingLines"] as? [[String: Any]])?.isEmpty == true)
+    let local = try XCTUnwrap(result["localReadingImage"] as? FlutterStandardTypedData)
+    XCTAssertLessThanOrEqual(local.data.count, 4 * 1024 * 1024)
+    XCTAssertNotNil(result["menuImage"])
+    XCTAssertEqual(coordinator.currentStatus, .idle)
+    let deferred = expectation(description: "deferred local OCR")
+    plugin.handle(FlutterMethodCall(methodName: "readChatOcr", arguments: [
+      "requestId": "local-ocr", "jpeg": local
+    ])) { value in
+      let result = value as? [String: Any]
+      XCTAssertNotNil(result)
+      let lines = (result?["readingLines"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }
+      XCTAssertTrue(lines.joined().contains("DINNER"))
+      XCTAssertNil(result?["menuImage"])
+      deferred.fulfill()
+    }
+    wait(for: [deferred], timeout: 15)
+    XCTAssertEqual(coordinator.currentStatus, .idle)
+  }
+
   func testMenuCaptureFailureRepliesOnlyAfterDismissal() {
     let coordinator = CameraCoordinator()
     let controller = UIImagePickerController()

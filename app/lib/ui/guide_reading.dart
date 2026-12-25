@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import '../menu/menu_page.dart';
+import '../chat/chat_page.dart';
 import '../settings/app_settings.dart';
 
 /// The route remains below reading, but must first stop speech, location and
@@ -56,10 +56,8 @@ Future<void> openReadingDuringGuidance({
   if (!context.mounted) return;
   await Navigator.of(context).push<void>(
     MaterialPageRoute(
-      builder: (reading) => MenuPage(
+      builder: (reading) => ChatPage(
         settings: settings,
-        generalReading: true,
-        openCameraOnEntry: true,
         onBack: () => Navigator.of(reading).pop(),
       ),
     ),

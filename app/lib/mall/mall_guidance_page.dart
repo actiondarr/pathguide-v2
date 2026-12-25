@@ -907,7 +907,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                 Navigator.pop(sheetContext);
                 unawaited(_readDuringTrip());
               },
-              child: Text(t('用智能閱讀', 'Open smart reading')),
+              child: Text(t('開啟AI智能助手', 'Open AI Assistant')),
             ),
             TextButton(
               onPressed: () => Navigator.pop(sheetContext),

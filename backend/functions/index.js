@@ -166,3 +166,6 @@ exports.listPhotoProgress = onCall(options,async r=> {
 
 // The manual scene callable shares its implementation with the isolated deployment entry.
 exports.describeScene = require('./scene_function').createSceneFunction(db, options);
+
+// Independent opt-in chat endpoint; old deployed analyzeMenu is not modified.
+exports.readingChat = require('./reading_chat_function').createReadingChatFunction(db, options);

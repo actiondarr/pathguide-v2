@@ -794,7 +794,7 @@ class _MenuPageState extends State<MenuPage> with WidgetsBindingObserver {
     ];
     return Scaffold(
       appBar: AppBar(
-        title: AppText(widget.generalReading ? 'AI 智能閱讀' : '菜單閱讀'),
+        title: AppText(widget.generalReading ? 'AI智能助手' : '菜單閱讀'),
         leading: BackButton(onPressed: widget.onBack),
       ),
       bottomNavigationBar: widget.generalReading
@@ -823,7 +823,7 @@ class _MenuPageState extends State<MenuPage> with WidgetsBindingObserver {
               if (!_menu.reader.supported)
                 AppText(
                   widget.generalReading
-                      ? 'AI 智能閱讀支援 iOS 16 或以上的 iPhone。'
+                      ? 'AI智能助手支援 iOS 16 或以上的 iPhone。'
                       : '本輪菜單閱讀先支援 iPhone，繁體中文辨識需要 iOS 16 或以上。',
                 ),
               Semantics(

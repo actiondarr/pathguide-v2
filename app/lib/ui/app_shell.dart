@@ -15,7 +15,7 @@ import 'developer_testing_page.dart';
 import 'task_introduction.dart';
 import '../route_memory/route_capture_page.dart';
 import '../account/account_ui.dart';
-import '../menu/menu_page.dart';
+import '../chat/chat_page.dart';
 import '../mall/mall_page.dart';
 import '../navigation/navigation_page.dart';
 import '../navigation/navigation_hub_page.dart';
@@ -365,9 +365,7 @@ class _AppShellState extends State<AppShell> {
                 onBack: () => setState(() => _graphVisible = false),
               )
             : _menuVisible
-            ? MenuPage(
-                generalReading: true,
-                openCameraOnEntry: true,
+            ? ChatPage(
                 settings: widget.settings,
                 onBack: () => setState(() => _menuVisible = false),
               )

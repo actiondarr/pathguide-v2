@@ -25,6 +25,64 @@ void main() {
     await done.future;
   }
 
+  test('chat bridge captures JPEG without OCR, then passes exact retained bytes for local-only OCR', () async {
+    final calls = <String>[];
+    final local = Uint8List.fromList([8, 9, 10]);
+    final prepared = Uint8List.fromList([1, 2]);
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      final args = call.arguments as Map;
+      if (call.method == 'readMenu') {
+        expect(args['chatCaptureOnly'], isTrue);
+        expect(args['photoOnly'], isTrue);
+        return {
+          'pages': 1,
+          'lines': [],
+          'readingLines': [],
+          'truncated': false,
+          'menuImage': prepared,
+          'localReadingImage': local,
+        };
+      }
+      if (call.method == 'readChatOcr') {
+        expect(args['jpeg'], local);
+        return {
+          'pages': 1,
+          'truncated': false,
+          'readingLines': [
+            {
+              'text': 'DINNER',
+              'page': 1,
+              'left': .1,
+              'top': .1,
+              'width': .4,
+              'height': .1,
+              'confidence': .98,
+            },
+          ],
+        };
+      }
+      return null;
+    });
+    final reader = NativeMenuReader(
+      includeGeneral: true,
+      photoOnly: true,
+      chatCaptureOnly: true,
+    );
+    addTearDown(reader.dispose);
+    final doc = await reader.read(MenuImageSource.camera, onRecognizing: () {});
+    expect(doc!.readingLines, isEmpty);
+    expect(doc.readingPhoto!.jpeg, prepared);
+    expect(doc.localReadingImage, local);
+    expect(calls, ['readMenu']);
+    final fallback = await reader.readLocalPhoto(
+      doc.localReadingImage!,
+      onRecognizing: () {},
+    );
+    expect(fallback!.readingLines.single.text, 'DINNER');
+    expect(calls, ['readMenu', 'readChatOcr']);
+  });
+
   test('bridge forwards ready/finishing, awaits delayed final and ignores stale request events', () async {
     final result = Completer<Map<String, Object>>();
     String id = '';

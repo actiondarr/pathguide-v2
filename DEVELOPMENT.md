@@ -117,6 +117,16 @@ flowchart TD
 
 - R7: Build50 1.12.4 (50), hk.pathguide.pathguide, arm64 unsigned Release 123.7 MB / 77.7 s and private Profile 133.8 MB / 58.6 s prepared as one candidate revision, each 188 files and no embedded provisioning or code signature. All four TFLite SHA-256 equal Build49; Profile Firebase, four approved AI flags, dual model and original App Check debug configuration retained, scene and photo-only/full/detail trials disabled. Release dual enabled, AI/Firebase default off. Prior builds untouched. No new installation, deployment, paid AI, or user data deletion. Main independent review and concentrated supervised G2 device verification remain required.
 
+### G1.9 後續：AI智能助手（AI Assistant）Chat harness（Build 51）
+
+用戶明確改名 AI智能助手（AI Assistant）並改為 AI-first 無障礙對話（非強制相片），以原錄影片的相片＋固定輸入＋連續問答作參考，不照搬其他工具。按四階段：直接對話入口／操作及語音、同圖多輪／取消／本機暫存、獨立 readingChat callable＋原 reading ledger／安全 guard／可擴展 provider、全面離線及原生回歸和集中候選。其他導航及 AI 保持原狀。
+
+- Phase 1: 首頁及安全暫停導航後直入 Chat，不開相機或自動 AI。可選拍攝/相簿、固定文字/粵語輸入、已拍相預覽、新對話確認、AI讀圖/本機原文、回答朗讀停止及大字中英VoiceOver語義；13/13實際 Flutter widget及導航入口。
+- Phase 2: 有界成功問答上下文（最多 11 條交替訊息、單條 1200 字、4000 UTF-8 bytes），保留舊回答；更換相片重設 provider 上下文，取消／失敗不替換。實際捕獲分開 provider JPEG 及高解像本機 JPEG，只有後備／明確本機讀原文才運行同相 OCR，不預先耗用 AI。8/8 controller/gateway mock + 4/4 Flutter native bridge contract；iOS Simulator 已驗實際合成相片 capture-only 再同一JPEG OCR，完整原生 90/90。
+- Phase 3: 新獨立 readingChat，現有 Qwen、固定 server endpoint/model/secret、Firebase Auth Google UID、App Check、原 reading allowance 及既有帳本 fingerprint／expiry／requestId／atomic reserve/settlement，不建立或重設帳本。12/12 新 mock、73/73 全 backend（現用 Node24，正式 Node22 預部署另驗）。READING_CHAT_ENABLED 需 server opt-in；本輪不部署、不改真實帳戶/費用/配額或呼叫 AI。未部署 endpoint 使用者會見到服務未就緒及可用本機後備。官方 DeepSeek Flash 現支援 text+image（https://api-docs.deepseek.com/guides/vision/），未切換，僅 server registry/capabilities 預留；任何新供應商、有差異費率及服務條款需另驗及批准。
+
+- Phase 4: Final named AI智能助手 all offline full Flutter default and dual+four AI (Firebase=false) each 1006 passed / 8 existing skipped / 0 failed, analyzer 0; iOS Simulator 90/90, four actual Flutter synthetic fixture screens re-rendered using new title and inspected. No device, live service or safety/performance acceptance claimed. Build51 1.12.4 (51), original hk.pathguide.pathguide arm64 unsigned Release 123.7MB / 74.0s and existing private Profile 133.7MB / 57.1s, both 188 files, no embedded provisioning/signature; all four TFLite hashes equal Build50. Release dual only; Profile original Firebase/four AI/dual+private App Check debug unchanged, scene and old photo-only/full/detail flags off. Prior builds preserved; phone still last verified Build48. Only g1-dot. New readingChat endpoint not deployed; real authenticated chat, separate server Node22 exact prior ledger/config verification and controlled paid test require further approval. No user data deletion, installation, cloud deployment, provider change or paid AI calls.
+
 <a id="g18"></a>
 ## G1.8　主控驗收修正與效能改善
 

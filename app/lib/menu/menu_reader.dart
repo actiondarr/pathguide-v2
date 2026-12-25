@@ -44,11 +44,19 @@ abstract class MenuReader {
   void dispose();
 }
 
-class NativeMenuReader implements MenuReader {
+abstract interface class ChatOcrReader {
+  Future<MenuDocument?> readLocalPhoto(
+    Uint8List jpeg, {
+    required void Function() onRecognizing,
+  });
+}
+
+class NativeMenuReader implements MenuReader, ChatOcrReader {
   NativeMenuReader({
     MethodChannel? channel,
     this.includeGeneral = false,
     this.photoOnly = false,
+    this.chatCaptureOnly = false,
     this.settings,
   }) : _channel = channel ?? const MethodChannel('hk.pathguide/menu') {
     _channel.setMethodCallHandler((call) async {
@@ -59,7 +67,7 @@ class NativeMenuReader implements MenuReader {
     });
   }
   final MethodChannel _channel;
-  final bool includeGeneral, photoOnly;
+  final bool includeGeneral, photoOnly, chatCaptureOnly;
   final AppSettings? settings;
   String _requestId = '';
   static int _sequence = 0;
@@ -117,6 +125,7 @@ class NativeMenuReader implements MenuReader {
       if (includeGeneral) 'includeGeneral': true,
       if (menu || reading || prepareOnly) 'prepareMenuImage': true,
       if (prepareOnly) 'photoOnly': true,
+      if (prepareOnly && chatCaptureOnly) 'chatCaptureOnly': true,
       if (photoAiDetailTrial) 'preferPhotoDetail': true,
     });
     if (response == null) return null;
@@ -138,6 +147,7 @@ class NativeMenuReader implements MenuReader {
         pages: pages,
         truncated: truncated,
         readingPhoto: menuPhotoFromJpeg(image, pages),
+        localReadingImage: response['localReadingImage'] as Uint8List?,
       );
     }
     return parseMenu(
@@ -151,6 +161,32 @@ class NativeMenuReader implements MenuReader {
       readingLimited: readingLimited,
       menuUnavailable: response['menuUnavailable'] == true,
       engineVersion: response['ocrVersion'] as String? ?? 'unknown',
+    );
+  }
+
+  @override
+  Future<MenuDocument?> readLocalPhoto(
+    Uint8List jpeg, {
+    required void Function() onRecognizing,
+  }) async {
+    if (jpeg.isEmpty || jpeg.length > 4 * 1024 * 1024) {
+      throw const MenuFailure('未能準備本機相片。');
+    }
+    final response = await _invoke<Map>('readChatOcr', {
+      'requestId': _begin('chat-ocr', (event, _) {
+        if (event == 'recognizing') onRecognizing();
+      }),
+      'jpeg': jpeg,
+    });
+    if (response == null) return null;
+    return MenuDocument(
+      entries: const [],
+      original: '',
+      pages: 1,
+      truncated: response['truncated'] == true,
+      readingLines: _lines(response['readingLines'] as List? ?? const []),
+      readingLimited: response['readingLimited'] == true,
+      warnings: (response['warnings'] as List? ?? const []).cast<String>(),
     );
   }
 

@@ -1298,7 +1298,7 @@ void main() {
     await start(tester, initialSection: AppSection.home);
     expect(find.text('即時物件辨識'), findsOneWidget);
     expect(find.text('路線導航'), findsOneWidget);
-    expect(find.text('AI 智能閱讀'), findsOneWidget);
+    expect(find.text('AI智能助手'), findsOneWidget);
     expect(visionCalls, isEmpty);
     await expectLater(tester, meetsGuideline(iOSTapTargetGuideline));
     await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
@@ -1306,9 +1306,9 @@ void main() {
     await expectLater(tester, meetsGuideline(textContrastGuideline));
     semantics.dispose();
     await capture(tester, 'task-home');
-    await tester.tap(find.text('AI 智能閱讀'));
+    await tester.tap(find.text('AI智能助手'));
     await tester.pumpAndSettle();
-    expect(find.text('AI 智能閱讀'), findsOneWidget);
+    expect(find.text('AI智能助手'), findsOneWidget);
     await tester.tap(find.byTooltip('返回'));
     await tester.pumpAndSettle();
     expect(visionCalls, isEmpty);

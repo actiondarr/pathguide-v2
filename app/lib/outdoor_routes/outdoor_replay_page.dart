@@ -1291,7 +1291,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
               Navigator.pop(sheetContext);
               unawaited(_readDuringTrip());
             },
-            child: Text(tr('用智能閱讀', 'Open smart reading')),
+            child: Text(tr('開啟AI智能助手', 'Open AI Assistant')),
           ),
           OutlinedButton(
             onPressed: () => Navigator.pop(sheetContext),

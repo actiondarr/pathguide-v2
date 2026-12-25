@@ -7,7 +7,6 @@ import 'package:pathguide/settings/app_settings.dart';
 import 'package:pathguide/ui/usage_guide.dart';
 
 void main() {
-  const direct = bool.fromEnvironment('PHOTO_ONLY_READING_TRIAL');
   TestWidgetsFlutterBinding.ensureInitialized();
 
   const newChineseSafety = '基本辨識提示物件名稱及可確認的畫面方位，沒有辨識結果不代表前方安全；不提供扶手電梯方向或避障指令。';
@@ -71,10 +70,11 @@ void main() {
     expect(text, contains('設定 → 開發測試'));
     expect(text, contains(newChineseUnknown));
     expect(text, contains('語音取景拍攝'));
-    if (direct) expect(text, isNot(contains('菜單查價')));
+    expect(text, isNot(contains('菜單查價')));
     expect(text, contains('未必影齊全頁'));
-    expect(text, contains(direct ? '按問題框旁的箭嘴' : '可讀原文同找字詞'));
-    if (direct) expect(text, isNot(contains('朗讀會另行確認')));
+    expect(text, contains('會直接開對話'));
+    expect(text, contains('按送出才傳送'));
+    expect(text, contains('無相片不能離線對話'));
     expect(text, contains('暫停導航並求助'));
     expect(text, contains('核對成功會自動接續'));
     expect(text, contains('預選室內路線'));
@@ -99,15 +99,9 @@ void main() {
     expect(text, contains(newEnglishUnknown));
     expect(text, contains('guided capture is the default'));
     expect(text, contains('may not include the whole page'));
-    expect(
-      text,
-      contains(
-        direct
-            ? 'tap the arrow beside the question box'
-            : 'hear local text, find words',
-      ),
-    );
-    if (direct) expect(text, isNot(contains('asks for confirmation')));
+    expect(text, contains('opens a chat directly'));
+    expect(text, contains('Only Send uploads'));
+    expect(text, contains('offline chat is unavailable'));
     expect(text, contains('Pause guidance and get help'));
     expect(text, contains('continues automatically after verification'));
     expect(text, contains('Check entrance or finish'));

@@ -1,5 +1,6 @@
 import AVFoundation
 import Flutter
+import ImageIO
 import PhotosUI
 import Speech
 import UIKit
@@ -81,6 +82,7 @@ final class MenuPlugin: NSObject, FlutterPlugin, VNDocumentCameraViewControllerD
   private var returnToCameraFromAlbum = false
   private var prepareMenuImage = false
   private var photoOnly = false
+  private var chatCaptureOnly = false
   private var preferPhotoDetail = false
   private var guideEnglish = false
   private var guideRate: Float = 0.45
@@ -89,7 +91,7 @@ final class MenuPlugin: NSObject, FlutterPlugin, VNDocumentCameraViewControllerD
     if call.method == "isVoiceOverRunning" { result(UIAccessibility.isVoiceOverRunning); return }
     if call.method == "cancelMenu" { releaseCamera { result(nil) }; return }
     if call.method == "finishMenuSpeech" { finishSpeech(); result(nil); return }
-    guard ["readMenu", "listenMenuQuery", "pickFeedbackPhoto"].contains(call.method) else { result(FlutterMethodNotImplemented); return }
+    guard ["readMenu", "readChatOcr", "listenMenuQuery", "pickFeedbackPhoto"].contains(call.method) else { result(FlutterMethodNotImplemented); return }
     guard pending == nil, !dismissingPicker, !completingRequest else { result(FlutterError(code: "busy", message: "請先完成或取消目前操作。", details: nil)); return }
     guard let args = call.arguments as? [String: Any], let id = args["requestId"] as? String else {
       result(FlutterError(code: "bad_args", message: "缺少請求識別碼。", details: nil)); return
@@ -103,15 +105,34 @@ final class MenuPlugin: NSObject, FlutterPlugin, VNDocumentCameraViewControllerD
     guided = args["source"] as? String == "guided"
     prepareMenuImage = args["prepareMenuImage"] as? Bool == true
     photoOnly = prepareMenuImage && args["photoOnly"] as? Bool == true
+    chatCaptureOnly = photoOnly && args["chatCaptureOnly"] as? Bool == true
     preferPhotoDetail = args["preferPhotoDetail"] as? Bool == true
     guideEnglish = args["english"] as? Bool == true
     guideRate = (args["speechRate"] as? NSNumber)?.floatValue ?? 0.45
     includeGeneral = args["includeGeneral"] as? Bool == true
     inAppReadingCamera = includeGeneral && (guided || args["source"] as? String == "camera")
     returnToCameraFromAlbum = false
+    if call.method == "readChatOcr" {
+      guard let bytes = (args["jpeg"] as? FlutterStandardTypedData)?.data,
+            !bytes.isEmpty, bytes.count <= 4 * 1024 * 1024,
+            let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+            CGImageSourceGetCount(source) == 1,
+            CGImageSourceGetType(source) as String? == "public.jpeg",
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+            let width = properties[kCGImagePropertyPixelWidth] as? Int,
+            let height = properties[kCGImagePropertyPixelHeight] as? Int,
+            width > 0, height > 0, width <= 2400, height <= 2400,
+            let image = UIImage(data: bytes) else {
+        fail("bad_args", "未能準備本機相片。"); return
+      }
+      // The exact retained local image; no camera, cloud or photo-library write.
+      includeGeneral = true; photoOnly = true; prepareMenuImage = false; chatCaptureOnly = false
+      recognize([image], truncated: false)
+      return
+    }
     if pickingFeedbackPhoto { openLibrary(); return }
     if isSpeechRequest { authorizeSpeech(id: id, allowNetwork: args["allowNetwork"] as? Bool == true); return }
-    guard #available(iOS 16.0, *) else { fail("unsupported", "AI 智能閱讀支援 iOS 16 或以上的 iPhone。"); return }
+    guard #available(iOS 16.0, *) else { fail("unsupported", "AI智能助手支援 iOS 16 或以上的 iPhone。"); return }
     if args["source"] as? String == "library" { openLibrary() }
     else { openCamera(id: id, scanner: args["source"] as? String == "scanner") }
   }
@@ -360,12 +381,12 @@ final class MenuPlugin: NSObject, FlutterPlugin, VNDocumentCameraViewControllerD
   private func recognize(_ images: [UIImage], truncated: Bool) {
     let id = requestId, general = includeGeneral
     let prepare = prepareMenuImage && images.count == 1 && !truncated
-    let detail = preferPhotoDetail, prepareOnly = photoOnly
+    let detail = preferPhotoDetail, prepareOnly = photoOnly, captureOnly = chatCaptureOnly
     channel.invokeMethod("recognizing", arguments: ["requestId": id])
     work.async { [weak self] in
       guard let self else { return }
       do {
-        var menuImage: Data?
+        var menuImage: Data?, localReadingImage: Data?
         var all: [[String: Any]] = [], original: [[String: Any]] = []
         var limited = truncated, readingLimited = truncated, menuUnavailable = false
         for (index, image) in images.enumerated() {
@@ -391,6 +412,18 @@ final class MenuPlugin: NSObject, FlutterPlugin, VNDocumentCameraViewControllerD
                 break
               }
             }
+          }
+          if captureOnly {
+            // Keep one bounded high-resolution local copy for deferred OCR.
+            // The separate provider JPEG remains bounded by its existing cap.
+            let localQualities: [CGFloat] = [0.90, 0.75, 0.60]
+            for quality in localQualities {
+              if let jpeg = upright.jpegData(compressionQuality: quality), jpeg.count <= 4 * 1024 * 1024 {
+                localReadingImage = jpeg; break
+              }
+            }
+            guard localReadingImage != nil else { throw NSError(domain: "MenuOCR", code: 2) }
+            continue
           }
           guard let cg = upright.cgImage else { throw NSError(domain: "MenuOCR", code: 1) }
           func read(general: Bool) throws -> [MenuOCRLine] {
@@ -440,6 +473,7 @@ final class MenuPlugin: NSObject, FlutterPlugin, VNDocumentCameraViewControllerD
           output["menuUnavailable"] = menuUnavailable
         }
         if let jpeg = menuImage { output["menuImage"] = FlutterStandardTypedData(bytes: jpeg) }
+        if let jpeg = localReadingImage { output["localReadingImage"] = FlutterStandardTypedData(bytes: jpeg) }
         let reply = output
         DispatchQueue.main.async { if self.requestId == id { self.complete(reply) } }
       } catch {

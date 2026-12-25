@@ -13,14 +13,14 @@ void main() {
       expect(find.byType(GuideRoundAction), findsNWidgets(3));
       expect(find.byType(OutlinedButton), findsNothing);
       expect(find.byTooltip('設定與使用教學'), findsOneWidget);
-      for (final title in ['即時物件辨識', '路線導航', 'AI 智能閱讀']) {
+      for (final title in ['即時物件辨識', '路線導航', 'AI智能助手']) {
         expect(find.text(title), findsOneWidget);
         expect(
           t.getSemantics(find.text(title)).flagsCollection.isButton,
           isTrue,
         );
       }
-      expect(find.text('智能閱讀：從相簿選相'), findsNothing);
+      expect(find.text('AI智能助手：從相簿選相'), findsNothing);
       expect(find.text('室內路線工具（試驗）'), findsNothing);
       expect(find.text('首頁'), findsNothing);
       expect(find.text('描述前方'), findsNothing);
@@ -73,16 +73,16 @@ void main() {
   testWidgets('reading opens directly even on first use', (t) async {
     await t.pumpWidget(PathGuideApp(settings: AppSettings.memory()));
     await t.pumpAndSettle();
-    await t.tap(find.text('AI 智能閱讀'));
+    await t.tap(find.text('AI智能助手'));
     await t.pumpAndSettle();
     expect(find.text('開始前'), findsNothing);
-    expect(find.text('AI 智能閱讀'), findsOneWidget);
+    expect(find.text('AI智能助手'), findsOneWidget);
     await t.tap(find.byTooltip('返回'));
     await t.pumpAndSettle();
-    await t.tap(find.text('AI 智能閱讀'));
+    await t.tap(find.text('AI智能助手'));
     await t.pumpAndSettle();
     expect(find.text('開始前'), findsNothing);
-    expect(find.text('AI 智能閱讀'), findsOneWidget);
+    expect(find.text('AI智能助手'), findsOneWidget);
     await t.pumpWidget(const SizedBox());
   });
   for (final language in AppLanguage.values) {

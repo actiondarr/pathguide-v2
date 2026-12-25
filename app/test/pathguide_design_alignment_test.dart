@@ -54,7 +54,7 @@ void main() {
     );
     final primary = tester.getRect(find.byTooltip('即時物件辨識'));
     final nav = tester.getRect(find.byTooltip('路線導航'));
-    final reading = tester.getRect(find.byTooltip('AI 智能閱讀'));
+    final reading = tester.getRect(find.byTooltip('AI智能助手'));
     expect(primary.width, 156);
     expect(nav.width, 136);
     expect(reading.width, 136);
