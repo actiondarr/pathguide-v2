@@ -13,11 +13,12 @@ class NavigationHubPage extends StatelessWidget {
     required this.onIndoor,
     required this.onBack,
     this.onManage,
+    this.onFamiliar,
   });
 
   final AppSettings settings;
   final VoidCallback onOutdoor, onBack;
-  final VoidCallback? onIndoor, onManage;
+  final VoidCallback? onIndoor, onManage, onFamiliar;
 
   String t(String zh, String en) =>
       settings.language == AppLanguage.english ? en : zh;
@@ -71,7 +72,29 @@ class NavigationHubPage extends StatelessWidget {
                 const SizedBox(width: 48),
               ],
             ),
-            SizedBox(height: roomy ? h * .106 : 20),
+            if (onFamiliar != null) ...[
+              const SizedBox(height: 24),
+              Card(
+                color: AppColors.surfaceRaised,
+                child: GuideManagementEntry(
+                  emphasized: true,
+                  icon: Icons.directions_walk_rounded,
+                  title: t('照熟路行', 'Follow a familiar route'),
+                  subtitle: t(
+                    '直接揀已錄戶外路線，核對起點後再開始。',
+                    'Choose a recorded outdoor walk; check the start before beginning.',
+                  ),
+                  onPressed: onFamiliar,
+                ),
+              ),
+            ],
+            SizedBox(
+              height: onFamiliar != null
+                  ? 24
+                  : roomy
+                  ? h * .106
+                  : 20,
+            ),
             GuideRoundAction(
               icon: Icons.search_rounded,
               size: roomy ? GuideActionSize.hubSearch : GuideActionSize.primary,
@@ -81,9 +104,23 @@ class NavigationHubPage extends StatelessWidget {
             ),
             _caption(
               context,
-              t('地點、店舖、已錄戶外路線', 'Places, shops and recorded outdoor routes'),
+              onFamiliar == null
+                  ? t(
+                      '地點、店舖、已錄戶外路線',
+                      'Places, shops and recorded outdoor routes',
+                    )
+                  : t(
+                      '地點、店舖、收藏及最近目的地，重新規劃路線。',
+                      'Places, shops, favourites and recent destinations; plan a route again.',
+                    ),
             ),
-            SizedBox(height: roomy ? h * .092 : 24),
+            SizedBox(
+              height: onFamiliar != null
+                  ? 24
+                  : roomy
+                  ? h * .092
+                  : 24,
+            ),
             GuideRoundAction(
               icon: Icons.apartment_rounded,
               size: roomy ? GuideActionSize.hubIndoor : GuideActionSize.primary,
@@ -102,7 +139,13 @@ class NavigationHubPage extends StatelessWidget {
                   : t('已經喺商場？由呢度出發。', 'Already inside a mall? Start here.'),
             ),
             if (onManage != null) ...[
-              SizedBox(height: roomy ? h * .08 : 20),
+              SizedBox(
+                height: onFamiliar != null
+                    ? 20
+                    : roomy
+                    ? h * .08
+                    : 20,
+              ),
               const Divider(color: AppColors.border),
               GuideManagementEntry(
                 emphasized: true,

@@ -889,7 +889,14 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
 
   void _confirmEnd() {
     _change(() => _replay!.confirmEnd(now));
-    if (_replay!.state == OutdoorReplayState.arrived) _syncTracking(false);
+    if (_replay!.state == OutdoorReplayState.arrived) {
+      _syncTracking(false);
+      // Record completion only after the replay engine accepts the user's
+      // explicit, independently verified endpoint confirmation.
+      unawaited(
+        settings.recordCompletedOutdoorRoute(widget.snapshot.document.id),
+      );
+    }
   }
 
   Future<void> _stopAudio() {

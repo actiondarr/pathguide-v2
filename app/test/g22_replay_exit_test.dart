@@ -25,6 +25,7 @@ void main() {
         'Familiar fixture',
         cornerRoute(),
       );
+      final settings = AppSettings.memory();
       var seconds = 0;
       await t.pumpWidget(
         MaterialApp(
@@ -36,7 +37,7 @@ void main() {
                 MaterialPageRoute(
                   builder: (_) => OutdoorReplayPage(
                     snapshot: snapshot,
-                    settings: AppSettings.memory(),
+                    settings: settings,
                     location: loc,
                     speaker: speaker,
                     clock: () => elapsed(seconds),
@@ -67,6 +68,7 @@ void main() {
       loc.events.add(fix(5, 8, 0, course: 90));
       await t.pumpAndSettle();
       expect(loc.starts, 1);
+      expect(settings.outdoorRouteRecent, isEmpty);
       final semantics = t.ensureSemantics();
       await t.tap(find.bySemanticsLabel('結束重行'));
       await t.pumpAndSettle();

@@ -127,6 +127,15 @@ flowchart TD
 
 - Phase 4: Final named AI智能助手 all offline full Flutter default and dual+four AI (Firebase=false) each 1006 passed / 8 existing skipped / 0 failed, analyzer 0; iOS Simulator 90/90, four actual Flutter synthetic fixture screens re-rendered using new title and inspected. No device, live service or safety/performance acceptance claimed. Build51 1.12.4 (51), original hk.pathguide.pathguide arm64 unsigned Release 123.7MB / 74.0s and existing private Profile 133.7MB / 57.1s, both 188 files, no embedded provisioning/signature; all four TFLite hashes equal Build50. Release dual only; Profile original Firebase/four AI/dual+private App Check debug unchanged, scene and old photo-only/full/detail flags off. Prior builds preserved; phone still last verified Build48. Only g1-dot. New readingChat endpoint not deployed; real authenticated chat, separate server Node22 exact prior ledger/config verification and controlled paid test require further approval. No user data deletion, installation, cloud deployment, provider change or paid AI calls.
 
+### G1.9 後續：熟路優先三項操作改善（Build 52）
+
+Build51 2840c15 已保全，用戶批准剩餘三項，依序1 導航hub直入熟路、2 室內收藏最近、3 實錄熟路收藏及完成重行排序。保留現有資料、安全證據、首頁三入口及 AI智能助手，無部署、付費、裝機或真實資料刪除。
+
+- Phase 1: iPhone 導航 hub 在新搜尋前加入「照熟路行」直達同一已有戶外實錄列表；直達只選路線，不開相機或自動開始，原搜尋地點及已錄店舖入口分清重新算路，室內及錄路管理保留。中英文語義/實際首頁入口與原設計大字回歸 7/7。
+- Phase 2: 一般室內導航在全局及已選商場均前置收藏／最近有效店舖，再搜尋；按穩定商場／店舖 ID 去重，舊資料、已失效／封閉路網不冒充可用捷徑，重新確認 active revision，仍需核對起點及明確開始，保留戶外自動接續與同行者規劃。11/11 focused，含實際語義次序及中英 2×。
+- Phase 3: 戶外實錄列表按穩定 route ID 本機保存收藏及最近確認完成重行；收藏、最近、其餘名稱/ID 穩定排序且去重。部分有效路段可收藏，草稿/封閉或不可用路線不作快捷重行。開始、暫停、提前結束、未核對終點不寫入最近；改名不影響 metadata，確認刪除只清除該 ID，舊資料無新欄位兼容。合成加密路線、實際確認控件、預覽、恢復、持久化回歸通過。
+- 整合：靜態分析零問題，預設及雙模型+四AI（Firebase=false）各 1014 通過／8 原預設跳過／0 失敗；iOS Simulator RunnerTests 90/90；5 張實際 Flutter 合成 fixture（hub、室內全局、單一商場、確認、戶外收藏最近），不等於真機 VoiceOver。1.12.4 (52) 原 Bundle ID arm64 未簽署 Release 123.7 MB / 77.6 s；舊私人 Profile 133.8 MB / 60.8 s，兩者 188 檔，4 個 TFLite 比對 Build51 完全一致。Release 只啟用雙模型，Profile 原 Firebase/四AI/雙模型/App Check debug 設定保留，scene/舊 photo trial 關閉；新 readingChat 仍未部署。保留 Build48–51，無安裝、真實路線刪除、雲端部署或付費 AI。待主控獨立審查、陪同真機及實地導航驗收。
+
 <a id="g18"></a>
 ## G1.8　主控驗收修正與效能改善
 

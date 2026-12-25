@@ -75,6 +75,12 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
         if (!mounted) return;
       }
       if (!mounted) return;
+      // Full successful catalog, not the mode-filtered list. Keep metadata for
+      // blocked/draft entries; remove only truly absent stable route IDs.
+      await widget.settings.retainOutdoorRouteMetadata(
+        listing.routes.map((e) => e.id).toSet(),
+      );
+      if (!mounted) return;
       setState(() {
         _partialIds = partial;
         _unreadableDrafts = unreadable;
@@ -126,6 +132,47 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
       _partialIds.contains(entry.id) &&
       !(widget.mode == OutdoorRouteListMode.ready &&
           entry.activeVersion != null);
+
+  bool _eligible(RouteLibraryEntry entry) =>
+      widget.mode != OutdoorRouteListMode.drafts &&
+      !_blocked(entry) &&
+      (entry.activeVersion != null || _partial(entry));
+
+  bool _favorite(RouteLibraryEntry entry) =>
+      widget.settings.outdoorRouteFavorites.contains(entry.id);
+
+  bool _recent(RouteLibraryEntry entry) =>
+      widget.settings.outdoorRouteRecent.contains(entry.id);
+
+  List<({String label, List<RouteLibraryEntry> routes})> _sections() {
+    final byId = {for (final entry in _entries) entry.id: entry};
+    final used = <String>{};
+    List<RouteLibraryEntry> preferred(List<String> ids) => [
+      for (final id in ids)
+        if (byId[id] case final entry? when _eligible(entry) && used.add(id))
+          entry,
+    ];
+    final favorites = preferred(widget.settings.outdoorRouteFavorites);
+    final recent = preferred(widget.settings.outdoorRouteRecent);
+    final other = _entries.where((e) => !used.contains(e.id)).toList()
+      ..sort((a, b) {
+        final cmp = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+        return cmp == 0 ? a.id.compareTo(b.id) : cmp;
+      });
+    return [
+      if (favorites.isNotEmpty)
+        (label: tr('收藏熟路', 'Favourite recorded walks'), routes: favorites),
+      if (recent.isNotEmpty)
+        (label: tr('最近完成重行', 'Recently completed walks'), routes: recent),
+      if (other.isNotEmpty)
+        (
+          label: favorites.isEmpty && recent.isEmpty
+              ? tr('全部已錄路線', 'All recorded routes')
+              : tr('其他已錄路線', 'Other recorded routes'),
+          routes: other,
+        ),
+    ];
+  }
 
   Future<void> _preview(RouteLibraryEntry entry) async {
     if (_busy || _blocked(entry)) return;
@@ -284,7 +331,15 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
       _actionError = null;
     });
     try {
-      if (action == SavedRouteAction.rename) {
+      if (action == SavedRouteAction.favorite) {
+        if (_eligible(entry) &&
+            !await widget.settings.setOutdoorRouteFavorite(
+              entry.id,
+              !_favorite(entry),
+            )) {
+          throw StateError('Could not save local favourite');
+        }
+      } else if (action == SavedRouteAction.rename) {
         final name = await askSavedRouteName(context, entry.name, tr);
         if (name != null && mounted) await _store!.rename(entry, name);
       } else {
@@ -310,7 +365,13 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
             ],
           ),
         );
-        if (confirmed == true && mounted) await _store!.delete(entry);
+        if (confirmed == true && mounted) {
+          await _store!.delete(entry);
+          // Only after verified deletion; failed/aborted deletion preserves metadata.
+          if (!await widget.settings.forgetOutdoorRouteMetadata(entry.id)) {
+            throw StateError('Could not clear local shortcut');
+          }
+        }
       }
     } catch (_) {
       if (mounted) {
@@ -360,58 +421,78 @@ class _OutdoorRouteListState extends State<OutdoorRouteList> {
               : tr('未有已保存嘅戶外路線。', 'No saved outdoor routes.'),
         )
       else
-        for (final entry in _entries)
-          Card(
-            child: ListTile(
-              title: Text(
-                entry.name.isEmpty
-                    ? tr('未能讀取名稱', 'Name unavailable')
-                    : entry.name,
-              ),
-              subtitle: Text(
-                _blocked(entry)
-                    ? tr('路線資料未能核對', 'Route data could not be verified')
-                    : _partial(entry)
-                    ? tr(
-                        '部分路段可用 · 未核對路段暫停錄路提示',
-                        'Recorded segments available · cues stop at unverified gaps',
-                      )
-                    : entry.activeVersion != null &&
-                          widget.mode != OutdoorRouteListMode.drafts
-                    ? tr(
-                        '資料齊備可試行 · 待實地驗證',
-                        'Ready to trial · field verification pending',
-                      )
-                    : tr('草稿', 'Draft'),
-              ),
-              onTap: _busy || _blocked(entry) ? null : () => _open(entry),
-              onLongPress: _busy || _blocked(entry)
-                  ? null
-                  : () => _preview(entry),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(
-                    tooltip: tr(
-                      '預覽戶外路線「${entry.name}」',
-                      'Preview outdoor route "${entry.name}"',
-                    ),
-                    onPressed: _busy || _blocked(entry)
-                        ? null
-                        : () => _preview(entry),
-                    icon: const Icon(Icons.map_outlined),
-                  ),
-                  SavedRouteActions(
-                    name: entry.name,
-                    tr: tr,
-                    enabled: !_busy,
-                    allowRename: !_blocked(entry),
-                    onSelected: (action) => _manage(entry, action),
-                  ),
-                ],
+        for (final section in _sections()) ...[
+          if (widget.mode != OutdoorRouteListMode.drafts)
+            Semantics(
+              header: true,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Text(
+                  section.label,
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
               ),
             ),
-          ),
+          for (final entry in section.routes)
+            Card(
+              child: ListTile(
+                title: Text(
+                  entry.name.isEmpty
+                      ? tr('未能讀取名稱', 'Name unavailable')
+                      : entry.name,
+                ),
+                subtitle: Text(
+                  [
+                    if (_eligible(entry) && _favorite(entry))
+                      tr('已收藏', 'Favourite'),
+                    if (_eligible(entry) && _recent(entry))
+                      tr('曾完成重行', 'Previously completed'),
+                    _blocked(entry)
+                        ? tr('路線資料未能核對', 'Route data could not be verified')
+                        : _partial(entry)
+                        ? tr(
+                            '部分路段可用 · 未核對路段暫停錄路提示',
+                            'Recorded segments available · cues stop at unverified gaps',
+                          )
+                        : entry.activeVersion != null &&
+                              widget.mode != OutdoorRouteListMode.drafts
+                        ? tr(
+                            '資料齊備可試行 · 待實地驗證',
+                            'Ready to trial · field verification pending',
+                          )
+                        : tr('草稿', 'Draft'),
+                  ].join(' · '),
+                ),
+                onTap: _busy || _blocked(entry) ? null : () => _open(entry),
+                onLongPress: _busy || _blocked(entry)
+                    ? null
+                    : () => _preview(entry),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: tr(
+                        '預覽戶外路線「${entry.name}」',
+                        'Preview outdoor route "${entry.name}"',
+                      ),
+                      onPressed: _busy || _blocked(entry)
+                          ? null
+                          : () => _preview(entry),
+                      icon: const Icon(Icons.map_outlined),
+                    ),
+                    SavedRouteActions(
+                      name: entry.name,
+                      tr: tr,
+                      enabled: !_busy,
+                      allowRename: !_blocked(entry),
+                      favorite: _eligible(entry) ? _favorite(entry) : null,
+                      onSelected: (action) => _manage(entry, action),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
     ],
   );
 }

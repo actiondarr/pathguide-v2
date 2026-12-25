@@ -64,8 +64,89 @@ typedef _LocalShop = ({
   bool available,
 });
 
+// Presentation-only familiar destinations: stable IDs are resolved against the
+// current recorded map before any item reaches this widget. Full-width rows at
+// narrow/large text avoid cramped labels and preserve linear screen-reader order.
+typedef _IndoorShortcut = ({
+  String label,
+  String visibleLabel,
+  bool favorite,
+  VoidCallback? select,
+});
+
+class _IndoorShortcutSection extends StatelessWidget {
+  const _IndoorShortcutSection({
+    required this.title,
+    required this.moreLabel,
+    required this.items,
+    required this.onMore,
+  });
+  final String title, moreLabel;
+  final List<_IndoorShortcut> items;
+  final VoidCallback onMore;
+
+  @override
+  Widget build(BuildContext context) {
+    if (items.isEmpty) return const SizedBox.shrink();
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact =
+            constraints.maxWidth < 330 ||
+            MediaQuery.textScalerOf(context).scale(16) > 24;
+        if (!compact) {
+          return GuideShortcutBar(
+            title: title,
+            moreLabel: moreLabel,
+            onMore: items.length > 3 ? onMore : null,
+            items: [
+              for (final item in items.take(3))
+                GuideRoundAction(
+                  icon: item.favorite ? Icons.star_outline : Icons.history,
+                  label: item.label,
+                  visibleLabel: item.visibleLabel,
+                  onPressed: item.select,
+                ),
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Semantics(
+              header: true,
+              child: Text(
+                title,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            for (final item in items.take(3))
+              Semantics(
+                container: true,
+                button: true,
+                label: item.label,
+                enabled: item.select != null,
+                onTap: item.select,
+                excludeSemantics: true,
+                child: ListTile(
+                  minTileHeight: 56,
+                  leading: Icon(
+                    item.favorite ? Icons.star_outline : Icons.history,
+                  ),
+                  title: Text(item.visibleLabel),
+                  onTap: item.select,
+                ),
+              ),
+            if (items.length > 3)
+              TextButton(onPressed: onMore, child: Text(moreLabel)),
+          ],
+        );
+      },
+    );
+  }
+}
+
 class _MallPageState extends State<MallPage> {
-  Future<List<_LocalShop>>? _matches;
+  Future<List<_LocalShop>>? _matches, _shortcuts;
   String _query = '';
   bool get _regularSearch =>
       !widget.planning && !widget.management && !widget.fromOutdoor;
@@ -123,7 +204,10 @@ class _MallPageState extends State<MallPage> {
       ...widget.settings.indoorFavorites,
       ...widget.settings.indoorRecent,
     };
-    return [for (final key in keys) ?byKey[key]];
+    return [
+      for (final key in keys)
+        if (byKey[key] case final result? when result.available) result,
+    ];
   }
 
   void _moreIndoor(MallStore store, List<_LocalShop> items) {
@@ -189,7 +273,12 @@ class _MallPageState extends State<MallPage> {
       }
       entries.add(entry);
     }
-    if (_regularSearch) _matches = _searchShops(store, entries, _query);
+    if (_regularSearch) {
+      _shortcuts = _searchShops(store, entries, '');
+      _matches = _query.isEmpty
+          ? Future.value([])
+          : _searchShops(store, entries, _query);
+    }
     final plan = _pending;
     if (plan != null && mounted) {
       _pending = null;
@@ -357,6 +446,7 @@ class _MallPageState extends State<MallPage> {
             takeRecognitionPreference: _takeRecognitionPreference,
             initialPlan: plan,
             preferredShopId: shopId,
+            familiar: _regularSearch,
             management: widget.management,
             settings: widget.settings,
             store: store,
@@ -496,6 +586,54 @@ class _MallPageState extends State<MallPage> {
               else if (_notice != null)
                 Semantics(liveRegion: true, child: Text(_notice!)),
               if (_regularSearch) ...[
+                FutureBuilder(
+                  key: const ValueKey('indoor-familiar-shortcuts'),
+                  future: _shortcuts,
+                  builder: (context, results) {
+                    if (results.connectionState != ConnectionState.done) {
+                      return const LinearProgressIndicator();
+                    }
+                    final saved = _orderedShortcuts(
+                      results.data ?? const <_LocalShop>[],
+                    );
+                    return _IndoorShortcutSection(
+                      title: t(
+                        '收藏及最近室內目的地',
+                        'Favourite and recent indoor destinations',
+                      ),
+                      moreLabel: t('更多室內目的地', 'More indoor destinations'),
+                      onMore: () => _moreIndoor(store, saved),
+                      items: [
+                        for (final result in saved)
+                          (
+                            label:
+                                widget.settings.indoorFavorites.contains(
+                                  _shopKey(result.entry.id, result.shop.id),
+                                )
+                                ? t(
+                                    '收藏：${_label(result)}',
+                                    'Favourite: ${_label(result)}',
+                                  )
+                                : t(
+                                    '最近：${_label(result)}',
+                                    'Recent: ${_label(result)}',
+                                  ),
+                            visibleLabel: _label(result),
+                            favorite: widget.settings.indoorFavorites.contains(
+                              _shopKey(result.entry.id, result.shop.id),
+                            ),
+                            select: _opening
+                                ? null
+                                : () => _open(
+                                    store,
+                                    result.entry,
+                                    shopId: result.shop.id,
+                                  ),
+                          ),
+                      ],
+                    );
+                  },
+                ),
                 TextField(
                   decoration: InputDecoration(
                     prefixIcon: const Icon(Icons.search),
@@ -506,17 +644,19 @@ class _MallPageState extends State<MallPage> {
                   ),
                   onChanged: (value) => setState(() {
                     _query = value.trim();
-                    _matches = _searchShops(store, entries, _query);
+                    _matches = _query.isEmpty
+                        ? Future.value([])
+                        : _searchShops(store, entries, _query);
                   }),
                 ),
-                FutureBuilder(
-                  future: _matches,
-                  builder: (context, results) {
-                    if (results.connectionState != ConnectionState.done) {
-                      return const LinearProgressIndicator();
-                    }
-                    final matches = results.data ?? const <_LocalShop>[];
-                    if (_query.isNotEmpty) {
+                if (_query.isNotEmpty)
+                  FutureBuilder(
+                    future: _matches,
+                    builder: (context, results) {
+                      if (results.connectionState != ConnectionState.done) {
+                        return const LinearProgressIndicator();
+                      }
+                      final matches = results.data ?? const <_LocalShop>[];
                       return Column(
                         children: [
                           if (matches.isEmpty)
@@ -527,37 +667,8 @@ class _MallPageState extends State<MallPage> {
                             _shopTile(store, result),
                         ],
                       );
-                    }
-                    final saved = _orderedShortcuts(matches);
-                    return GuideShortcutBar(
-                      title: t(
-                        '收藏及最近室內目的地',
-                        'Favourite and recent indoor destinations',
-                      ),
-                      moreLabel: t('更多室內目的地', 'More indoor destinations'),
-                      onMore: () => _moreIndoor(store, saved),
-                      items: [
-                        for (final result in saved.take(3))
-                          GuideRoundAction(
-                            icon:
-                                widget.settings.indoorFavorites.contains(
-                                  _shopKey(result.entry.id, result.shop.id),
-                                )
-                                ? Icons.star_outline
-                                : Icons.history,
-                            label: _label(result),
-                            onPressed: result.available && !_opening
-                                ? () => _open(
-                                    store,
-                                    result.entry,
-                                    shopId: result.shop.id,
-                                  )
-                                : null,
-                          ),
-                      ],
-                    );
-                  },
-                ),
+                    },
+                  ),
                 if (entries.isNotEmpty)
                   Semantics(
                     header: true,
@@ -908,6 +1019,7 @@ class _MallSetupDialogState extends State<_MallSetupDialog> {
 class _MallSearchPage extends StatefulWidget {
   const _MallSearchPage({
     required this.planning,
+    required this.familiar,
     required this.takeRecognitionPreference,
     this.initialPlan,
     this.preferredShopId,
@@ -921,7 +1033,7 @@ class _MallSearchPage extends StatefulWidget {
   final AppSettings settings;
   final MallStore store;
   final MallSavedMap initial;
-  final bool planning, management;
+  final bool planning, management, familiar;
   final String? preferredShopId;
   final bool Function() takeRecognitionPreference;
   final MallPlan? initialPlan;
@@ -944,6 +1056,8 @@ class _MallSearchPageState extends State<_MallSearchPage> {
       _saved.map.starts.keys.first;
   late String? _shop = widget.initialPlan?.shopId ?? widget.preferredShopId;
   String _query = '';
+  String? _familiarNotice;
+  bool _checkingMap = false, _mapUnavailable = false;
   MallMap get _map => _saved.map;
   String t(String zh, String en) => mallText(widget.settings, zh, en);
 
@@ -978,6 +1092,131 @@ class _MallSearchPageState extends State<_MallSearchPage> {
       if (_map.route(id, shop.id) != null) id,
   ];
 
+  void _selectShop(MallShop shop) {
+    if (_mapUnavailable) return;
+    final available = _startsFor(shop);
+    if (available.isEmpty) return;
+    setState(() {
+      _shop = shop.id;
+      if (!available.contains(_start)) _start = available.first;
+    });
+  }
+
+  // A shortcut must still point to the same verified active map. On a
+  // changed revision ask the user to reselect rather than silently using a
+  // different start/route (or starting the camera).
+  Future<bool> _confirmCurrentMap() async {
+    if (_checkingMap || _mapUnavailable) return false;
+    setState(() => _checkingMap = true);
+    try {
+      if (await widget.store.isCurrent(_saved)) return mounted;
+      final latest = await widget.store.readCurrent(_saved.map.id);
+      if (!mounted) return false;
+      _update(latest);
+      setState(() {
+        _shop = null;
+        _familiarNotice = t(
+          '商場路網已更改，請重新選店舖及起點。',
+          'Mall map changed. Choose your shop and start again.',
+        );
+      });
+      return false;
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _shop = null;
+          _mapUnavailable = true;
+          _familiarNotice = t(
+            '未能核對現有商場路網。請返回商場列表再試。',
+            'Cannot verify this mall map. Return to the mall list and retry.',
+          );
+        });
+      }
+      return false;
+    } finally {
+      if (mounted) setState(() => _checkingMap = false);
+    }
+  }
+
+  Future<void> _selectFamiliarShop(MallShop shop) async {
+    if (!await _confirmCurrentMap() || !mounted) return;
+    final current = _map.shops[shop.id];
+    if (current == null || _startsFor(current).isEmpty) {
+      setState(
+        () => _familiarNotice = t('未有已核實開放路線。', 'No verified open route.'),
+      );
+      return;
+    }
+    _selectShop(current);
+  }
+
+  List<MallShop> _familiarShops() {
+    if (_mapUnavailable) return [];
+    final keys = <String>{
+      ...widget.settings.indoorFavorites,
+      ...widget.settings.indoorRecent,
+    };
+    final available = {
+      for (final shop in _map.shops.values)
+        if (_startsFor(shop).isNotEmpty) _shopKey(_map.id, shop.id): shop,
+    };
+    return [for (final key in keys) ?available[key]];
+  }
+
+  bool _isFavourite(MallShop shop) =>
+      widget.settings.indoorFavorites.contains(_shopKey(_map.id, shop.id));
+
+  void _moreFamiliarShops(List<MallShop> shops) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheet) => FractionallySizedBox(
+        heightFactor: .75,
+        child: ListView(
+          children: [
+            for (final shop in shops)
+              ListTile(
+                leading: Icon(
+                  _isFavourite(shop) ? Icons.star_outline : Icons.history,
+                ),
+                title: Text(_shopLabel(shop)),
+                subtitle: Text(
+                  _isFavourite(shop) ? t('收藏', 'Favourite') : t('最近', 'Recent'),
+                ),
+                onTap: () {
+                  Navigator.of(sheet).pop();
+                  _selectFamiliarShop(shop);
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _mapFamiliarShortcuts() {
+    final shops = _familiarShops();
+    return _IndoorShortcutSection(
+      title: t('收藏及最近室內目的地', 'Favourite and recent indoor destinations'),
+      moreLabel: t('更多室內目的地', 'More indoor destinations'),
+      onMore: () => _moreFamiliarShops(shops),
+      items: [
+        for (final shop in shops)
+          (
+            label: _isFavourite(shop)
+                ? t('收藏：${_shopLabel(shop)}', 'Favourite: ${_shopLabel(shop)}')
+                : t('最近：${_shopLabel(shop)}', 'Recent: ${_shopLabel(shop)}'),
+            visibleLabel: _isFavourite(shop)
+                ? t('收藏：${_shopLabel(shop)}', 'Favourite: ${_shopLabel(shop)}')
+                : t('最近：${_shopLabel(shop)}', 'Recent: ${_shopLabel(shop)}'),
+            favorite: _isFavourite(shop),
+            select: _checkingMap ? null : () => _selectFamiliarShop(shop),
+          ),
+      ],
+    );
+  }
+
   Widget _result(MallShop shop) {
     final available = _startsFor(shop);
     final coverage = available.isEmpty
@@ -990,12 +1229,7 @@ class _MallSearchPageState extends State<_MallSearchPage> {
       title: Text(_shopLabel(shop)),
       subtitle: Text(coverage),
       selected: _shop == shop.id,
-      onTap: available.isEmpty
-          ? null
-          : () => setState(() {
-              _shop = shop.id;
-              if (!available.contains(_start)) _start = available.first;
-            }),
+      onTap: available.isEmpty ? null : () => _selectShop(shop),
     );
   }
 
@@ -1015,6 +1249,7 @@ class _MallSearchPageState extends State<_MallSearchPage> {
       Navigator.of(context).pop(plan);
       return;
     }
+    if (widget.familiar && (!await _confirmCurrentMap() || !mounted)) return;
     widget.settings.rememberIndoorDestination(_shopKey(_map.id, shop.id));
     final recognize = widget.takeRecognitionPreference();
     final saved = await Navigator.of(context).push<MallSavedMap>(
@@ -1116,6 +1351,9 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                   ),
                 ),
               ),
+            if (_familiarNotice != null)
+              Semantics(liveRegion: true, child: Text(_familiarNotice!)),
+            if (widget.familiar && shop == null) _mapFamiliarShortcuts(),
             TextField(
               decoration: InputDecoration(
                 labelText: t(
@@ -1176,7 +1414,9 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                   ),
                 ),
               FilledButton(
-                onPressed: () => _guide(shop),
+                onPressed: _checkingMap || _mapUnavailable
+                    ? null
+                    : () => _guide(shop),
                 child: Text(
                   widget.planning
                       ? t('選用這段室內路線', 'Use this indoor route')

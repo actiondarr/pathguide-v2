@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -286,6 +288,127 @@ class AppSettings extends ChangeNotifier {
       // A shortcut failing to save must not block the route.
     }
   }
+
+  // Local stable route IDs only. Both lists share one atomic preference record.
+  static const outdoorShortcutsKey = 'outdoor_route_shortcuts_v1';
+  List<String>? _outdoorFavorites, _outdoorRecent;
+  Future<void> _outdoorShortcutWrites = Future.value();
+
+  static bool _validOutdoorRouteId(String id) =>
+      RegExp(r'^[A-Za-z0-9_-]{1,80}$').hasMatch(id);
+
+  void _loadOutdoorShortcuts() {
+    if (_outdoorFavorites != null) return;
+    _outdoorFavorites = [];
+    _outdoorRecent = [];
+    try {
+      final raw = _preferences?.getString(outdoorShortcutsKey);
+      if (raw == null) return;
+      final data = jsonDecode(raw);
+      if (data is! Map || data['schema'] != 1) return;
+      List<String> ids(Object? value) => value is List
+          ? value
+                .whereType<String>()
+                .where(_validOutdoorRouteId)
+                .toSet()
+                .toList()
+          : [];
+      _outdoorFavorites = ids(data['favorites']);
+      _outdoorRecent = ids(data['recent']);
+    } catch (_) {
+      // Corrupt optional metadata does not affect saved route data.
+    }
+  }
+
+  List<String> get outdoorRouteFavorites {
+    _loadOutdoorShortcuts();
+    return List.unmodifiable(_outdoorFavorites!);
+  }
+
+  List<String> get outdoorRouteRecent {
+    _loadOutdoorShortcuts();
+    return List.unmodifiable(_outdoorRecent!);
+  }
+
+  Future<bool> _updateOutdoorShortcuts(
+    ({List<String> favorites, List<String> recent}) Function(
+      List<String>,
+      List<String>,
+    )
+    update,
+  ) {
+    var saved = false;
+    final job = _outdoorShortcutWrites.then((_) async {
+      _loadOutdoorShortcuts();
+      final oldFavorites = _outdoorFavorites!, oldRecent = _outdoorRecent!;
+      final next = update(oldFavorites, oldRecent);
+      if (listEquals(oldFavorites, next.favorites) &&
+          listEquals(oldRecent, next.recent)) {
+        saved = true;
+        return;
+      }
+      try {
+        saved =
+            await _preferences?.setString(
+              outdoorShortcutsKey,
+              jsonEncode({
+                'schema': 1,
+                'favorites': next.favorites,
+                'recent': next.recent,
+              }),
+            ) ??
+            true;
+        if (saved) {
+          _outdoorFavorites = next.favorites;
+          _outdoorRecent = next.recent;
+        }
+      } catch (_) {
+        // A preference failure cannot change or prevent route recording/replay.
+      }
+    });
+    _outdoorShortcutWrites = job;
+    return job.then((_) => saved);
+  }
+
+  Future<bool> setOutdoorRouteFavorite(String id, bool favorite) {
+    if (!_validOutdoorRouteId(id)) return Future.value(false);
+    return _updateOutdoorShortcuts(
+      (favorites, recent) => (
+        favorites: favorite
+            ? [id, ...favorites.where((value) => value != id)]
+            : favorites.where((value) => value != id).toList(),
+        recent: recent,
+      ),
+    );
+  }
+
+  /// Only call on confirmed arrival, not selection, start, pause or end early.
+  Future<bool> recordCompletedOutdoorRoute(String id) {
+    if (!_validOutdoorRouteId(id)) return Future.value(false);
+    return _updateOutdoorShortcuts(
+      (favorites, recent) => (
+        favorites: favorites,
+        recent: [id, ...recent.where((value) => value != id)],
+      ),
+    );
+  }
+
+  Future<bool> forgetOutdoorRouteMetadata(String id) => _updateOutdoorShortcuts(
+    (favorites, recent) => (
+      favorites: favorites.where((value) => value != id).toList(),
+      recent: recent.where((value) => value != id).toList(),
+    ),
+  );
+
+  /// Call only after successful full catalog listing, not the filtered list
+  /// or a failed read. Blocked/draft routes retain metadata while present.
+  Future<bool> retainOutdoorRouteMetadata(Set<String> presentIds) =>
+      _updateOutdoorShortcuts(
+        (favorites, recent) => (
+          favorites: favorites.where(presentIds.contains).toList(),
+          recent: recent.where(presentIds.contains).toList(),
+        ),
+      );
 
   final SharedPreferences? _preferences;
   SpeechSpeed _speechSpeed;

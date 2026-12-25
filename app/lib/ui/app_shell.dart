@@ -272,6 +272,7 @@ class _AppShellState extends State<AppShell> {
     AppSection.navigation => NavigationHubPage(
       settings: widget.settings,
       onOutdoor: () => _select(AppSection.outdoor),
+      onFamiliar: _outdoorTracksSupported ? () => _openOutdoorLibrary() : null,
       onIndoor: _outdoorTracksSupported ? _openIndoorNavigation : null,
       onManage: _outdoorTracksSupported ? _openRouteManagement : null,
       onBack: () => _select(AppSection.home),

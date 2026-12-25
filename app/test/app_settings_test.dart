@@ -7,6 +7,30 @@ void main() {
 
   setUp(() => SharedPreferences.setMockInitialValues(<String, Object>{}));
 
+  test('recorded route shortcut metadata persists, orders and removes only the specified ID', () async {
+    final settings = await AppSettings.load();
+    expect(settings.outdoorRouteFavorites, isEmpty);
+    expect(settings.outdoorRouteRecent, isEmpty);
+    expect(await settings.setOutdoorRouteFavorite('bad id', true), isFalse);
+    await Future.wait([
+      settings.setOutdoorRouteFavorite('a', true),
+      settings.setOutdoorRouteFavorite('b', true),
+      settings.recordCompletedOutdoorRoute('a'),
+      settings.recordCompletedOutdoorRoute('c'),
+      settings.recordCompletedOutdoorRoute('a'),
+    ]);
+    final reopened = await AppSettings.load();
+    expect(reopened.outdoorRouteFavorites, ['b', 'a']);
+    expect(reopened.outdoorRouteRecent, ['a', 'c']);
+    await reopened.forgetOutdoorRouteMetadata('a');
+    expect(reopened.outdoorRouteFavorites, ['b']);
+    expect(reopened.outdoorRouteRecent, ['c']);
+    await reopened.retainOutdoorRouteMetadata({'b'});
+    final finalSettings = await AppSettings.load();
+    expect(finalSettings.outdoorRouteFavorites, ['b']);
+    expect(finalSettings.outdoorRouteRecent, isEmpty);
+  });
+
   test(
     'guidance detail, object mute and recognition restore independently',
     () async {

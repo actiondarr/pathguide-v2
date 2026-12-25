@@ -152,6 +152,8 @@ void main() {
         await store.save('other', '其他路線', splitTrack());
         return (store, original);
       }))!;
+      final settings = AppSettings.memory();
+      await settings.recordCompletedOutdoorRoute('other');
       await tester.pumpWidget(
         MaterialApp(
           theme: await g15CaptureTheme(tester),
@@ -160,7 +162,7 @@ void main() {
             body: ListView(
               children: [
                 OutdoorRouteList(
-                  settings: AppSettings.memory(),
+                  settings: settings,
                   mode: OutdoorRouteListMode.ready,
                   openStore: () async => store,
                 ),
@@ -169,8 +171,20 @@ void main() {
           ),
         ),
       );
-      final management = find.byTooltip('管理「測試熟路」：改名或刪除');
+      final management = find.byTooltip('管理「測試熟路」：收藏、改名或刪除');
       await waitFor(tester, management);
+      await tester.tap(management);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('收藏「測試熟路」'));
+      await waitFor(tester, find.text('收藏熟路'));
+      expect(settings.outdoorRouteFavorites, ['first']);
+      expect(settings.outdoorRouteRecent, ['other']);
+      expect(
+        tester.getTopLeft(find.text('收藏熟路')).dy,
+        lessThan(tester.getTopLeft(find.text('最近完成重行')).dy),
+      );
+      await waitFor(tester, enabledMenu('管理「測試熟路」：收藏、改名或刪除'));
+      await captureG15(tester, 'build52-route-shortcuts');
       await captureG15(tester, 'g20-outdoor-list');
       await tester.tap(management);
       await tester.pumpAndSettle();
@@ -179,7 +193,8 @@ void main() {
       await tester.enterText(field('新名稱'), '熟路改名');
       await tester.pumpAndSettle();
       await tester.tap(find.text('儲存新名稱'));
-      await waitFor(tester, find.byTooltip('管理「熟路改名」：改名或刪除'));
+      await waitFor(tester, find.byTooltip('管理「熟路改名」：收藏、改名或刪除'));
+      expect(settings.outdoorRouteFavorites, ['first']);
       await finishIo(tester, () async {
         final reopened = OutdoorRouteStore(
           await EncryptedRouteStore.open(
@@ -223,20 +238,20 @@ void main() {
           expectSync(e.problem, RouteProblem.conflict);
         }
       }());
-      final renamedMenu = find.byTooltip('管理「熟路改名」：改名或刪除');
+      final renamedMenu = find.byTooltip('管理「熟路改名」：收藏、改名或刪除');
       await tester.tap(renamedMenu);
       await tester.pumpAndSettle();
       await tester.tap(find.text('刪除整條路線「熟路改名」'));
       await tester.pumpAndSettle();
       await captureG15(tester, 'g20-outdoor-delete-confirm');
       await tester.tap(find.text('取消'));
-      await waitFor(tester, enabledMenu('管理「熟路改名」：改名或刪除'));
+      await waitFor(tester, enabledMenu('管理「熟路改名」：收藏、改名或刪除'));
       await tester.tap(renamedMenu);
       await tester.pumpAndSettle();
       await tester.tap(find.text('刪除整條路線「熟路改名」'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('刪除'));
-      await waitFor(tester, find.byTooltip('管理「其他路線」：改名或刪除'));
+      await waitFor(tester, find.byTooltip('管理「其他路線」：收藏、改名或刪除'));
       for (var i = 0; i < 1200 && renamedMenu.evaluate().isNotEmpty; i++) {
         await tester.pump(const Duration(milliseconds: 16));
         await tester.runAsync(
@@ -244,6 +259,8 @@ void main() {
         );
       }
       expect(renamedMenu, findsNothing);
+      expect(settings.outdoorRouteFavorites, isEmpty);
+      expect(settings.outdoorRouteRecent, ['other']);
       await finishIo(tester, () async {
         final reopened = OutdoorRouteStore(
           await EncryptedRouteStore.open(

@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-enum SavedRouteAction { rename, delete }
+enum SavedRouteAction { rename, delete, favorite }
 
 /// Separate from the row tap and long press: one clear management control.
 class SavedRouteActions extends StatelessWidget {
@@ -12,19 +12,35 @@ class SavedRouteActions extends StatelessWidget {
     required this.enabled,
     this.allowRename = true,
     this.mall = false,
+    this.favorite,
   });
   final String name;
   final String Function(String, String) tr;
   final ValueChanged<SavedRouteAction> onSelected;
   final bool enabled, allowRename, mall;
+  final bool? favorite;
 
   @override
   Widget build(BuildContext context) => PopupMenuButton<SavedRouteAction>(
     enabled: enabled,
-    tooltip: tr('管理「$name」：改名或刪除', 'Manage "$name": rename or delete'),
+    tooltip: favorite == null
+        ? tr('管理「$name」：改名或刪除', 'Manage "$name": rename or delete')
+        : tr(
+            '管理「$name」：收藏、改名或刪除',
+            'Manage "$name": favourite, rename or delete',
+          ),
     icon: const Icon(Icons.more_horiz),
     onSelected: onSelected,
     itemBuilder: (_) => [
+      if (favorite != null)
+        PopupMenuItem(
+          value: SavedRouteAction.favorite,
+          child: Text(
+            favorite!
+                ? tr('取消收藏「$name」', 'Remove favourite "$name"')
+                : tr('收藏「$name」', 'Favourite "$name"'),
+          ),
+        ),
       PopupMenuItem(
         value: SavedRouteAction.rename,
         enabled: allowRename,

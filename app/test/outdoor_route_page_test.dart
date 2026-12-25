@@ -1043,6 +1043,7 @@ void main() {
           ),
         ],
       );
+      final settings = AppSettings.memory();
       var seconds = 0;
       await t.pumpWidget(
         MaterialApp(
@@ -1051,7 +1052,7 @@ void main() {
               ..ready.complete(
                 const VisionSourceStatus(ok: false, message: '相機未開啟。'),
               ),
-            settings: AppSettings.memory(),
+            settings: settings,
             location: location,
             speaker: speech,
             clock: () => elapsed(seconds),
@@ -1110,10 +1111,12 @@ void main() {
       expect(find.textContaining('定位未能分辨入口'), findsOneWidget);
       expect(speech.spoken, isNot(contains(contains('確認到達'))));
       expect(find.text('我已核對終點，結束重行'), findsNothing);
+      expect(settings.outdoorRouteRecent, isEmpty);
       await go(27, 30, 29);
       await t.tap(find.text('我已核對終點，結束重行'));
       await t.pump();
       expect(speech.spoken.last, '你已確認到達，重行結束。');
+      expect(settings.outdoorRouteRecent, ['outdoor-test']);
       expect(location.stops, 1);
     },
     variant: TargetPlatformVariant({TargetPlatform.iOS}),
