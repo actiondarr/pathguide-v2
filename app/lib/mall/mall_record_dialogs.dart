@@ -1,6 +1,9 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 
 import '../settings/app_settings.dart';
+import 'mall_floor_evidence.dart';
 import 'mall_map.dart';
 import 'mall_recording.dart';
 import 'mall_widgets.dart';
@@ -19,6 +22,25 @@ typedef MallPointEntry = ({
   MallDirection facing,
   MallDoorDetails? door,
 });
+
+typedef MallLiftExitEntry = ({
+  MallPointEntry point,
+  String sign,
+  bool manualAttested,
+});
+
+class MallLiftExitEvidence {
+  const MallLiftExitEvidence({
+    required this.group,
+    required this.floorLabel,
+    required this.photoBytes,
+    required this.recognizedLabels,
+    required this.initialSign,
+  });
+  final String group, floorLabel, initialSign;
+  final Uint8List photoBytes;
+  final List<String> recognizedLabels;
+}
 
 // This selection describes a saved orientation, not a turn instruction.
 String mallStartFacing(AppSettings settings, MallDirection direction) =>
@@ -49,9 +71,13 @@ class MallPointDialog extends StatefulWidget {
     required this.shops,
     required this.photoLabels,
     required this.nearbySignLabels,
-  });
+    this.guidedDoorSide = false,
+    this.liftExit,
+  }) : assert(liftExit == null || kind == MallPointKind.start);
   final AppSettings settings;
   final MallPointKind kind;
+  final bool guidedDoorSide;
+  final MallLiftExitEvidence? liftExit;
   final List<MallNode> nodes;
   final List<MallShop> shops;
   final List<String> photoLabels, nearbySignLabels;
@@ -66,6 +92,13 @@ class _MallPointDialogState extends State<MallPointDialog> {
   );
   final _detail = TextEditingController();
   final _aliases = TextEditingController();
+  late String _floorSign = widget.liftExit?.initialSign.trim() ?? '';
+  bool _manualAttested = false;
+  bool get _readsFloorSign =>
+      MallFloorEvidence.reads(_floorSign, widget.liftExit!.recognizedLabels);
+  bool get _liftReady =>
+      widget.liftExit == null ||
+      (MallMap.validLabel(_floorSign) && (_readsFloorSign || _manualAttested));
   static const _new = 'new';
   String _node = _new, _shop = _new;
   MallDirection _facing = MallDirection.straight;
@@ -99,7 +132,8 @@ class _MallPointDialogState extends State<MallPointDialog> {
   void _submit() {
     if (!_form.currentState!.validate()) return;
     final name = _name.text.trim();
-    Navigator.pop(context, (
+    if (!_liftReady) return;
+    final MallPointEntry entry = (
       name: name,
       facing: _facing,
       existingNodeId: _node == _new ? null : _node,
@@ -117,19 +151,135 @@ class _MallPointDialogState extends State<MallPointDialog> {
                   .toList(),
               existingShopId: _shop == _new ? null : _shop,
             ),
-    ));
+    );
+    if (widget.liftExit == null) {
+      Navigator.pop(context, entry);
+    } else {
+      Navigator.pop(context, (
+        point: entry,
+        sign: _floorSign,
+        manualAttested: _manualAttested,
+      ));
+    }
   }
+
+  Widget _directSide() => FormField<MallSide>(
+    validator: (value) =>
+        value == null ? t('請揀入口一側', 'Choose the entrance side') : null,
+    builder: (field) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(t('入口位於行走方向嘅邊一側', 'Entrance side as you approached')),
+        const SizedBox(height: 8),
+        for (final side in MallSide.values)
+          Semantics(
+            selected: field.value == side,
+            child: OutlinedButton(
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(0, 48),
+                backgroundColor: field.value == side
+                    ? Theme.of(context).colorScheme.secondaryContainer
+                    : null,
+              ),
+              onPressed: () {
+                field.didChange(side);
+                setState(() => _side = side);
+              },
+              child: Text(
+                mallSide(widget.settings, side),
+                semanticsLabel: t(
+                  '入口：${mallSide(widget.settings, side)}',
+                  'Entrance: ${mallSide(widget.settings, side)}',
+                ),
+              ),
+            ),
+          ),
+        if (field.hasError)
+          Text(
+            field.errorText!,
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+      ],
+    ),
+  );
+
+  List<Widget> _liftFields(MallLiftExitEvidence evidence) => [
+    Text(t('同一組升降機：${evidence.group}', 'Same lift group: ${evidence.group}')),
+    Text(
+      t(
+        '請核對固定樓層牌及實際面向：${evidence.floorLabel}。唔好用按鈕或估計樓層。',
+        'Check the actual fixed floor sign and facing: ${evidence.floorLabel}. Do not use buttons or guess the floor.',
+      ),
+    ),
+    Semantics(
+      label: t('今次拍攝嘅升降機出口相片', 'Newly captured lift exit photo'),
+      image: true,
+      child: ExcludeSemantics(
+        child: Image.memory(
+          evidence.photoBytes,
+          height: 144,
+          fit: BoxFit.contain,
+        ),
+      ),
+    ),
+    TextFormField(
+      initialValue: _floorSign,
+      maxLength: 120,
+      onChanged: (value) => setState(() {
+        _floorSign = value.trim();
+        _manualAttested = false;
+      }),
+      decoration: InputDecoration(
+        labelText: t('現場樓層牌文字', 'Text on the floor sign at this location'),
+      ),
+    ),
+    if (MallMap.validLabel(_floorSign) && !_readsFloorSign) ...[
+      Text(
+        t(
+          '相片文字未能自動核實。只有親眼睇清楚相片內嘅固定樓層牌先可以確認，否則取消重拍。',
+          'The sign was not read automatically. Confirm only if you can clearly see the fixed floor sign in the photo; otherwise cancel and retake.',
+        ),
+      ),
+      CheckboxListTile(
+        value: _manualAttested,
+        onChanged: (value) => setState(() => _manualAttested = value == true),
+        title: Text(
+          t(
+            '我已親眼核實相片內固定樓層牌及面向',
+            'I visually verified the fixed floor sign and facing in this photo',
+          ),
+        ),
+      ),
+    ],
+  ];
 
   @override
   Widget build(BuildContext context) {
     final nodes = widget.nodes;
     final shops = widget.shops;
+    final exit = widget.liftExit;
+    final compact =
+        MediaQuery.sizeOf(context).width <= 360 &&
+        MediaQuery.textScalerOf(context).scale(16) >= 24;
     return AlertDialog(
-      title: Text(switch (widget.kind) {
-        MallPointKind.start => t('確認起點', 'Confirm starting point'),
-        MallPointKind.waypoint => t('確認分叉', 'Confirm junction'),
-        MallPointKind.door => t('確認目的地資料', 'Confirm destination details'),
-      }),
+      title: exit != null
+          ? Text(
+              compact
+                  ? t('升降機出口', 'Lift exit')
+                  : t(
+                      '確認同一組升降機 ${exit.group} 嘅出口及面向',
+                      'Confirm the exit and facing for lift ${exit.group}',
+                    ),
+              semanticsLabel: t(
+                '確認同一組升降機 ${exit.group} 嘅出口及面向',
+                'Confirm the exit and facing for lift ${exit.group}',
+              ),
+            )
+          : Text(switch (widget.kind) {
+              MallPointKind.start => t('確認起點', 'Confirm starting point'),
+              MallPointKind.waypoint => t('確認分叉', 'Confirm junction'),
+              MallPointKind.door => t('確認目的地資料', 'Confirm destination details'),
+            }),
       scrollable: true,
       content: Form(
         key: _form,
@@ -257,27 +407,31 @@ class _MallPointDialogState extends State<MallPointDialog> {
                 t('別名，用逗號分隔', 'Aliases, separated by commas'),
                 required: false,
               ),
-              DropdownButtonFormField<MallSide>(
-                isExpanded: true,
-                decoration: InputDecoration(
-                  labelText: t(
-                    '入口位於行走方向嘅邊一側',
-                    'Entrance side as you approached',
-                  ),
-                ),
-                items: [
-                  for (final side in MallSide.values)
-                    DropdownMenuItem(
-                      value: side,
-                      child: Text(mallSide(widget.settings, side)),
+              if (widget.guidedDoorSide)
+                _directSide()
+              else
+                DropdownButtonFormField<MallSide>(
+                  isExpanded: true,
+                  decoration: InputDecoration(
+                    labelText: t(
+                      '入口位於行走方向嘅邊一側',
+                      'Entrance side as you approached',
                     ),
-                ],
-                onChanged: (value) => _side = value,
-                validator: (value) => value == null
-                    ? t('請揀入口一側', 'Choose the entrance side')
-                    : null,
-              ),
+                  ),
+                  items: [
+                    for (final side in MallSide.values)
+                      DropdownMenuItem(
+                        value: side,
+                        child: Text(mallSide(widget.settings, side)),
+                      ),
+                  ],
+                  onChanged: (value) => _side = value,
+                  validator: (value) => value == null
+                      ? t('請揀入口一側', 'Choose the entrance side')
+                      : null,
+                ),
             ],
+            if (exit != null) ..._liftFields(exit),
           ],
         ),
       ),
@@ -287,12 +441,22 @@ class _MallPointDialogState extends State<MallPointDialog> {
           child: Text(t('取消', 'Cancel')),
         ),
         FilledButton(
-          onPressed: _submit,
-          child: Text(
-            _door
-                ? t('確認目的地', 'Confirm destination')
-                : t('確認記低', 'Confirm and record'),
-          ),
+          onPressed: _liftReady ? _submit : null,
+          child: exit != null
+              ? Text(
+                  compact
+                      ? t('確認出口', 'Confirm exit')
+                      : t('確認出口樓層及面向', 'Confirm exit floor and facing'),
+                  semanticsLabel: t(
+                    '確認出口樓層及面向',
+                    'Confirm exit floor and facing',
+                  ),
+                )
+              : Text(
+                  _door
+                      ? t('確認目的地', 'Confirm destination')
+                      : t('確認記低', 'Confirm and record'),
+                ),
         ),
       ],
     );

@@ -93,8 +93,8 @@ void main() {
           onManage: () {},
         ),
       );
-      final search = tester.getRect(find.byTooltip('去目的地'));
-      final indoor = tester.getRect(find.byTooltip('我已在商場內'));
+      final search = tester.getRect(find.byTooltip('搜尋目的地'));
+      final indoor = tester.getRect(find.byTooltip('商場導航'));
       expect(search.center.dx, closeTo(215, 1));
       expect(indoor.center.dx, closeTo(215, 1));
       expect(search.width, 128);
@@ -161,8 +161,8 @@ void main() {
             onManage: () => manageTaps++,
           ),
         );
-        await reach(english ? 'Go to a destination' : '去目的地');
-        await reach(english ? 'Already inside a mall' : '我已在商場內');
+        await reach(english ? 'Search for a destination' : '搜尋目的地');
+        await reach(english ? 'Mall navigation' : '商場導航');
         final manage = find.text(
           english ? 'Record & manage routes (companion)' : '錄路及管理（同行者）',
         );

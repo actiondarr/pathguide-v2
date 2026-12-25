@@ -267,6 +267,10 @@ class OutdoorGapRepairSession {
       hasGap: true,
       atCapacity: false,
       gapRepairs: [...source.gapRepairs, proof],
+      // A real separate GPS bridge supersedes this gap's manual annotation;
+      // other physically attested gaps remain unchanged in the copy.
+      manualGapConnections: {...source.manualGapConnections}
+        ..remove(proof.leftSegment),
     );
   }
 

@@ -28,6 +28,7 @@ class MallRecordPage extends StatefulWidget {
     required this.store,
     this.previewBuilder,
     this.guidedSession,
+    this.startImmediately = false,
   });
 
   final AppSettings settings;
@@ -35,6 +36,7 @@ class MallRecordPage extends StatefulWidget {
   final MallStore store;
   final WidgetBuilder? previewBuilder;
   final MallGuidedSession? guidedSession;
+  final bool startImmediately;
 
   @override
   State<MallRecordPage> createState() => _MallRecordPageState();
@@ -222,6 +224,8 @@ class _MallRecordPageState extends State<MallRecordPage> {
         settings: settings,
         buffer: buffer,
         valid: _reviewValid,
+        recommend: _guidedMode,
+        extraLimit: _guidedMode ? draft.remainingViews.clamp(0, 2) : 2,
       ),
     );
     if (!mounted) return;
@@ -289,6 +293,33 @@ class _MallRecordPageState extends State<MallRecordPage> {
     }
     _wasRunning = _camera.running;
     setState(() {});
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.startImmediately && _guidedMode) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            ModalRoute.of(context)?.isCurrent != true ||
+            !_camera.supported ||
+            _pendingLift != null ||
+            (WidgetsBinding.instance.lifecycleState != null &&
+                WidgetsBinding.instance.lifecycleState !=
+                    AppLifecycleState.resumed)) {
+          return;
+        }
+        unawaited(
+          _act(
+            () => _camera.start(
+              draft.id,
+              draft.baseRevision + 1,
+              monitorHealth: true,
+            ),
+          ),
+        );
+      });
+    }
   }
 
   @override
@@ -418,6 +449,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
         nodes: draft.floorNodes.toList(),
         shops: draft.floorShops.toList(),
         photoLabels: image.recognizedLabels,
+        guidedDoorSide: _guidedMode,
         nearbySignLabels: kind == MallPointKind.door
             ? draft.currentPassageSignLabels.toSet().toList()
             : const [],
@@ -1316,27 +1348,6 @@ class _MallRecordPageState extends State<MallRecordPage> {
     });
     final image = captured;
     if (!mounted || image == null || !current()) return;
-    final values = await showDialog<MallPointEntry>(
-      context: context,
-      builder: (_) => MallPointDialog(
-        settings: settings,
-        kind: MallPointKind.start,
-        nodes: draft.floorNodes.toList(),
-        shops: draft.floorShops.toList(),
-        photoLabels: image.recognizedLabels,
-        nearbySignLabels: const [],
-      ),
-    );
-    if (values == null || !mounted) return;
-    if (!current()) {
-      setState(
-        () => _notice = t(
-          '相機已中斷，請重新拍攝升降機出口。',
-          'Camera interrupted. Capture the lift exit again.',
-        ),
-      );
-      return;
-    }
     final recognizedFloorSigns = image.recognizedLabels
         .where(
           (label) => MallFloorEvidence.sameFloorLabel(draft.floor.label, label),
@@ -1352,96 +1363,28 @@ class _MallRecordPageState extends State<MallRecordPage> {
             )
         ? recognizedFloorSigns.single
         : '';
-    bool manualAttested = false;
-    final confirmed = await showDialog<bool>(
+    final entry = await showDialog<MallLiftExitEntry>(
       context: context,
-      builder: (dialog) => StatefulBuilder(
-        builder: (context, update) => AlertDialog(
-          scrollable: true,
-          title: _guidedDialogLabel(
-            '確認同一組升降機 ${wait.group} 嘅出口及面向',
-            'Confirm the exit and facing for lift ${wait.group}',
-            'Lift exit',
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                t(
-                  '請核對固定樓層牌及實際面向：${draft.floor.label}。唔好用按鈕或估計樓層。',
-                  'Check the actual fixed floor sign and facing: ${draft.floor.label}. Do not use buttons or guess the floor.',
-                ),
-              ),
-              Semantics(
-                label: t('今次拍攝嘅升降機出口相片', 'Newly captured lift exit photo'),
-                image: true,
-                child: ExcludeSemantics(
-                  child: Image.memory(
-                    image.frame.bytes,
-                    height: 144,
-                    fit: BoxFit.contain,
-                  ),
-                ),
-              ),
-              TextFormField(
-                initialValue: sign,
-                maxLength: 120,
-                onChanged: (value) => update(() {
-                  sign = value.trim();
-                  manualAttested = false;
-                }),
-                decoration: InputDecoration(
-                  labelText: t(
-                    '現場樓層牌文字',
-                    'Text on the floor sign at this location',
-                  ),
-                ),
-              ),
-              if (MallMap.validLabel(sign) &&
-                  !MallFloorEvidence.reads(sign, image.recognizedLabels)) ...[
-                Text(
-                  t(
-                    '相片文字未能自動核實。只有親眼睇清楚相片內嘅固定樓層牌先可以確認，否則取消重拍。',
-                    'The sign was not read automatically. Confirm only if you can clearly see the fixed floor sign in the photo; otherwise cancel and retake.',
-                  ),
-                ),
-                CheckboxListTile(
-                  value: manualAttested,
-                  onChanged: (value) =>
-                      update(() => manualAttested = value == true),
-                  title: Text(
-                    t(
-                      '我已親眼核實相片內固定樓層牌及面向',
-                      'I visually verified the fixed floor sign and facing in this photo',
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialog),
-              child: Text(t('取消', 'Cancel')),
-            ),
-            FilledButton(
-              onPressed:
-                  MallMap.validLabel(sign) &&
-                      (MallFloorEvidence.reads(sign, image.recognizedLabels) ||
-                          manualAttested)
-                  ? () => Navigator.pop(dialog, true)
-                  : null,
-              child: _guidedDialogLabel(
-                '確認出口樓層及面向',
-                'Confirm exit floor and facing',
-                'Confirm exit',
-              ),
-            ),
-          ],
+      builder: (_) => MallPointDialog(
+        settings: settings,
+        kind: MallPointKind.start,
+        nodes: draft.floorNodes.toList(),
+        shops: draft.floorShops.toList(),
+        photoLabels: image.recognizedLabels,
+        nearbySignLabels: const [],
+        liftExit: MallLiftExitEvidence(
+          group: wait.group,
+          floorLabel: draft.floor.label,
+          photoBytes: image.frame.bytes,
+          recognizedLabels: image.recognizedLabels,
+          initialSign: sign,
         ),
       ),
     );
-    if (!mounted || confirmed != true) return;
+    if (!mounted || entry == null) return;
+    final values = entry.point;
+    sign = entry.sign;
+    final manualAttested = entry.manualAttested;
     if (!current()) {
       setState(
         () => _notice = t(
@@ -1719,7 +1662,9 @@ class _MallRecordPageState extends State<MallRecordPage> {
             _continueFrom,
           ),
         if (draft.atStart) ('連接戶外入口', 'Link outdoor entrance', _connectGate),
-        if (draft.atArrival && !draft.lifts.any((l) => l.waitId == incoming))
+        if (!_guidedMode &&
+            draft.atArrival &&
+            !draft.lifts.any((l) => l.waitId == incoming))
           ('記錄升降機候梯點', 'Record lift waiting point', () => _lift()),
         if (!_guidedMode && draft.atStart)
           for (final l in draft.lifts)
@@ -1988,6 +1933,10 @@ class _MallRecordPageState extends State<MallRecordPage> {
               _resumeUnpairedLift,
               filled: true,
             ),
+          if (_guidedMode &&
+              draft.atArrival &&
+              !draft.lifts.any((l) => l.waitId == incoming))
+            _button('記錄升降機候梯點', 'Record lift waiting point', () => _lift()),
           _chooseDirection(),
         ] else if (draft.hasApproach)
           _captureArrivalActions()
@@ -2115,12 +2064,34 @@ class _MallRecordPageState extends State<MallRecordPage> {
   Future<void> _showTopology() async {
     if (!mounted || _camera.running || !_reviewing) return;
     final map = draft.previewMap();
-    await Navigator.of(context).push<void>(
+    final direct =
+        _guidedMode &&
+        draft.pendingSigns.isEmpty &&
+        !_checkpointBlocked &&
+        !_publicationUnconfirmed &&
+        !_published;
+    final requested = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
-        builder: (_) =>
-            MallTopologyPage(map: map, settings: settings, unsaved: true),
+        builder: (_) => MallTopologyPage(
+          map: map,
+          settings: settings,
+          unsaved: true,
+          canSave: direct,
+        ),
       ),
     );
+    if (requested == true &&
+        mounted &&
+        direct &&
+        !_camera.running &&
+        _camera.status != RouteCaptureStatus.stopUnconfirmed &&
+        _reviewing &&
+        !_checkpointBlocked &&
+        !_publicationUnconfirmed &&
+        !_published &&
+        draft.pendingSigns.isEmpty) {
+      await _saveRecording();
+    }
   }
 
   // A lost acknowledgement is not permission to create another version.
@@ -2792,10 +2763,14 @@ class _MallCandidateReviewDialog extends StatefulWidget {
     required this.settings,
     required this.buffer,
     required this.valid,
+    this.recommend = false,
+    this.extraLimit = 2,
   });
   final AppSettings settings;
   final MallCandidateBuffer buffer;
   final ValueNotifier<bool> valid;
+  final bool recommend;
+  final int extraLimit;
   @override
   State<_MallCandidateReviewDialog> createState() =>
       _MallCandidateReviewDialogState();
@@ -2805,6 +2780,22 @@ class _MallCandidateReviewDialogState
     extends State<_MallCandidateReviewDialog> {
   int? _approach;
   final _earlier = <int>{};
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.recommend &&
+        widget.valid.value &&
+        widget.buffer.frames.isNotEmpty) {
+      final suggested = recommendedMallCandidateIndices(
+        widget.buffer.frames.length,
+        widget.extraLimit,
+      )!;
+      _approach = suggested.approach;
+      _earlier.addAll(suggested.earlier);
+    }
+  }
+
   String t(String zh, String en) => mallText(widget.settings, zh, en);
 
   @override
@@ -2855,6 +2846,13 @@ class _MallCandidateReviewDialogState
                               'Confirm these were captured along the chosen direction. Choose a view approaching, but not at, the next landmark; optionally select up to two earlier views.',
                             ),
                           ),
+                          if (widget.recommend && valid)
+                            Text(
+                              t(
+                                '已建議接近相片及較早沿途參照。請覆核，可改選或手動補拍。',
+                                'Suggested approach and earlier reference photos. Review, change or capture manually.',
+                              ),
+                            ),
                           for (var i = 0; i < frames.length; i++) ...[
                             ExcludeSemantics(
                               child: Image.memory(
@@ -2901,7 +2899,8 @@ class _MallCandidateReviewDialogState
                                 ),
                                 value: _earlier.contains(i),
                                 onChanged:
-                                    _earlier.contains(i) || _earlier.length < 2
+                                    _earlier.contains(i) ||
+                                        _earlier.length < widget.extraLimit
                                     ? (checked) => setState(() {
                                         if (checked == true) {
                                           _earlier.add(i);

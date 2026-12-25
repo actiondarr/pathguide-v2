@@ -197,6 +197,11 @@ final class OutdoorRecordingMap: NSObject, FlutterPlatformView, MKMapViewDelegat
         pin.markerTintColor = .systemYellow
         pin.glyphImage = UIImage(systemName: "exclamationmark.triangle.fill")
         pin.displayPriority = .required
+      case "manualGap":
+        // Companion continuity annotation, never a GPS bridge or route line.
+        pin.markerTintColor = .systemPurple
+        pin.glyphImage = UIImage(systemName: "link")
+        pin.displayPriority = .required
       default:
         pin.markerTintColor = .systemIndigo
         pin.glyphImage = UIImage(systemName: "flag.fill")

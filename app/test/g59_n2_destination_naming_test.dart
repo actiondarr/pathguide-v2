@@ -57,7 +57,7 @@ void main() {
             ),
           );
           await t.pumpAndSettle();
-          expect(find.text(l('去目的地', 'Go to a destination')), findsOneWidget);
+          expect(find.text(l('搜尋目的地', 'Search for a destination')), findsOneWidget);
           expect(
             find.text(l('搜尋步行目的地', 'Search for a walking destination')),
             findsNothing,
@@ -144,7 +144,7 @@ void main() {
     await t.pumpAndSettle();
     // Host platform is not iOS unless overridden; the cross-platform
     // fallback must still use the exact current goal name.
-    expect(find.textContaining('Go to a destination'), findsWidgets);
+    expect(find.textContaining('Search for a destination'), findsWidgets);
     expect(find.textContaining('Choose Search destination'), findsNothing);
   }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));
 }

@@ -45,8 +45,8 @@ class NavigationHubPage extends StatelessWidget {
         MediaQuery.textScalerOf(context).scale(16) > 19;
     final roomy = viewport.maxHeight >= 700 && !compactLabels;
     final english = settings.language == AppLanguage.english;
-    final search = t('去目的地', 'Go to a destination');
-    final indoor = t('我已在商場內', 'Already inside a mall');
+    final search = t('搜尋目的地', 'Search for a destination');
+    final indoor = t('商場導航', 'Mall navigation');
     return Column(
       key: const ValueKey('navigation-hub'),
       children: [
@@ -168,7 +168,7 @@ class NavigationHubPage extends StatelessWidget {
                         boldLabel: true,
                         label: search,
                         visibleLabel: compactLabels && english
-                            ? 'Go to'
+                            ? 'Search'
                             : search,
                         semanticHint: t(
                           '地點、店舖、收藏及最近目的地，重新規劃路線。',
@@ -184,7 +184,7 @@ class NavigationHubPage extends StatelessWidget {
                         tone: GuideTone.secondary,
                         label: indoor,
                         visibleLabel: compactLabels
-                            ? t('已在商場', 'In mall')
+                            ? t('商場導航', 'Mall')
                             : indoor,
                         semanticHint: onIndoor == null
                             ? t(
@@ -286,7 +286,7 @@ class NavigationHubPage extends StatelessWidget {
               icon: Icons.search_rounded,
               size: roomy ? GuideActionSize.hubSearch : GuideActionSize.primary,
               boldLabel: true,
-              label: t('去目的地', 'Go to a destination'),
+              label: t('搜尋目的地', 'Search for a destination'),
               onPressed: onOutdoor,
             ),
             _caption(
@@ -299,7 +299,7 @@ class NavigationHubPage extends StatelessWidget {
               size: roomy ? GuideActionSize.hubIndoor : GuideActionSize.primary,
               tone: GuideTone.green,
               boldLabel: true,
-              label: t('我已在商場內', 'Already inside a mall'),
+              label: t('商場導航', 'Mall navigation'),
               onPressed: onIndoor,
             ),
             _caption(

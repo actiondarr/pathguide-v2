@@ -229,7 +229,7 @@ void main() {
       // g23_favourite_hub_shortcut_test.
       expect(shortcutList.evaluate().length, lessThanOrEqualTo(1));
       expect(fullLibrary, findsNothing);
-      await t.tap(find.text('去目的地'));
+      await t.tap(find.text('搜尋目的地'));
       await t.pumpAndSettle();
       expect(methods, isNot(contains('startLocation')));
       expect(find.byKey(const ValueKey('navigation-home')), findsOneWidget);
@@ -264,7 +264,7 @@ void main() {
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('navigation-hub')), findsOneWidget);
 
-      await t.tap(find.byTooltip('我已在商場內'));
+      await t.tap(find.byTooltip('商場導航'));
       // The mall library can still be loading during the page transition.
       await t.pump();
       await t.pump(const Duration(milliseconds: 400));
@@ -272,7 +272,7 @@ void main() {
       expect(
         find.descendant(
           of: find.byType(MallPage),
-          matching: find.text('商場內搵地方'),
+          matching: find.text('商場導航'),
         ),
         findsOneWidget,
       );
@@ -306,11 +306,11 @@ void main() {
       ),
     );
     final indoor = find.byWidgetPredicate(
-      (widget) => widget is IconButton && widget.tooltip == '我已在商場內',
+      (widget) => widget is IconButton && widget.tooltip == '商場導航',
     );
     expect(t.widget<IconButton>(indoor).onPressed, isNull);
     expect(find.text('室內導航目前先支援 iPhone。'), findsOneWidget);
-    await t.tap(find.text('去目的地'));
+    await t.tap(find.text('搜尋目的地'));
     await t.pumpAndSettle();
     expect(find.byKey(const ValueKey('navigation-home')), findsOneWidget);
     expect(find.text('輸入地點或已錄店舖'), findsOneWidget);

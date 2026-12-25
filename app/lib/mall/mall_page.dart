@@ -818,7 +818,7 @@ class _MallPageState extends State<MallPage> {
                   'Unfinished recordings',
                 ),
               }
-            : t('商場內搵地方', 'Find a place inside a mall'),
+            : t('商場導航', 'Mall navigation'),
       ),
     ),
     body: SafeArea(
@@ -1205,6 +1205,7 @@ Future<MallSavedMap?> _record(
       settings: settings,
       existing: existing,
       existingNames: existingNames,
+      guided: journal != null,
     ),
   );
   if (!context.mounted || draft == null) return null;
@@ -1220,6 +1221,7 @@ Future<MallSavedMap?> _record(
         store: store,
         previewBuilder: previewBuilder,
         guidedSession: session,
+        startImmediately: session != null,
       ),
     ),
   );
@@ -1230,10 +1232,12 @@ class _MallSetupDialog extends StatefulWidget {
     required this.settings,
     required this.existingNames,
     this.existing,
+    this.guided = false,
   });
   final AppSettings settings;
   final MallSavedMap? existing;
   final Iterable<String> existingNames;
+  final bool guided;
 
   @override
   State<_MallSetupDialog> createState() => _MallSetupDialogState();
@@ -1336,7 +1340,11 @@ class _MallSetupDialogState extends State<_MallSetupDialog> {
         ),
         FilledButton(
           onPressed: _continue,
-          child: Text(t('繼續錄路', 'Continue to recording')),
+          child: Text(
+            widget.guided
+                ? t('開始錄製', 'Start recording')
+                : t('繼續錄路', 'Continue to recording'),
+          ),
         ),
       ],
     );

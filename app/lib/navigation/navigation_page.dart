@@ -277,8 +277,8 @@ class _NavigationPageState extends State<NavigationPage>
     final gates = target.map.gates.values;
     if (gates.isEmpty) {
       return _text(
-        '未有已錄入口，不能由戶外接續；已在商場請揀「我已在商場內」。',
-        'No recorded entrance for outdoor transfer. If already inside, choose Already inside a mall.',
+        '未有已錄入口，不能由戶外接續；已在商場請揀「商場導航」。',
+        'No recorded entrance for outdoor transfer. If already inside, choose Mall navigation.',
       );
     }
     if (!gates.any(target.reachable)) {
@@ -2192,7 +2192,7 @@ class _NavigationPageState extends State<NavigationPage>
                             '繼續去戶外目的地',
                             'Continue to the outdoor destination',
                           )
-                        : _text('去目的地', 'Go to a destination'),
+                        : _text('搜尋目的地', 'Search for a destination'),
                     style: Theme.of(context).textTheme.headlineMedium,
                   ),
                 ),

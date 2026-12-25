@@ -148,14 +148,17 @@ void main() {
           ),
         );
         await reveal(h, '智能補錄本商場');
-        await h.press('繼續錄路');
+        await h.press('開始錄製');
         await h.wait(find.byType(MallRecordPage));
         MallRecordPage page() =>
             t.widget<MallRecordPage>(find.byType(MallRecordPage));
         expect(page().recording.baseVersion, 1);
         expect(page().recording.incomingId, isNull);
         await unchanged();
-        await h.press('開啟錄路相機');
+        // Guided Start explicitly authorizes the camera in the setup form;
+        // it must still await the companion's physical position choice.
+        await h.wait(find.text('到達已錄位置後繼續'));
+        expect(h.leases, 1);
         await h.press('到達已錄位置後繼續');
         await h.wait(find.text('揀你而家所在嘅已錄位置'));
         expect(page().recording.incomingId, isNull);
@@ -175,7 +178,7 @@ void main() {
         h.ocr = ['新店'];
         await h.press('拍攝目的地店門');
         await h.enter('目的地名稱', '新店');
-        await h.press('入口位於行走方向嘅邊一側');
+        // Build61 exposes all three sides directly, without opening a dropdown.
         await h.press('左邊');
         await h.press('確認目的地');
         await h.wait(find.text('已記錄目的地：新店'));
@@ -187,7 +190,6 @@ void main() {
         await h.press('直行');
         await h.press('拍攝接近相片');
         await h.fork('新候梯');
-        await h.press('更多操作');
         await h.press('記錄升降機候梯點');
         await h.enter('升降機組別', '未配對組');
         await h.press('確認候梯位置');
@@ -203,6 +205,7 @@ void main() {
           find.byType(MallTopologyPage),
         );
         expect(topology.unsaved, isTrue);
+        expect(topology.canSave, isTrue);
         expect(topology.map.shops.length, old.map.shops.length + 1);
         expect(topology.map.segments.length, old.map.segments.length + 2);
         expect(topology.map.lifts.values.single.exitId, isNull);
@@ -216,11 +219,20 @@ void main() {
         );
         await captureG15(t, 'g60-p3-unsaved-complete-map');
         await unchanged();
-        await h.press('返回錄路覆核');
-        await h.wait(find.text('儲存路網'));
-        await unchanged();
+        // The first explicit Save now comes directly from the reviewed
+        // topology. There is still no write until the actual enabled tap.
         failBefore = true;
-        await h.press('儲存路網');
+        final topologySave = find.byKey(
+          const ValueKey('mall-topology-save-map'),
+        );
+        expect(topologySave.hitTestable(), findsOneWidget);
+        expect(t.widget<FilledButton>(topologySave).onPressed, isNotNull);
+        await t.runAsync(() async {
+          await t.tap(topologySave);
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+        });
+        h.taps++;
+        await t.pump(const Duration(milliseconds: 350));
         await h.wait(find.text('核對正式儲存結果'));
         expect(find.text('儲存路網'), findsNothing);
         expect(beforeCount, 1);

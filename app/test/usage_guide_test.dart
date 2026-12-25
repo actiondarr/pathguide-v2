@@ -78,8 +78,8 @@ void main() {
     expect(text, contains('暫停導航並求助'));
     expect(text, contains('核對成功會自動接續'));
     expect(text, contains('預選室內路線'));
-    expect(text, contains('揀「我已在商場內」'));
-    expect(text, contains('「照熟路行」或「去目的地」'));
+    expect(text, contains('揀「商場導航」'));
+    expect(text, contains('「照熟路行」或「搜尋目的地」'));
     expect(text, contains('未認到位置可選已知起點'));
     expect(text, contains('原地繼續'));
     expect(text, contains('繼續錄製（有缺口）'));
@@ -107,8 +107,8 @@ void main() {
     expect(text, contains('Pause guidance and get help'));
     expect(text, contains('continues automatically after verification'));
     expect(text, contains('Check entrance or finish'));
-    expect(text, contains('choose Already inside a mall'));
-    expect(text, contains('Follow a familiar route or Go to a destination'));
+    expect(text, contains('choose Mall navigation'));
+    expect(text, contains('Follow a familiar route or Search for a destination'));
     expect(
       text,
       contains(

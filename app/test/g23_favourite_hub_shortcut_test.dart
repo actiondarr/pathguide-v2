@@ -105,9 +105,9 @@ void main() {
           .map((node) => node.getSemanticsData().label)
           .join('\n');
       expect(labels.indexOf('常用去程'), greaterThanOrEqualTo(0));
-      expect(labels.indexOf('常用去程'), lessThan(labels.indexOf('去目的地')));
-      expect(labels.indexOf('已核對來回'), lessThan(labels.indexOf('去目的地')));
-      expect(labels.indexOf('常去地圖目的地'), lessThan(labels.indexOf('去目的地')));
+      expect(labels.indexOf('常用去程'), lessThan(labels.indexOf('搜尋目的地')));
+      expect(labels.indexOf('已核對來回'), lessThan(labels.indexOf('搜尋目的地')));
+      expect(labels.indexOf('常去地圖目的地'), lessThan(labels.indexOf('搜尋目的地')));
       await captureG15(t, 'g23-favourite-hub');
 
       await t.longPress(find.text('常用去程'));
@@ -295,7 +295,7 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('收藏熟路'), findsNothing);
       expect(find.text('照熟路行'), findsOneWidget);
-      expect(find.text('去目的地'), findsOneWidget);
+      expect(find.text('搜尋目的地'), findsOneWidget);
       expect(opens, 0);
       await t.pumpWidget(const SizedBox());
     },

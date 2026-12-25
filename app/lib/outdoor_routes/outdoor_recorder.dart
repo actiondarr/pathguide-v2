@@ -34,6 +34,7 @@ class OutdoorRecorder {
       .._segments.addAll(track.segments.map((segment) => segment.toList()))
       .._marks.addAll(track.marks)
       .._speeds.addAll(track.speeds)
+      .._manualGapConnections.addAll(track.manualGapConnections)
       .._points = track.pointCount
       .._audioBytes = track.audioBytes
       .._distance = track.distance
@@ -60,6 +61,7 @@ class OutdoorRecorder {
   final _segments = <List<OutdoorPoint>>[];
   final _marks = <OutdoorMark>[];
   final _speeds = <OutdoorSpeed>[];
+  final _manualGapConnections = <int, DateTime>{};
   int _points = 0, _audioBytes = 0;
   double _distance = 0;
   bool _split = true, _hasGap = false;
@@ -507,6 +509,7 @@ class OutdoorRecorder {
       elapsed: elapsedAt(now),
       hasGap: _hasGap,
       atCapacity: atCapacity,
+      manualGapConnections: _manualGapConnections,
     );
   }
 }

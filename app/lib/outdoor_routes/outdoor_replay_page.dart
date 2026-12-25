@@ -636,10 +636,15 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     ),
     OutdoorReplayState.checkingDirection =>
       _replay!.inGap
-          ? tr(
-              '接近下一個已錄路段，仍需核對起步方向，未恢復實錄指引。',
-              'Near the next recorded section. Check its starting direction before recorded guidance resumes.',
-            )
+          ? _replay!.atManualGapConnection
+                ? tr(
+                    '同行者曾確認缺口連通，但未確認你而家所在位置同起步方向。仍未恢復實錄指引，請核對下一段。',
+                    'A companion previously walked this gap, but your current position and starting direction are not confirmed. Verify the next section before recorded guidance resumes.',
+                  )
+                : tr(
+                    '接近下一個已錄路段，仍需核對起步方向，未恢復實錄指引。',
+                    'Near the next recorded section. Check its starting direction before recorded guidance resumes.',
+                  )
           : _replay!.hasDepartureBearing
           ? tr(
               '接近起點，行進方向未確認。請企定，手機直立，背面朝前，按「核對起步方向」。',
@@ -686,6 +691,11 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                     '接近已覆核補錄接駁位，下一段仍需重新核對。',
                     'Near the reviewed repair join. The next section must be independently checked.',
                   )
+                : _replay!.nextManualGapConnection
+                ? tr(
+                    '接近目前實錄終點，下一缺口有同行者實地連通註記，但無 GPS 路段。下一段仍需獨立核對位置。',
+                    'Near the recorded section end. A companion previously walked the next gap, but it has no GPS path. Independently verify the next section.',
+                  )
                 : tr(
                     '接近目前已錄路段終點，前方有實錄缺口。',
                     'Near the end of this recorded section. A recorded gap follows.',
@@ -704,6 +714,11 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
           ? tr(
               '已到補錄接駁位，實錄指引暫停，核對下一個實錄路段後恢復。',
               'At the reviewed repair join. Recorded directions are paused until the next recorded section is independently verified.',
+            )
+          : _replay!.atManualGapConnection
+          ? tr(
+              '同行者曾親身確認呢個缺口連通，但無 GPS 路段，未確認你而家位置。已停止實錄方向提示；請停低核對位置或由同行者協助，下一實錄段獨立核對後先恢復。',
+              'A companion previously walked this gap, but it has no GPS path and your current position is not confirmed. Recorded directions have stopped. Check your position or ask a companion; guidance resumes only after independent verification of the next recorded section.',
             )
           : tr(
               '前方實錄路線有缺口，已停止實錄方向提示。請停低核對位置或由同行者協助；下一個實錄路段核對後先恢復。',

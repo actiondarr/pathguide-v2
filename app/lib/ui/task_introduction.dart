@@ -10,10 +10,10 @@ Future<bool?> showTaskIntroduction(BuildContext context, AppTask task) {
     AppTask.navigation
         when !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS =>
       (
-        '喺「路線導航」揀「照熟路行」或者「去目的地」。',
-        '去目的地可搜尋地圖地點或已錄店舖；已在商場內，請揀「我已在商場內」。同行者可用錄路及管理。',
+        '喺「路線導航」揀「照熟路行」或者「搜尋目的地」。',
+        '搜尋目的地可搜尋地圖地點或已錄店舖；已在商場內，請揀「商場導航」。同行者可用錄路及管理。',
       ),
-    AppTask.navigation => ('揀「去目的地」開始步行導航。', '先核對地址同路線，再開始導航。'),
+    AppTask.navigation => ('揀「搜尋目的地」開始步行導航。', '先核對地址同路線，再開始導航。'),
     AppTask.menu => ('開啟相機讀文字或問問題，亦可取消後選相。', '拍攝時將鏡頭對準文字，保持平穩，避免反光。'),
     AppTask.routeCamera => (
       '按開始開啟相機，再按「取一張相」檢查畫面。',

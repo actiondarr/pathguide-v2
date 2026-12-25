@@ -21,7 +21,7 @@ Future<MallDraftRecord> recordWait(
   expect(before.snapshot.map!.segments, hasLength(1));
   expect(before.snapshot.map!.lifts, isEmpty);
   if (uncertainStop) h.native.stopStatus = 'stop_unconfirmed';
-  await h.press('更多操作');
+  expect(find.text('記錄升降機候梯點'), findsOneWidget);
   await h.press('記錄升降機候梯點');
   await h.enter('升降機組別', 'A組');
   await h.press('確認候梯位置');
@@ -58,8 +58,9 @@ Future<void> fillExit(G60GuidedHost h, List<String> ocr) async {
   await h.press('拍攝升降機出口');
   await h.enter('起點名稱', 'A出口');
   await h.press('右');
-  await h.press('確認記低');
   await h.wait(find.text('確認同一組升降機 A組 嘅出口及面向'));
+  expect(find.text('確認記低'), findsNothing);
+  expect(find.text('確認出口樓層及面向'), findsOneWidget);
 }
 
 Future<void> confirmSign(G60GuidedHost h, String sign) async {
@@ -122,6 +123,11 @@ void main() {
         // attestation must keep the confirmation disabled. Cancel instead of
         // claiming the synthetic checkerboard is real floor-sign evidence.
         await fillExit(h, []);
+        final absent = find.ancestor(
+          of: find.text('確認出口樓層及面向'),
+          matching: find.byType(FilledButton),
+        );
+        expect(t.widget<FilledButton>(absent).onPressed, isNull);
         await h.enter('現場樓層牌文字', 'L1');
         await h.wait(find.text('我已親眼核實相片內固定樓層牌及面向'));
         final confirm = find.ancestor(

@@ -49,6 +49,8 @@ void main() {
           (w) => w is TextField && w.decoration?.labelText == '現場樓層牌文字',
         );
         await h.wait(sign);
+        expect(find.text('確認記低'), findsNothing);
+        expect(find.text('確認出口樓層及面向'), findsOneWidget);
         expect(t.widget<TextField>(sign).controller!.text, 'L1');
         expect(find.text('我已親眼核實相片內固定樓層牌及面向'), findsNothing);
         await captureG15(t, 'g60-p3-corrected-prefill-confirm');

@@ -28,8 +28,8 @@ void main() {
           final recent = l('最近成功路線', 'Recently completed route');
           final map = l('收藏地圖目的地', 'Saved map destination');
           final familiar = l('照熟路行', 'Follow a familiar route');
-          final goal = l('去目的地', 'Go to a destination');
-          final indoor = l('我已在商場內', 'Already inside a mall');
+          final goal = l('搜尋目的地', 'Search for a destination');
+          final indoor = l('商場導航', 'Mall navigation');
           final manage = l('錄路及管理（同行者）', 'Record & manage routes (companion)');
           await t.pumpWidget(
             MaterialApp(

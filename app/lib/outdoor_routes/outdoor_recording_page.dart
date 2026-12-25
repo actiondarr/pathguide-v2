@@ -878,6 +878,10 @@ class _OutdoorRecordingPageState
                           OutdoorRouteOverview(
                             track: _track!,
                             english: english,
+                            onManualConnectionChanged:
+                                _saving || _saveError != null
+                                ? null
+                                : (updated) => setState(() => _track = updated),
                           ),
                         ],
                       ),

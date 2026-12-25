@@ -240,12 +240,10 @@ class G60GuidedHost {
     await press(l('開始智能錄路', 'Start guided recording'));
     await enter(l('商場名稱', 'Mall name'), mapName);
     await enter(l('樓層名稱', 'Floor name'), '地下');
-    await press(l('繼續錄路', 'Continue to recording'));
+    await press(l('開始錄製', 'Start recording'));
     await wait(find.byType(MallRecordPage));
-    expect(leases, 0);
     expect((await persisted()).snapshot.map, isNull);
     await expectNoPublished();
-    await press(l('開啟錄路相機', 'Start recording camera'));
     await wait(find.text(l('記錄起點', 'Record starting point')));
     expect(leases, 1);
   }

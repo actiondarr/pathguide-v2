@@ -26,8 +26,22 @@ void main() {
         await captureG15(t, 'g60-p1-guided-auto-candidates');
         await h.press('停止取景，揀沿路相片');
         await h.wait(find.text('揀沿路相片'));
-        await h.press('候選 2：選作接近相片');
+        expect(find.text('已選接近相片'), findsOneWidget);
+        expect(
+          t.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+          isTrue,
+        );
+        // The recommendation is editable: uncheck then recheck the earlier photo.
         await h.press('加入途中參考相片 1');
+        expect(
+          t.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+          isFalse,
+        );
+        await h.press('加入途中參考相片 1');
+        expect(
+          t.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+          isTrue,
+        );
         await h.press('使用所選相片');
         await h.wait(find.text('拍攝固定位置／分叉'));
         expect((await h.persisted()).snapshot.map!.segments, isEmpty);

@@ -228,7 +228,7 @@ class Journey {
 
   Future<void> shot(String name) async {
     expect(t.takeException(), isNull);
-    await captureG15(t, 'g60-p4-$locale-$viewport-${++shots}-$name');
+    await captureG15(t, 'g61-q7-$locale-$viewport-${++shots}-$name');
   }
 
   Future<void> notPublished() async {
@@ -250,7 +250,7 @@ class Journey {
     );
     await enter('起點名稱', 'Start name', name, name: true);
     await press('右', 'Right');
-    await press('確認記低', 'Confirm and record');
+    if (!exit) await press('確認記低', 'Confirm and record');
     if (exit) {
       await enter(
         '現場樓層牌文字',
@@ -258,6 +258,7 @@ class Journey {
         floorSign!,
         sign: true,
       );
+      await shot('combined-exit-$name');
       await press('確認出口樓層及面向', 'Confirm exit floor and facing');
     }
     await h.wait(find.text(l('已記低 $name', 'Recorded $name')));
@@ -283,8 +284,8 @@ class Journey {
     h.ocr = [name];
     await press('拍攝目的地店門', 'Capture destination entrance');
     await enter('目的地名稱', 'Destination name', name, name: true);
-    await press('入口位於行走方向嘅邊一側', 'Entrance side as you approached');
     await press('右邊', 'on your right');
+    await shot('direct-door-side-$name');
     await press('確認目的地', 'Confirm destination');
     await h.wait(find.text(l('已記錄目的地：$name', 'Destination recorded: $name')));
   }
@@ -292,7 +293,6 @@ class Journey {
   Future<void> lift(String group, String floor, String exit) async {
     final original = await h.persisted();
     final oldLeases = h.leases;
-    await press('更多操作', 'More actions');
     await press('記錄升降機候梯點', 'Record lift waiting point');
     await enter('升降機組別', 'Lift group', group);
     await press('確認候梯位置', 'Confirm waiting point');
@@ -350,13 +350,13 @@ class Journey {
     await press('開始智能錄路', 'Start guided recording');
     await enter('商場名稱', 'Mall name', h.mapName);
     await enter('樓層名稱', 'Floor name', '地下');
-    await press('繼續錄路', 'Continue to recording');
+    await press('開始錄製', 'Start recording');
     await h.wait(find.byType(MallRecordPage));
     final initial = await h.persisted();
     expect(initial.snapshot.map, isNull);
-    expect(h.leases, 0);
     await notPublished();
-    await press('開啟錄路相機', 'Start recording camera');
+    await control('記錄起點', 'Record starting point');
+    expect(h.leases, 1);
     await start('萬寧');
     await shot('ground-start');
     h.alternate = true;
@@ -364,8 +364,11 @@ class Journey {
     await h.wait(find.textContaining(l('已暫存 2 張', '2 photos held')));
     await shot('auto-candidates-two');
     await press('停止取景，揀沿路相片', 'Stop capture and choose route photos');
-    await press('候選 2：選作接近相片', 'Photo 2: use as approach photo');
-    await press('加入途中參考相片 1', 'Add reference photo 1 along route');
+    expect(find.text(l('已選接近相片', 'Approach photo selected')), findsOneWidget);
+    expect(
+      t.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+      isTrue,
+    );
     await shot('selected-candidates');
     await press('使用所選相片', 'Use selected photos');
     await control('拍攝固定位置／分叉', 'Capture fixed position or junction');
@@ -419,7 +422,7 @@ class Journey {
     );
     await h.expectNoPublished();
     await shot('complete-unsaved-topology');
-    await press('返回錄路覆核', 'Return to recording review');
+    expect(review.canSave, isTrue);
     await control('儲存路網', 'Save map');
     await h.expectNoPublished();
     await press('儲存路網', 'Save map');

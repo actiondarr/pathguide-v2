@@ -214,7 +214,9 @@ class OutdoorTrack {
     required this.hasGap,
     required this.atCapacity,
     Iterable<OutdoorGapJoin> gapRepairs = const [],
+    Map<int, DateTime> manualGapConnections = const {},
   }) : gapRepairs = List.unmodifiable(gapRepairs),
+       manualGapConnections = Map.unmodifiable(manualGapConnections),
        segments = List.unmodifiable(
          segments.map(List<OutdoorPoint>.unmodifiable),
        ),
@@ -236,6 +238,70 @@ class OutdoorTrack {
   // metadata places each optional bridge between its original neighbours
   // without changing any GPS timestamp, mark index or original polyline.
   final List<OutdoorGapJoin> gapRepairs;
+
+  /// Companion-attested physical continuity in the original recording
+  /// direction, keyed by the immutable original left segment index. This
+  /// is metadata only: no points, marks, measured distance, replayable
+  /// section, reverse approval or verified traversal join is created.
+  final Map<int, DateTime> manualGapConnections;
+
+  bool canAnnotateGap(int left) =>
+      hasGap &&
+      left >= 0 &&
+      left + 1 < originalSegmentCount &&
+      !gapRepairs.any((repair) => repair.leftSegment == left);
+
+  OutdoorTrack withManualGapConnection(
+    int left, {
+    required bool connected,
+    DateTime? confirmedAt,
+  }) {
+    if (!canAnnotateGap(left) ||
+        (connected && (confirmedAt == null || !confirmedAt.isUtc))) {
+      throw const FormatException('Invalid manual gap annotation');
+    }
+    final updated = {...manualGapConnections};
+    if (connected) {
+      updated[left] = DateTime.fromMillisecondsSinceEpoch(
+        confirmedAt!.millisecondsSinceEpoch,
+        isUtc: true,
+      );
+    } else {
+      updated.remove(left);
+    }
+    return OutdoorTrack(
+      segments: segments,
+      marks: marks,
+      speeds: speeds,
+      elapsed: elapsed,
+      hasGap: hasGap,
+      atCapacity: atCapacity,
+      gapRepairs: gapRepairs,
+      manualGapConnections: updated,
+    );
+  }
+
+  static Map<int, DateTime> _readManualGapConnections(Object? raw) {
+    if (raw == null) return const {};
+    if (raw is! List) {
+      throw const FormatException('Invalid manual gap annotations');
+    }
+    final result = <int, DateTime>{};
+    for (final item in raw) {
+      if (item is! Map ||
+          item['left'] is! int ||
+          item['confirmedAtMs'] is! int ||
+          result.containsKey(item['left'])) {
+        throw const FormatException('Invalid manual gap annotation');
+      }
+      result[item['left'] as int] = DateTime.fromMillisecondsSinceEpoch(
+        item['confirmedAtMs'] as int,
+        isUtc: true,
+      );
+    }
+    return result;
+  }
+
   int get originalSegmentCount => segments.length - gapRepairs.length;
   List<int> get traversalSegmentIndices => [
     for (var i = 0; i < originalSegmentCount; i++) ...[
@@ -330,6 +396,9 @@ class OutdoorTrack {
       gapRepairs: ((data['gapRepairs'] as List?) ?? const []).map(
         (r) => OutdoorGapJoin.fromMap(r as Map),
       ),
+      manualGapConnections: _readManualGapConnections(
+        data['manualGapConnections'],
+      ),
     );
     final savedDistance = (data['distanceMetres'] as num).toDouble();
     if (!savedDistance.isFinite ||
@@ -354,6 +423,14 @@ class OutdoorTrack {
     'atCapacity': atCapacity,
     if (gapRepairs.isNotEmpty)
       'gapRepairs': gapRepairs.map((r) => r.toMap()).toList(),
+    if (manualGapConnections.isNotEmpty)
+      'manualGapConnections': [
+        for (final left in manualGapConnections.keys.toList()..sort())
+          {
+            'left': left,
+            'confirmedAtMs': manualGapConnections[left]!.millisecondsSinceEpoch,
+          },
+      ],
   };
 
   void validate() {
@@ -392,6 +469,11 @@ class OutdoorTrack {
           )) {
         throw const FormatException('Invalid gap repair evidence');
       }
+    }
+    if (manualGapConnections.entries.any(
+      (entry) => !canAnnotateGap(entry.key) || !entry.value.isUtc,
+    )) {
+      throw const FormatException('Invalid manual gap annotations');
     }
     for (final mark in marks) {
       if (!mark.valid ||

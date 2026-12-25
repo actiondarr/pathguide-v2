@@ -172,9 +172,9 @@ void main() {
             ),
           ),
         );
-        final search = find.byTooltip(english ? 'Go to a destination' : '去目的地');
+        final search = find.byTooltip(english ? 'Search for a destination' : '搜尋目的地');
         final indoor = find.byTooltip(
-          english ? 'Already inside a mall' : '我已在商場內',
+          english ? 'Mall navigation' : '商場導航',
         );
         void checkDock() {
           expect(search.hitTestable(), findsOneWidget);
@@ -195,7 +195,7 @@ void main() {
           expect(labels.indexOf(familiar), greaterThanOrEqualTo(0));
           expect(
             labels.indexOf(familiar),
-            lessThan(labels.indexOf(english ? 'Go to a destination' : '去目的地')),
+            lessThan(labels.indexOf(english ? 'Search for a destination' : '搜尋目的地')),
           );
         }
         if (rich) {

@@ -169,3 +169,19 @@ class MallCandidateSelection {
   final MallCapture approach;
   final List<MallCapture> intermediate;
 }
+
+/// Suggest only within the already validated, ordered candidate buffer. No
+/// position/arrival inference. Reserve mandatory approach and endpoint slots
+/// at the call site; the companion may still change the selection.
+({int approach, List<int> earlier})? recommendedMallCandidateIndices(
+  int frameCount,
+  int remainingExtraSlots,
+) {
+  if (frameCount <= 0) return null;
+  final last = frameCount - 1;
+  final earlier = <int>[
+    if (last > 0 && remainingExtraSlots > 0) 0,
+    if (last > 1 && remainingExtraSlots > 1) last ~/ 2,
+  ];
+  return (approach: last, earlier: List.unmodifiable(earlier));
+}

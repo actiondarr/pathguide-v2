@@ -37,7 +37,7 @@ void main() {
         );
         await t.pumpAndSettle();
         final a = english ? 'Follow a familiar route' : '照熟路行';
-        final b = english ? 'Go to a destination' : '去目的地';
+        final b = english ? 'Search for a destination' : '搜尋目的地';
         final c = english ? 'Record & manage routes (companion)' : '錄路及管理（同行者）';
         expect(
           t.getTopLeft(find.text(a)).dy,

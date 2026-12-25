@@ -16,7 +16,7 @@ class RouteNativeFixture {
   Map<String, Object?>? current;
   final calls = <String>[];
   bool delayStart = false, delayCapture = false;
-  String stopStatus = 'stopped';
+  String stopStatus = 'stopped', startStatus = 'running';
   Completer<Object?>? startReply, captureReply;
   Map<String, Object?>? capturedResponse;
   Duration latestDelay = Duration.zero;
@@ -36,7 +36,7 @@ class RouteNativeFixture {
             startReply = Completer<Object?>();
             return startReply!.future;
           }
-          return {...args, 'status': 'running'};
+          return {...args, 'status': startStatus};
         case 'stop':
           return {...args, 'status': stopStatus};
         case 'cancelKeyframe':

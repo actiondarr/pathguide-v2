@@ -15,11 +15,17 @@ class MallTopologyPage extends StatelessWidget {
     required this.map,
     required this.settings,
     this.unsaved = false,
-  });
+    this.canSave = false,
+  }) : assert(unsaved || !canSave);
 
   final MallMap map;
   final AppSettings settings;
   final bool unsaved;
+
+  /// The recording owner may offer a save request from an unsaved, fully
+  /// reviewed projection. This page never writes data; the owner must
+  /// revalidate and publish using its existing guarded recording flow.
+  final bool canSave;
 
   String t(String zh, String en) => mallText(settings, zh, en);
 
@@ -181,6 +187,51 @@ class MallTopologyPage extends StatelessWidget {
     );
   }
 
+  Widget _reviewActions(BuildContext context) {
+    final returnLabel = t('返回錄路覆核', 'Return to recording review');
+    final compact =
+        MediaQuery.sizeOf(context).width < 360 ||
+        MediaQuery.textScalerOf(context).scale(16) > 22;
+    final Widget action = canSave
+        ? Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 4,
+            children: [
+              FilledButton(
+                key: const ValueKey('mall-topology-save-map'),
+                style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
+                onPressed: () => Navigator.pop<bool>(context, true),
+                child: Text(t('儲存路網', 'Save map')),
+              ),
+              OutlinedButton(
+                key: const ValueKey('mall-topology-return-review'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(48, 48),
+                ),
+                onPressed: () => Navigator.pop<bool>(context),
+                child: Text(
+                  compact ? t('返回覆核', 'Back to review') : returnLabel,
+                  semanticsLabel: returnLabel,
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ],
+          )
+        : FilledButton(
+            key: const ValueKey('mall-topology-return-review'),
+            style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
+            onPressed: () => Navigator.pop(context),
+            child: Text(returnLabel),
+          );
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+        child: action,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
@@ -190,19 +241,7 @@ class MallTopologyPage extends StatelessWidget {
             : t('路網示意圖', 'Recorded topology'),
       ),
     ),
-    bottomNavigationBar: !unsaved
-        ? null
-        : SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-              child: FilledButton(
-                key: const ValueKey('mall-topology-return-review'),
-                style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
-                onPressed: () => Navigator.pop(context),
-                child: Text(t('返回錄路覆核', 'Return to recording review')),
-              ),
-            ),
-          ),
+    bottomNavigationBar: !unsaved ? null : _reviewActions(context),
     body: SafeArea(
       child: ListView(
         padding: const EdgeInsets.all(16),
@@ -218,10 +257,15 @@ class MallTopologyPage extends StatelessWidget {
             Semantics(
               header: true,
               child: Text(
-                t(
-                  '未儲存嘅路網覆核。新路段暫未可用於正式導航；未決定嘅店招留待覆核。返回後先可確認儲存。',
-                  'Uncommitted map review. New passages are not available for guidance yet. Pending signs remain for review. Return to confirm saving.',
-                ),
+                canSave
+                    ? t(
+                        '未儲存嘅路網覆核。新路段暫未可用於正式導航；核對路網及方向後可確認儲存，或返回錄路覆核。',
+                        'Uncommitted map review. New passages are not available for guidance yet. Check the graph and directions before confirming Save, or return to recording review.',
+                      )
+                    : t(
+                        '未儲存嘅路網覆核。新路段暫未可用於正式導航；未決定嘅店招留待覆核。返回後先可確認儲存。',
+                        'Uncommitted map review. New passages are not available for guidance yet. Pending signs remain for review. Return to confirm saving.',
+                      ),
               ),
             ),
           Text(

@@ -29,9 +29,8 @@ void main() {
               ? List.filled(10, 'Long floor ').join().trim()
               : List.filled(25, '實際樓層').join();
           await h.enter(h.l('樓層名稱', 'Floor name'), floor);
-          await h.press(h.l('繼續錄路', 'Continue to recording'));
+          await h.press(h.l('開始錄製', 'Start recording'));
           await h.wait(find.byType(MallRecordPage));
-          await h.press(h.l('開啟錄路相機', 'Start camera'));
           await h.startPoint();
           t.view.physicalSize = const Size(320, 568);
           await t.pumpAndSettle();
@@ -97,9 +96,6 @@ void main() {
               find.text(h.l('確認目的地資料', 'Confirm destination details')),
             );
             await h.enter(h.l('目的地名稱', 'Destination name'), '測試店');
-            await h.press(
-              h.l('入口位於行走方向嘅邊一側', 'Entrance side as you approached'),
-            );
             await h.press(h.l('右邊', 'on your right'));
             await h.press(h.l('確認目的地', 'Confirm destination'));
             await h.wait(

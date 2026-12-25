@@ -19,10 +19,13 @@ class OutdoorRouteOverview extends StatelessWidget {
     super.key,
     required this.track,
     required this.english,
+    this.onManualConnectionChanged,
   });
 
   final OutdoorTrack track;
   final bool english;
+  final ValueChanged<OutdoorTrack>? onManualConnectionChanged;
+  static const _manualGapColour = Color(0xFFC5A5FF);
 
   String tr(String zh, String en) => english ? en : zh;
 
@@ -31,6 +34,7 @@ class OutdoorRouteOverview extends StatelessWidget {
     final segments = track.segments;
     final gaps = math.max(0, track.originalSegmentCount - 1);
     final repaired = track.gapRepairs.length;
+    final annotated = track.manualGapConnections.length;
     final playable = track.replayable
         ? track.replayableSegmentIndices.toSet()
         : <int>{};
@@ -58,8 +62,8 @@ class OutdoorRouteOverview extends StatelessWidget {
               image: true,
               excludeSemantics: true,
               label: tr(
-                '錄製路線圖，${segments.length} 段已錄軌跡，${playable.length} 段可重行，$excluded 段未可重行，${track.marks.length} 個路標，${track.hasGap ? "有未核對缺口" : "沒有已記錄缺口"}。${repaired > 0 ? "$repaired 個缺口有獨立補錄路段，重行仍需重新核對定位。" : ""}',
-                'Recorded track map. ${segments.length} segments, ${playable.length} replayable, $excluded not replayable, ${track.marks.length} landmarks. ${track.hasGap ? "Unverified gaps present." : "No recorded gaps."} ${repaired > 0 ? "$repaired separately recorded bridges; replay still checks location." : ""}',
+                '錄製路線圖，${segments.length} 段已錄軌跡，${playable.length} 段可重行，$excluded 段未可重行，${track.marks.length} 個路標，${track.hasGap ? "有未核對缺口" : "沒有已記錄缺口"}。${repaired > 0 ? "$repaired 個缺口有獨立補錄路段，重行仍需重新核對定位。" : ""}${annotated > 0 ? "$annotated 個缺口有實地連通註記，沒有 GPS 路段或錄路方向，下一段仍需定位。" : ""}',
+                'Recorded track map. ${segments.length} segments, ${playable.length} replayable, $excluded not replayable, ${track.marks.length} landmarks. ${track.hasGap ? "Unverified gaps present." : "No recorded gaps."} ${repaired > 0 ? "$repaired separately recorded bridges; replay still checks location." : ""} ${annotated > 0 ? "$annotated manually attested gaps; no GPS path or recorded directions, independently recheck the next section." : ""}',
               ),
               child: _OverviewMap(track: track, english: english),
             ),
@@ -97,6 +101,12 @@ class OutdoorRouteOverview extends StatelessWidget {
                 AppColors.danger,
                 tr('缺口邊界（未連線）', 'Gap boundary (not connected)'),
               ),
+            if (annotated > 0)
+              _legend(
+                Icons.link,
+                _manualGapColour,
+                tr('實地連通註記（無 GPS 路段）', 'Walked continuity note (no GPS path)'),
+              ),
             if (repaired > 0)
               _legend(
                 Icons.warning_amber,
@@ -113,6 +123,11 @@ class OutdoorRouteOverview extends StatelessWidget {
                     '存在未核對缺口；現有記錄不足以確定缺口位置。只顯示已錄軌跡。',
                     'A gap is recorded, but its position is not known. Only recorded points are shown.',
                   )
+                : annotated > 0
+                ? tr(
+                    '$gaps 個原有斷段，$annotated 個有實地連通註記，$repaired 個已獨立補錄。紫色只表示同行者確認，缺口仍無錄路方向；唔會用直線補接。',
+                    '$gaps original breaks, $annotated manually attested, $repaired separately recorded. Purple marks companion confirmation only; gaps still have no recorded cues and no connecting line is inferred.',
+                  )
                 : repaired == 0
                 ? tr(
                     '$gaps 個可標示嘅斷段，紅色標示缺口兩端，唔會用直線補接。',
@@ -124,6 +139,37 @@ class OutdoorRouteOverview extends StatelessWidget {
                   ),
             style: const TextStyle(color: AppColors.warning),
           ),
+        ],
+        if (onManualConnectionChanged != null &&
+            Iterable<int>.generate(gaps).any(track.canAnnotateGap)) ...[
+          const SizedBox(height: 12),
+          Semantics(
+            header: true,
+            child: Text(
+              tr(
+                '手動接駁缺口（實地連通註記）',
+                'Manually connect gaps (physical continuity notes)',
+              ),
+            ),
+          ),
+          Text(
+            tr(
+              '只在同行者已按原方向親身走過缺口後才確認；唔會增加 GPS 線段、距離或導航提示。下一已錄段仍須重新核對位置。',
+              'Confirm only after a companion physically walks the gap in the original direction. No GPS path, distance or instructions are added. The next recorded section still requires position verification.',
+            ),
+          ),
+          for (final left in Iterable<int>.generate(
+            gaps,
+          ).where(track.canAnnotateGap))
+            _manualGapRow(context, left),
+        ] else if (annotated > 0) ...[
+          for (final left in track.manualGapConnections.keys.toList()..sort())
+            Text(
+              tr(
+                '缺口 ${left + 1}：實地連通註記（無 GPS 路段；仍需定位）',
+                'Gap ${left + 1}: walked continuity note (no GPS path; relocalize)',
+              ),
+            ),
         ],
         const SizedBox(height: 8),
         Text(
@@ -160,6 +206,113 @@ class OutdoorRouteOverview extends StatelessWidget {
     );
   }
 
+  Widget _manualGapRow(BuildContext context, int left) {
+    final noted = track.manualGapConnections.containsKey(left);
+    return Card(
+      margin: const EdgeInsets.only(top: 8),
+      child: Padding(
+        padding: const EdgeInsets.all(10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 6,
+          children: [
+            Text(
+              tr(
+                '缺口 ${left + 1} · 第 ${left + 1} 段末 → 第 ${left + 2} 段起點',
+                'Gap ${left + 1} · end of segment ${left + 1} to start of segment ${left + 2}',
+              ),
+            ),
+            Text(
+              noted
+                  ? tr(
+                      '已親身核對連通（無 GPS 路段；仍需定位）',
+                      'Physically walked (no GPS path; relocalize)',
+                    )
+                  : tr('未有實地連通註記', 'No physical continuity note'),
+              style: TextStyle(
+                color: noted ? _manualGapColour : AppColors.textMuted,
+              ),
+            ),
+            OutlinedButton(
+              key: ValueKey('outdoor-manual-gap-$left'),
+              onPressed: () => _confirmManualGap(context, left, noted),
+              child: Text(
+                noted
+                    ? tr('撤銷缺口 ${left + 1} 接駁註記', 'Revoke gap ${left + 1} note')
+                    : tr(
+                        '手動接駁缺口 ${left + 1}',
+                        'Manually connect gap ${left + 1}',
+                      ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmManualGap(
+    BuildContext context,
+    int left,
+    bool noted,
+  ) async {
+    final accept = noted
+        ? tr('確認撤銷註記', 'Revoke note')
+        : tr('已親身走過，確認連通', 'I walked it, confirm continuity');
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (dialog) {
+        final compact =
+            MediaQuery.sizeOf(dialog).width < 360 ||
+            MediaQuery.textScalerOf(dialog).scale(16) > 22;
+        return AlertDialog(
+          scrollable: true,
+          title: Text(
+            noted
+                ? tr('撤銷缺口 ${left + 1} 註記？', 'Revoke gap ${left + 1} note?')
+                : tr(
+                    '缺口 ${left + 1}：實地核對',
+                    'Gap ${left + 1}: physical confirmation',
+                  ),
+          ),
+          content: Text(
+            noted
+                ? tr(
+                    '只撤銷同行者嘅連通註記。原實錄路段、路標、距離同缺口不變。',
+                    'Only the companion continuity note is removed. Recorded sections, landmarks, distance and the original gap remain unchanged.',
+                  )
+                : tr(
+                    '只有已按原錄路方向，親身由第 ${left + 1} 段最後已錄點行到第 ${left + 2} 段第一個已錄點，先可確認。呢個唔係 GPS 或即時安全証明，唔代表回程已核對。缺口內冇錄路方向，亦唔會補線；重行到下一段須獨立核對位置。',
+                    'Confirm only if you physically walked from the last point of segment ${left + 1} to the first point of segment ${left + 2} in the original direction. This is not GPS evidence, a current safety guarantee or reverse approval. No gap cues or line are created; the next recorded section must be independently localized.',
+                  ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, false),
+              child: Text(tr('取消', 'Cancel')),
+            ),
+            FilledButton(
+              key: const ValueKey('outdoor-manual-gap-confirm'),
+              onPressed: () => Navigator.pop(dialog, true),
+              child: Text(
+                compact && english && !noted ? 'Confirm walked' : accept,
+                semanticsLabel: accept,
+              ),
+            ),
+          ],
+        );
+      },
+    );
+    if (result != true || !context.mounted) return;
+    onManualConnectionChanged?.call(
+      track.withManualGapConnection(
+        left,
+        connected: !noted,
+        confirmedAt: noted ? null : DateTime.now().toUtc(),
+      ),
+    );
+  }
+
   Widget _legend(IconData icon, Color color, String text) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
@@ -170,7 +323,7 @@ class OutdoorRouteOverview extends StatelessWidget {
   );
 }
 
-class OutdoorRoutePreviewPage extends StatelessWidget {
+class OutdoorRoutePreviewPage extends StatefulWidget {
   const OutdoorRoutePreviewPage({
     super.key,
     required this.name,
@@ -179,6 +332,7 @@ class OutdoorRoutePreviewPage extends StatelessWidget {
     this.onRepairGap,
     this.reverseVerifiedSegments = const {},
     this.onVerifyReverse,
+    this.onSaveManualConnections,
   });
   final String name;
   final OutdoorTrack track;
@@ -186,64 +340,156 @@ class OutdoorRoutePreviewPage extends StatelessWidget {
   final Future<void> Function(int leftOriginalSegment)? onRepairGap;
   final Set<int> reverseVerifiedSegments;
   final Future<Set<int>> Function(Set<int>)? onVerifyReverse;
+  final Future<void> Function(OutdoorTrack)? onSaveManualConnections;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(english ? 'Route preview' : '路線預覽')),
-    body: SafeArea(
-      child: ListView(
-        padding: const EdgeInsets.all(20),
-        children: [
-          Text(name, style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: 8),
-          Text(outdoorTrackLabel(track, english)),
-          const SizedBox(height: 16),
-          OutdoorRouteOverview(track: track, english: english),
-          if (onVerifyReverse != null && track.replayable)
-            _ReverseApprovalPanel(
-              track: track,
-              english: english,
-              initial: reverseVerifiedSegments,
-              save: onVerifyReverse!,
-            ),
-          if (track.partiallyReplayable) ...[
-            const SizedBox(height: 12),
-            Text(
-              english
-                  ? 'Repair is optional. Only verified segments provide recorded directions.'
-                  : '補錄缺段屬自選；只有已核對路段會提供錄路方向。',
-            ),
-          ],
-          if (onRepairGap != null &&
-              Iterable<int>.generate(
-                math.max(0, track.originalSegmentCount - 1),
-              ).any((left) => OutdoorGapRepairSession.canRepair(track, left)))
-            ExpansionTile(
-              tilePadding: EdgeInsets.zero,
-              title: Text(english ? 'Optional targeted repair' : '補錄指定缺口（自選）'),
-              children: [
-                Text(
-                  english
-                      ? 'Return to the recorded point before the gap. Record the missing section and verify both ends. The original route is unchanged.'
-                      : '返回缺口前嘅已錄點，重新錄製缺段並核對兩端。原有路線不變。',
-                ),
-                for (
-                  var left = 0;
-                  left < track.originalSegmentCount - 1;
-                  left++
-                )
-                  if (OutdoorGapRepairSession.canRepair(track, left))
-                    OutlinedButton(
-                      onPressed: () => onRepairGap!(left),
+  State<OutdoorRoutePreviewPage> createState() =>
+      _OutdoorRoutePreviewPageState();
+}
+
+class _OutdoorRoutePreviewPageState extends State<OutdoorRoutePreviewPage> {
+  late OutdoorTrack track = widget.track;
+  String get name => widget.name;
+  bool get english => widget.english;
+  bool _savingManual = false, _manualAttempted = false;
+  String? _manualError;
+  bool get _manualDirty =>
+      !mapEquals(track.manualGapConnections, widget.track.manualGapConnections);
+  String tr(String zh, String en) => english ? en : zh;
+
+  Future<void> _saveManual() async {
+    if (_savingManual ||
+        !_manualDirty ||
+        widget.onSaveManualConnections == null) {
+      return;
+    }
+    setState(() {
+      _savingManual = true;
+      _manualAttempted = true;
+      _manualError = null;
+    });
+    try {
+      await widget.onSaveManualConnections!(track);
+      if (mounted) Navigator.pop(context);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _savingManual = false;
+          _manualError = tr(
+            '未能確認副本儲存結果，原路線不變。可重試保存同一份副本，或返回列表核對。',
+            'Could not confirm the copy. The original is unchanged. Retry the same copy or return to the list to check.',
+          );
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_savingManual,
+    child: Scaffold(
+      appBar: AppBar(title: Text(english ? 'Route preview' : '路線預覽')),
+      bottomNavigationBar: !_manualDirty
+          ? null
+          : SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    FilledButton(
+                      key: const ValueKey('outdoor-manual-gap-save-copy'),
+                      onPressed: _savingManual ? null : _saveManual,
                       child: Text(
-                        english
-                            ? 'Repair gap ${left + 1} · save a copy'
-                            : '補錄缺口 ${left + 1}（另存副本）',
+                        _savingManual
+                            ? tr('另存中', 'Saving copy')
+                            : tr('另存接駁註記副本', 'Save continuity note copy'),
                       ),
                     ),
-              ],
+                  ],
+                ),
+              ),
             ),
-        ],
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(20),
+          children: [
+            Text(name, style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 8),
+            Text(outdoorTrackLabel(track, english)),
+            const SizedBox(height: 16),
+            if (_manualError != null)
+              Semantics(liveRegion: true, child: Text(_manualError!)),
+            if (_manualDirty)
+              Text(
+                tr(
+                  '未保存接駁註記。另存副本，原路線及回程核對不變；新副本須重新核對回程。',
+                  'Continuity notes not saved. Save a copy; the original route and its return approval are unchanged. The new copy needs separate return verification.',
+                ),
+              ),
+            OutdoorRouteOverview(
+              track: track,
+              english: english,
+              onManualConnectionChanged:
+                  widget.onSaveManualConnections == null ||
+                      _savingManual ||
+                      _manualAttempted
+                  ? null
+                  : (updated) => setState(() => track = updated),
+            ),
+            if (widget.onVerifyReverse != null &&
+                track.replayable &&
+                !_savingManual)
+              _ReverseApprovalPanel(
+                track: widget.track,
+                english: english,
+                initial: widget.reverseVerifiedSegments,
+                save: widget.onVerifyReverse!,
+              ),
+            if (track.partiallyReplayable) ...[
+              const SizedBox(height: 12),
+              Text(
+                english
+                    ? 'Repair is optional. Only verified segments provide recorded directions.'
+                    : '補錄缺段屬自選；只有已核對路段會提供錄路方向。',
+              ),
+            ],
+            if (widget.onRepairGap != null &&
+                Iterable<int>.generate(
+                  math.max(0, track.originalSegmentCount - 1),
+                ).any((left) => OutdoorGapRepairSession.canRepair(track, left)))
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                title: Text(
+                  english ? 'Optional targeted repair' : '補錄指定缺口（自選）',
+                ),
+                children: [
+                  Text(
+                    english
+                        ? 'Return to the recorded point before the gap. Record the missing section and verify both ends. The original route is unchanged.'
+                        : '返回缺口前嘅已錄點，重新錄製缺段並核對兩端。原有路線不變。',
+                  ),
+                  for (
+                    var left = 0;
+                    left < track.originalSegmentCount - 1;
+                    left++
+                  )
+                    if (OutdoorGapRepairSession.canRepair(track, left))
+                      OutlinedButton(
+                        onPressed: _manualDirty || _savingManual
+                            ? null
+                            : () => widget.onRepairGap!(left),
+                        child: Text(
+                          english
+                              ? 'Repair gap ${left + 1} · save a copy'
+                              : '補錄缺口 ${left + 1}（另存副本）',
+                        ),
+                      ),
+                ],
+              ),
+          ],
+        ),
       ),
     ),
   );
@@ -255,6 +501,16 @@ List<_Pin> _pins(OutdoorTrack track, bool english) {
   final segments = track.segments;
   final originals = track.originalSegmentCount;
   final repaired = track.gapRepairs.map((repair) => repair.leftSegment).toSet();
+  String role(int left) => repaired.contains(left)
+      ? 'bridge'
+      : track.manualGapConnections.containsKey(left)
+      ? 'manualGap'
+      : 'gap';
+  String label(int left) => repaired.contains(left)
+      ? (english ? 'Re-recorded' : '已補錄')
+      : track.manualGapConnections.containsKey(left)
+      ? (english ? 'Walked note (no GPS)' : '實地註記（無 GPS）')
+      : (english ? 'Gap' : '缺口');
   return [
     if (segments.isNotEmpty)
       (
@@ -265,18 +521,18 @@ List<_Pin> _pins(OutdoorTrack track, bool english) {
     for (var index = 1; index < originals; index++)
       (
         coordinate: segments[index].first.coordinate,
-        role: repaired.contains(index - 1) ? 'bridge' : 'gap',
+        role: role(index - 1),
         label: english
-            ? '${repaired.contains(index - 1) ? "Re-recorded" : "Gap"} $index: next recorded point'
-            : '${repaired.contains(index - 1) ? "已補錄" : "缺口"} $index：下一已錄點',
+            ? '${label(index - 1)} $index: next recorded point'
+            : '${label(index - 1)} $index：下一已錄點',
       ),
     for (var index = 0; index < originals - 1; index++)
       (
         coordinate: segments[index].last.coordinate,
-        role: repaired.contains(index) ? 'bridge' : 'gap',
+        role: role(index),
         label: english
-            ? '${repaired.contains(index) ? "Re-recorded" : "Gap"} ${index + 1}: previous recorded point'
-            : '${repaired.contains(index) ? "已補錄" : "缺口"} ${index + 1}：上一已錄點',
+            ? '${label(index)} ${index + 1}: previous recorded point'
+            : '${label(index)} ${index + 1}：上一已錄點',
       ),
     if (segments.isNotEmpty)
       (
@@ -447,9 +703,10 @@ class _TrackPainter extends CustomPainter {
         'end' => AppColors.destination,
         'gap' => AppColors.danger,
         'bridge' => AppColors.warning,
+        'manualGap' => OutdoorRouteOverview._manualGapColour,
         _ => AppColors.textMuted,
       };
-      if (pin.role == 'gap' || pin.role == 'bridge') {
+      if ({'gap', 'bridge', 'manualGap'}.contains(pin.role)) {
         // Ring rather than an inferred line through the gap.
         canvas.drawCircle(
           p,

@@ -24,13 +24,11 @@ void main() {
         await j.press('開始智能錄路', 'Start guided recording');
         await j.enter('商場名稱', 'Mall name', h.mapName);
         await j.enter('樓層名稱', 'Floor name', 'Ground');
-        await j.press('繼續錄路', 'Continue to recording');
+        await j.press('開始錄製', 'Start recording');
         await h.wait(find.byType(MallRecordPage));
-        await j.press('開啟錄路相機', 'Start recording camera');
         await j.start('South gate');
         await j.approach('直行', 'Straight');
         await j.fork('Lift lobby');
-        await j.press('更多操作', 'More actions');
         await j.press('記錄升降機候梯點', 'Record lift waiting point');
         await j.enter('升降機組別', 'Lift group', 'A');
         await j.press('確認候梯位置', 'Confirm waiting point');

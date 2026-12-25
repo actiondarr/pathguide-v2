@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 
@@ -353,6 +355,8 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
     });
     var savedRepairCopy = false;
     var attemptedReverseChange = false;
+    var attemptedManualCopy = false;
+    String? manualCopyId;
     var repairing = false;
     try {
       var snapshot = _shortcuts
@@ -405,6 +409,74 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
                         const <int>{};
                   }
                 : null,
+            onSaveManualConnections: (edited) async {
+              attemptedManualCopy = true;
+              if (!mounted || repairing) {
+                throw StateError('Route preview unavailable');
+              }
+              // Confirm that the exact source visible in preview is still the
+              // current selected revision before creating a separate copy.
+              final latest = await _freshEntry(entry.id);
+              if (latest.problem != null ||
+                  latest.revision != approvalEntry.revision ||
+                  latest.name != approvalEntry.name ||
+                  latest.activeVersion != approvalEntry.activeVersion ||
+                  latest.draftVersion != approvalEntry.draftVersion) {
+                throw StateError('Original route changed before copy');
+              }
+              final actual = await _readVisible(latest);
+              if (actual.version != snapshot.version ||
+                  actual.manifestSha != snapshot.manifestSha ||
+                  actual.displayName != snapshot.displayName) {
+                throw StateError('Original route changed before copy');
+              }
+              final original = actual.document.outdoor!;
+              Map<String, Object> originalEvidence(OutdoorTrack value) =>
+                  value.toMap()..remove('manualGapConnections');
+              if (jsonEncode(originalEvidence(original)) !=
+                      jsonEncode(originalEvidence(edited)) ||
+                  mapEquals(
+                    original.manualGapConnections,
+                    edited.manualGapConnections,
+                  )) {
+                throw StateError('Only manual gap notes may change');
+              }
+              // A stable new ID makes an acknowledged-late save safe to
+              // retry with exactly the same annotation draft. The original
+              // route and its reverse approval are never overwritten.
+              manualCopyId ??= OutdoorRouteStore.newId();
+              final suffix = tr('（接駁註記）', ' (continuity notes)');
+              var prefix = '';
+              for (final character in actual.displayName.characters) {
+                if (prefix.length + character.length + suffix.length > 120) {
+                  break;
+                }
+                prefix += character;
+              }
+              final copy = await _store!.save(
+                manualCopyId!,
+                prefix + suffix,
+                edited,
+              );
+              if (copy.document.id != manualCopyId ||
+                  copy.reverseApproval != null ||
+                  jsonEncode(copy.document.outdoor?.toMap()) !=
+                      jsonEncode(edited.toMap())) {
+                throw StateError('Copy could not be verified');
+              }
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      tr(
+                        '已另存接駁註記副本，原路線不變。返回列表可查看。',
+                        'Continuity note copy saved; the original is unchanged. Return to the list to view it.',
+                      ),
+                    ),
+                  ),
+                );
+              }
+            },
             onRepairGap: (left) async {
               if (!mounted ||
                   repairing ||
@@ -453,7 +525,10 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
       }
     } finally {
       if (mounted) {
-        if (_shortcuts || savedRepairCopy || attemptedReverseChange) {
+        if (_shortcuts ||
+            savedRepairCopy ||
+            attemptedReverseChange ||
+            attemptedManualCopy) {
           await _load();
         } else {
           setState(() => _busy = false);

@@ -109,6 +109,21 @@ class OutdoorReplay {
   bool get nextVerifiedRepairJoin =>
       !lastRecordedSection &&
       _verifiedJoin(currentRecordedSegment, _indices[_index + 1]);
+
+  // Historical continuity note only, and only for this exact consecutive
+  // forward original gap. No geometry, matching, route or cue authorization.
+  bool _manualGap(int from, int to) =>
+      !_reverse &&
+      to == from + 1 &&
+      _track.canAnnotateGap(from) &&
+      _track.manualGapConnections.containsKey(from);
+  bool get atManualGapConnection =>
+      _inGap &&
+      _index > 0 &&
+      _manualGap(_indices[_index - 1], currentRecordedSegment);
+  bool get nextManualGapConnection =>
+      !lastRecordedSection &&
+      _manualGap(currentRecordedSegment, _indices[_index + 1]);
   Coordinate? get nextRecordedStart {
     final start = _oriented(currentRecordedSegment).first;
     return _inGap && start.accuracy <= 8 ? start.coordinate : null;
