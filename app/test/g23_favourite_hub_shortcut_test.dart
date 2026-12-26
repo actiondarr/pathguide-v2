@@ -229,6 +229,7 @@ void main() {
             'coordinate': map_fixture.point(0).toMap(),
             'accuracy': 3.0,
             'ageSeconds': 0.0,
+            'sampledAtMillis': DateTime.now().millisecondsSinceEpoch,
           };
         }
         if (call.method == 'calculateRouteAlternatives') {

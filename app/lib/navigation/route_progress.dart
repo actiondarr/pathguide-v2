@@ -50,13 +50,36 @@ class RouteGeometry {
   }
 }
 
+/// A withheld update is not automatically an instruction to replan. Only
+/// stable, independent unambiguous fixes may support the controller's recovery.
+enum RouteMatchIssue {
+  invalidFix,
+  duplicate,
+  outOfOrder,
+  noProjection,
+  offRoute,
+  outsideCorridor,
+  outsideProgressWindow,
+  ambiguous,
+  progressJump,
+  precision,
+  pendingTurn,
+}
+
 class ProgressUpdate {
   const ProgressUpdate({
     this.message,
     this.deviated = false,
     this.nearby = false,
     this.uncertain = false,
+    this.issue,
+    this.pendingStepIndex,
   });
+  final RouteMatchIssue? issue;
+  bool get awaitingTurnConfirmation => issue == RouteMatchIssue.pendingTurn;
+  // Null if more than one step was skipped: a fix at one spot cannot attest
+  // to the turns on multiple earlier legs.
+  final int? pendingStepIndex;
   final String? message;
   final bool deviated, nearby, uncertain;
 }
@@ -105,7 +128,14 @@ class RouteProgress {
       _arrivalEvidence = 0,
       _offEvidence = 0;
   Duration? _offSince, _lastAt, _lastObservation;
+  // Source time and monotonic callback time are not interchangeable. Legacy
+  // synthetic sources without a wall timestamp use their measured age only.
+  bool _usingSourceTime = false, _pendingTurn = false, _canOfferTurn = false;
   double? _previousAfterTurn;
+  // Keep uncertain geometric observations separate from public, confirmed
+  // route progress. A single fix after a turn cannot publish a zero-metre
+  // turn distance or advance the public route index.
+  double _matchedAlong = 0;
   double along = 0;
   double get remaining => math.max(0, geometry.length - along);
   double get nextDistance => math.max(
@@ -139,7 +169,9 @@ class RouteProgress {
   String? turnPromptFor(AppLanguage language) {
     final next = stepIndex + 1;
     if (next > _lastGuidanceStep) return null;
-    if (_previousAfterTurn != null) return null;
+    if (!_canOfferTurn || _pendingTurn || _previousAfterTurn != null) {
+      return null;
+    }
     final confirmed = nextDistance <= rules.nearNotice
         ? _nearEvidence >= 2
         : nextDistance <= rules.advanceNotice &&
@@ -155,62 +187,119 @@ class RouteProgress {
     _nextEvidence = _nearEvidence = _arrivalEvidence = _offEvidence = 0;
     _offSince = null;
     _previousAfterTurn = null;
+    _pendingTurn = false;
+    _canOfferTurn = false;
+  }
+
+  ProgressUpdate _hold(RouteMatchIssue reason) {
+    resetEvidence();
+    return ProgressUpdate(uncertain: true, issue: reason);
   }
 
   ProgressUpdate update(LocationFix fix, Duration now) {
-    if (!fix.usable(now, rules)) {
-      resetEvidence();
-      return const ProgressUpdate(uncertain: true);
+    final stamp = fix.sampledAt;
+    final Duration observation;
+    if (stamp != null) {
+      if (!_usingSourceTime) {
+        resetEvidence();
+        _lastObservation = _lastAt = null;
+        _usingSourceTime = true;
+      }
+      observation = Duration(microseconds: stamp.microsecondsSinceEpoch);
+    } else {
+      if (_usingSourceTime || !fix.ageSeconds.isFinite || fix.ageSeconds < 0) {
+        return _hold(RouteMatchIssue.invalidFix);
+      }
+      observation =
+          fix.receivedAt -
+          Duration(microseconds: (fix.ageSeconds * 1000000).round());
     }
-    final observation =
-        fix.receivedAt -
-        Duration(microseconds: (fix.ageSeconds * 1000000).round());
-    if (_lastObservation != null && observation <= _lastObservation!) {
+    final previousObservation = _lastObservation;
+    if (previousObservation != null && observation <= previousObservation) {
+      // Re-delivery is not new evidence and does not disturb a genuine
+      // independent vote. It never refreshes guidance or progress.
+      return ProgressUpdate(
+        uncertain: true,
+        issue: observation == previousObservation
+            ? RouteMatchIssue.duplicate
+            : RouteMatchIssue.outOfOrder,
+      );
+    }
+    // Even an unusable new measurement supersedes all older measurements.
+    if (previousObservation != null &&
+        observation - previousObservation > rules.maxAge) {
+      // New location, not a continuation of stale turn/arrival/deviation votes.
       resetEvidence();
-      return const ProgressUpdate(uncertain: true);
     }
     _lastObservation = observation;
+    if (!fix.usable(now, rules)) return _hold(RouteMatchIssue.invalidFix);
+
     final candidates = geometry.projections(fix.coordinate);
-    if (candidates.isEmpty) return const ProgressUpdate(uncertain: true);
+    if (candidates.isEmpty) return _hold(RouteMatchIssue.noProjection);
     final best = candidates.first;
     if (best.distance > math.max(rules.offRouteMetres, 2 * fix.accuracy)) {
       _nextEvidence = _nearEvidence = _arrivalEvidence = 0;
       _previousAfterTurn = null;
-      _offSince ??= now;
+      _pendingTurn = false;
+      _canOfferTurn = false;
+      _offSince ??= observation;
       _offEvidence++;
       return ProgressUpdate(
-        deviated: _offEvidence >= 3 && now - _offSince! >= rules.deviationTime,
+        deviated:
+            _offEvidence >= 3 &&
+            observation - _offSince! >= rules.deviationTime,
+        issue: RouteMatchIssue.offRoute,
         uncertain: true,
       );
     }
     _offSince = null;
     _offEvidence = 0;
-    final selected = candidates
-        .where((p) => p.along >= along - 20 && p.along <= along + 120)
-        .firstOrNull;
-    // A route can be close enough to avoid recalculation while still too
-    // far away to justify a turn, e.g. a separate parallel pavement.
-    if (selected == null ||
-        selected.distance > math.max(6, fix.accuracy.clamp(0, 12)) ||
-        fix.accuracy > rules.nearAccuracy) {
-      resetEvidence();
-      return const ProgressUpdate(uncertain: true);
+    if (fix.accuracy > rules.nearAccuracy) {
+      return _hold(RouteMatchIssue.precision);
     }
-    final ambiguous = candidates.any(
+    bool inWindow(RouteProjection p) =>
+        p.along >= _matchedAlong - 20 && p.along <= _matchedAlong + 120;
+    bool ambiguousNear(RouteProjection anchor) => candidates.any(
       (p) =>
-          (p.along - selected.along).abs() > 40 &&
-          p.distance <= selected.distance + 5 &&
+          (p.along - anchor.along).abs() > 40 &&
+          p.distance <= anchor.distance + 5 &&
           p.distance <= math.max(10, fix.accuracy),
     );
+    if (ambiguousNear(best)) return _hold(RouteMatchIssue.ambiguous);
+    final selected = candidates.where(inWindow).firstOrNull;
+    // A route can be close enough to avoid recalculation while still too
+    // far away to justify a turn, e.g. a separate parallel pavement.
+    final corridor = math.max(6, fix.accuracy.clamp(0, 12));
+    if (selected == null ||
+        (!inWindow(best) &&
+            best.distance <= corridor &&
+            selected.distance > corridor)) {
+      return _hold(RouteMatchIssue.outsideProgressWindow);
+    }
+    if (selected.distance > corridor) {
+      return _hold(RouteMatchIssue.outsideCorridor);
+    }
+    if (ambiguousNear(selected)) return _hold(RouteMatchIssue.ambiguous);
     final elapsed = _lastAt == null
         ? 10.0
-        : (now - _lastAt!).inMilliseconds / 1000;
-    if (ambiguous || selected.along - along > math.max(30, elapsed * 3)) {
-      resetEvidence();
-      return const ProgressUpdate(uncertain: true);
+        : (observation - _lastAt!).inMilliseconds / 1000;
+    if (selected.along - _matchedAlong > math.max(30, elapsed * 3)) {
+      return _hold(RouteMatchIssue.progressJump);
     }
-    _lastAt = now;
-    along = math.max(along, selected.along);
+    final nextAfterTurn = stepIndex + 2;
+    if (nextAfterTurn <= _lastGuidanceStep &&
+        selected.along > starts[nextAfterTurn]) {
+      resetEvidence();
+      _pendingTurn = true;
+      return const ProgressUpdate(
+        uncertain: true,
+        issue: RouteMatchIssue.pendingTurn,
+      );
+    }
+    _lastAt = observation;
+    _pendingTurn = false;
+    _canOfferTurn = true;
+    _matchedAlong = math.max(_matchedAlong, selected.along);
     final turn = stepIndex + 1;
     if (turn <= _lastGuidanceStep) {
       final beyond = selected.along - starts[turn];
@@ -231,13 +320,24 @@ class RouteProgress {
           ? beyond
           : null;
       if (_nextEvidence >= 2 || progressingOnNewLeg) {
+        along = math.max(along, selected.along);
         stepIndex++;
         _advanced = true;
         _nextEvidence = _nearEvidence = _arrivalEvidence = 0;
         _previousAfterTurn = null;
         return ProgressUpdate(message: instruction);
       }
+      if (beyond > 0) {
+        _pendingTurn = true;
+        _nearEvidence = _arrivalEvidence = 0;
+        return ProgressUpdate(
+          uncertain: true,
+          issue: RouteMatchIssue.pendingTurn,
+          pendingStepIndex: turn,
+        );
+      }
     }
+    along = math.max(along, selected.along);
     final approach = linkedEntrance
         ? rules.linkedEntranceRadius
         : rules.arrivalRemaining;

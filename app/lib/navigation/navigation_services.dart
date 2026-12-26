@@ -31,6 +31,13 @@ abstract interface class LocationService {
   Future<void> keepAwake(bool enabled);
 }
 
+/// Ordinary foreground iOS walking navigation only. Request real stationary
+/// samples; this changes acquisition, never a route match or direction.
+/// Stop, background, timeout, and a later tracking session invalidate the mode.
+abstract interface class NavigationRecoveryLocationService {
+  Future<void> setRecoveryMode(bool enabled, {bool refresh = false});
+}
+
 /// Shared speech contract; menu's existing native recognizer remains the iOS implementation.
 abstract interface class SpeechInputService {
   Future<MenuSpeechResult> listen({

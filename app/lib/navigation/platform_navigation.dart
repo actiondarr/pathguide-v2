@@ -42,11 +42,18 @@ class NativeNavigationServices
         WalkingRouteService,
         AlternativeWalkingRouteService,
         LocationService {
-  NativeNavigationServices(
-    this.provider, {
+  factory NativeNavigationServices(
+    MapProvider provider, {
     MethodChannel? channel,
-    this.recordedTrack = false,
-  }) : _channel = channel ?? const MethodChannel('hk.pathguide/navigation');
+    bool recordedTrack = false,
+  }) {
+    final native = channel ?? const MethodChannel('hk.pathguide/navigation');
+    return provider == MapProvider.apple && !recordedTrack
+        ? _OrdinaryAppleNavigationServices(native)
+        : NativeNavigationServices._(provider, native, recordedTrack);
+  }
+
+  NativeNavigationServices._(this.provider, this._channel, this.recordedTrack);
   @override
   final MapProvider provider;
   final bool recordedTrack;
@@ -222,6 +229,78 @@ class NativeNavigationServices
       await _invoke<void>('keepAwake', {'enabled': enabled});
     } on NavigationFailure {
       /* No wake lock was acquired. */
+    }
+  }
+}
+
+/// The optional capability means a *real Apple acquisition timestamp* is
+/// required. Do not advertise it for recording, replay or the Android service.
+class _OrdinaryAppleNavigationServices extends NativeNavigationServices
+    implements NavigationRecoveryLocationService {
+  _OrdinaryAppleNavigationServices(MethodChannel channel)
+    : super._(MapProvider.apple, channel, false);
+
+  static int _sessionSequence = 0;
+  String? _session;
+  String? _pendingFix;
+
+  @override
+  Future<LocationFix> current() async {
+    if (_pendingFix != null) {
+      throw const NavigationFailure('busy', '正在定位，請稍候。');
+    }
+    final token = 'fix-${++_sessionSequence}';
+    _pendingFix = token;
+    try {
+      final result = await _invoke<Map>('currentLocation', {
+        'fixSession': token,
+      });
+      if (_pendingFix != token) {
+        throw const NavigationFailure('cancelled', '已停止定位。');
+      }
+      return _fix(result!);
+    } finally {
+      if (_pendingFix == token) _pendingFix = null;
+    }
+  }
+
+  @override
+  Future<void> start() async {
+    final token = 'gps-${++_sessionSequence}';
+    _session = token;
+    try {
+      await _invoke<void>('startLocation', {'navigationSession': token});
+    } catch (_) {
+      if (_session == token) _session = null;
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> setRecoveryMode(bool enabled, {bool refresh = false}) async {
+    final token = _session;
+    if (token == null) return;
+    await _invoke<void>('setLocationRecovery', {
+      'navigationSession': token,
+      'enabled': enabled,
+      'refresh': refresh,
+    });
+  }
+
+  @override
+  Future<void> stop() async {
+    final token = _session;
+    final fixToken = _pendingFix;
+    _session = null;
+    _pendingFix = null;
+    if (token == null && fixToken == null) return;
+    try {
+      await _invoke<void>('stopLocation', {
+        'navigationSession': ?token,
+        'fixSession': ?fixToken,
+      });
+    } on NavigationFailure {
+      // As with other location services, stop is safe on disposal.
     }
   }
 }

@@ -10,6 +10,7 @@ import 'package:pathguide/navigation/navigation_models.dart';
 import 'package:pathguide/navigation/navigation_page.dart';
 import 'package:pathguide/settings/app_settings.dart';
 
+import 'support/g68_direction_fixture.dart';
 import 'support/h5_runtime_controls.dart';
 import 'support/g15_capture.dart';
 
@@ -63,6 +64,7 @@ void main() {
       final speaker = fixture.RecordingNavigationSpeaker();
       await nav.select(fixture.place());
       await nav.start();
+      confirmSyntheticDirection(services, nav);
       final boundaryKey = GlobalKey();
       await tester.pumpWidget(
         RepaintBoundary(
@@ -125,6 +127,8 @@ void main() {
         await tester.tap(find.text('繼續導航'));
         await Future<void>.delayed(Duration.zero);
       });
+      await tester.pumpAndSettle();
+      confirmSyntheticDirection(services, nav);
       await tester.pumpAndSettle();
       expect(nav.state, NavigationState.navigating);
       await tester.tap(find.byTooltip('結束導航'));
@@ -243,6 +247,7 @@ void main() {
       final speaker = fixture.RecordingNavigationSpeaker();
       await nav.select(fixture.place());
       await nav.start();
+      confirmSyntheticDirection(services, nav);
       final settings = AppSettings.memory();
       addTearDown(settings.dispose);
       await t.pumpWidget(

@@ -11,6 +11,7 @@ import 'package:pathguide/vision/detection.dart';
 import 'package:pathguide/vision/camera_health.dart';
 import 'package:pathguide/vision/vision_source.dart';
 
+import 'support/g68_direction_fixture.dart';
 import 'support/h5_runtime_controls.dart';
 
 import 'package:shared_preferences/shared_preferences.dart';
@@ -58,6 +59,7 @@ void main() {
       );
       await nav.select(fixture.place());
       await nav.start();
+      confirmSyntheticDirection(services, nav);
       final speaker = fixture.RecordingNavigationSpeaker();
       SharedPreferences.setMockInitialValues({});
       final settings = await AppSettings.load();
@@ -121,10 +123,14 @@ void main() {
           findsNothing,
         );
         expect(
-          tester.semantics.simulatedAccessibilityTraversal()
+          tester.semantics
+              .simulatedAccessibilityTraversal()
               .map((node) => node.getSemanticsData())
-              .where((data) => data.label == '重試物件辨識' &&
-                               data.hasAction(SemanticsAction.tap)),
+              .where(
+                (data) =>
+                    data.label == '重試物件辨識' &&
+                    data.hasAction(SemanticsAction.tap),
+              ),
           hasLength(1),
         );
         await tester.tap(retry);
@@ -146,6 +152,12 @@ void main() {
       for (final accuracy in [26.0, 5.0, 26.0, 5.0]) {
         services.now += const Duration(seconds: 1);
         services.emit(0, accuracy: accuracy);
+        if (accuracy == 5) {
+          expect(nav.hasDirection, isFalse);
+          expect(nav.holdReason, NavigationHoldReason.firstMatch);
+          services.now += const Duration(seconds: 1);
+          services.emit(0, accuracy: accuracy);
+        }
         await tester.pumpAndSettle();
         await tester.runAsync(() => Future<void>.delayed(Duration.zero));
         await tester.pumpAndSettle();
@@ -241,6 +253,7 @@ void main() {
         await nav.pause();
         await nav.start();
       });
+      confirmSyntheticDirection(services, nav);
       await tester.pumpAndSettle();
       expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
       expect(cameras, hasLength(starts));

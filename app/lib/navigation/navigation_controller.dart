@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show PlatformException;
 
 import '../outdoor_routes/outdoor_recorder.dart';
 import '../outdoor_routes/outdoor_track.dart';
@@ -12,6 +13,26 @@ import 'navigation_models.dart';
 import 'navigation_services.dart';
 import 'route_progress.dart';
 
+/// Test doubles which do not model a device clock must opt in. A real
+/// location provider never gets a new identity from callback delivery time.
+abstract interface class SyntheticNavigationClock {}
+
+enum NavigationHoldReason {
+  waiting,
+  firstMatch,
+  stale,
+  precision,
+  duplicate,
+  outOfOrder,
+  offLine,
+  ambiguous,
+  outsideProgress,
+  pendingTurn,
+  unavailable,
+  triedReplan,
+  permission,
+}
+
 class NavigationController extends ChangeNotifier {
   NavigationController({
     required this.searchService,
@@ -21,7 +42,11 @@ class NavigationController extends ChangeNotifier {
     required this.clock,
     this.rules = const NavigationRules(),
     DateTime Function()? wallClock,
-  }) : wallClock = wallClock ?? DateTime.now;
+    @visibleForTesting
+    Timer Function(Duration, void Function(Timer))? periodicTimer,
+  }) : _periodicTimer = periodicTimer ?? Timer.periodic,
+       wallClock = wallClock ?? DateTime.now;
+  final Timer Function(Duration, void Function(Timer)) _periodicTimer;
   final PlaceSearchService searchService;
   final WalkingRouteService routeService;
   final LocationService location;
@@ -96,12 +121,39 @@ class NavigationController extends ChangeNotifier {
   LocationFix? fix;
   LocationFix? _previousWalkingFix, _lastWalkingFix;
 
-  /// Accepted fixes from this continuous walking session only. The UI rechecks
-  /// both their age and the specific recorded gate before offering a transfer.
-  List<LocationFix> get entranceFixes => [
-    ?_previousWalkingFix,
-    ?_lastWalkingFix,
-  ];
+  NavigationHoldReason? _holdReason;
+  NavigationHoldReason? get holdReason =>
+      state == NavigationState.locationPoor && fix != null && !_timeFresh(fix!)
+      ? NavigationHoldReason.stale
+      : _holdReason;
+  String? holdTextFor(AppLanguage language) =>
+      state == NavigationState.locationPoor && holdReason != null
+      ? _reasonText(holdReason!, language)
+      : null;
+  LocationFix? _firstMatch;
+  int? _firstStep;
+  bool _authorized = false, _replanUsed = false, _streamEnded = false;
+  int _episode = 0;
+  Duration? _epochMono, _highMono;
+  DateTime? _epochUTC, _highUTC;
+  Duration? _unmatchedSince;
+  int _unmatchedCount = 0;
+  int? _unmatchedStep;
+  RouteMatchIssue? _unmatchedIssue;
+  LocationFix? _unmatchedFix;
+  bool _recoveryRequested = false,
+      _autoRefreshUsed = false,
+      _permissionLost = false;
+  int? _reopeningGeneration;
+  Duration? _quietSince;
+  static const _silentRefresh = Duration(seconds: 15);
+
+  /// Never expose a lone, expired or rejected observation to mall handoff.
+  List<LocationFix> get entranceFixes {
+    final a = _previousWalkingFix, b = _lastWalkingFix;
+    return hasDirection && _usable(a) && _usable(b) ? [a!, b!] : const [];
+  }
+
   void _resetEntranceFixes() {
     _previousWalkingFix = null;
     _lastWalkingFix = null;
@@ -126,10 +178,97 @@ class NavigationController extends ChangeNotifier {
       !_disposed &&
       destination != null &&
       state != NavigationState.paused;
+  bool isCurrentPositionEvidence(LocationFix value) => _usable(value);
+  bool get hasCurrentPosition =>
+      !_disposed &&
+      !_background &&
+      state != NavigationState.paused &&
+      state != NavigationState.failed &&
+      _usable(fix);
+
   bool get hasDirection =>
+      _authorized &&
       (state == NavigationState.navigating ||
           state == NavigationState.nearby) &&
-      fix?.usable(clock(), rules) == true;
+      _usable(_lastWalkingFix) &&
+      identical(fix, _lastWalkingFix);
+
+  bool _timeFresh(LocationFix f) {
+    final time = clock();
+    if (!f.ageSeconds.isFinite ||
+        f.ageSeconds < 0 ||
+        f.receivedAt > time ||
+        f.ageSeconds + (time - f.receivedAt).inMicroseconds / 1e6 >
+            rules.maxAge.inMicroseconds / 1e6) {
+      return false;
+    }
+    final raw = f.sampledAt;
+    if (raw == null) return location is SyntheticNavigationClock;
+    final age = wallClock().toUtc().difference(raw.toUtc());
+    return !age.isNegative && age <= rules.maxAge;
+  }
+
+  bool _usable(LocationFix? f) =>
+      f != null && _timeFresh(f) && f.usable(clock(), rules);
+
+  static String _reasonText(NavigationHoldReason r, AppLanguage language) {
+    final en = language == AppLanguage.english;
+    return switch (r) {
+      NavigationHoldReason.waiting =>
+        en
+            ? 'Waiting for a new GPS reading to check this route.'
+            : '等緊新定位核對目前路線。',
+      NavigationHoldReason.firstMatch =>
+        en
+            ? 'One reading matches. Waiting for a second new reading.'
+            : '已有一個定位對上路線，等緊另一個新定位。',
+      NavigationHoldReason.stale =>
+        en
+            ? 'The last GPS reading has expired. Waiting for a new one.'
+            : '上一次定位已過時，等緊新定位。',
+      NavigationHoldReason.precision =>
+        en
+            ? 'GPS is not accurate enough to give a direction.'
+            : '定位誤差太大，未能提供方向。',
+      NavigationHoldReason.duplicate =>
+        en
+            ? 'GPS repeated the same reading. Waiting for a new one.'
+            : '手機傳返同一個定位，等緊新定位。',
+      NavigationHoldReason.outOfOrder =>
+        en
+            ? 'This GPS reading is older than the last one. Waiting for a new one.'
+            : '收到較舊嘅定位，等緊新定位。',
+      NavigationHoldReason.offLine =>
+        en
+            ? 'GPS does not yet match the planned walking route.'
+            : '定位未對上已計劃嘅步行路線。',
+      NavigationHoldReason.ambiguous =>
+        en
+            ? 'More than one section could match. The app will not guess a direction.'
+            : '附近有多段路可能吻合，暫時唔會估方向。',
+      NavigationHoldReason.outsideProgress =>
+        en
+            ? 'GPS does not match the expected section of the route.'
+            : '定位未對上預期嘅路段。',
+      NavigationHoldReason.pendingTurn =>
+        en
+            ? 'The next section is not confirmed after the turn.'
+            : '未核對轉彎後嘅路段，請等新定位。',
+      NavigationHoldReason.permission =>
+        en
+            ? 'Precise location is unavailable. Check Location in iPhone Settings, then try locating again.'
+            : '未有精確定位權限。請在 iPhone 設定核對定位權限，再試定位。',
+      NavigationHoldReason.unavailable =>
+        en
+            ? 'No current GPS reading. Try locating again or use Help.'
+            : '暫時收唔到定位。可以再試定位，或者使用求助。',
+      NavigationHoldReason.triedReplan =>
+        en
+            ? 'The new route still does not match. Directions remain paused. You can retry or use Help.'
+            : '重新計算後仍未對上路線，方向繼續暫停。可以再試定位，或者使用求助。',
+    };
+  }
+
   bool get active =>
       session != null &&
       state != NavigationState.paused &&
@@ -141,7 +280,10 @@ class NavigationController extends ChangeNotifier {
     NavigationState.rerouting,
   ].contains(state);
   String get locationStatus => locationStatusFor(AppLanguage.chinese);
-  String locationStatusFor(AppLanguage language) {
+  String locationStatusFor(
+    AppLanguage language, {
+    bool includeHoldReason = true,
+  }) {
     if (state == NavigationState.paused || state == NavigationState.failed) {
       return appText('定位已停止。', language);
     }
@@ -149,17 +291,28 @@ class NavigationController extends ChangeNotifier {
       return appText('正在取得精確定位。', language);
     }
     final current = fix;
-    if (current == null || !current.usable(clock(), rules)) {
+    if (state == NavigationState.locationPoor) {
+      final r = current != null && !_timeFresh(current)
+          ? NavigationHoldReason.stale
+          : _holdReason ?? NavigationHoldReason.waiting;
+      final label = includeHoldReason ? _reasonText(r, language) : '';
+      if (current == null ||
+          !_timeFresh(current) ||
+          !current.accuracy.isFinite ||
+          current.accuracy < 0) {
+        return label;
+      }
+      return language == AppLanguage.english
+          ? 'GPS uncertainty: about ${current.accuracy.round()} metres, not distance to destination. $label'
+                .trimRight()
+          : '定位誤差約 ${current.accuracy.round()} 米，唔係距離目的地。$label';
+    }
+    if (!_usable(current)) {
       return language == AppLanguage.english
           ? 'There is no reliable current position. Directions are paused. Wait for a new fix, or use Help.'
           : '未有可靠嘅目前位置，方向已暫停。請等新定位，或者使用求助。';
     }
-    if (state == NavigationState.locationPoor) {
-      return language == AppLanguage.english
-          ? 'GPS uncertainty is about ${current.accuracy.round()} metres, not the distance to your destination. Directions are paused until new positions match your route. You can also use Help.'
-          : '定位誤差約 ${current.accuracy.round()} 米，唔係距離目的地。方向已暫停。新定位符合路線後會繼續，你亦可以使用求助。';
-    }
-    return navigationAccuracyText(current.accuracy.round(), language);
+    return navigationAccuracyText(current!.accuracy.round(), language);
   }
 
   void _changed() {
@@ -193,7 +346,8 @@ class NavigationController extends ChangeNotifier {
   void _setDestination(Place? place) {
     if (!identical(destination, place)) _clearFamiliar();
     destination = place;
-    _resetEntranceFixes();
+    _newGate();
+    _replanUsed = false;
     route = null;
     routeCandidates = const [];
     _mustMatchPreview = false;
@@ -406,7 +560,7 @@ class NavigationController extends ChangeNotifier {
     _changed();
   }
 
-  Future<void> _calculate(bool begin) async {
+  Future<void> _calculate(bool begin, {LocationFix? replanOrigin}) async {
     final place = destination;
     if (place == null || _calculating || _disposed || _background) return;
     // Every reviewed preview (including a single candidate) remains binding
@@ -416,15 +570,18 @@ class NavigationController extends ChangeNotifier {
     final reviewed = begin && _mustMatchPreview ? route : null;
     final generation = ++_generation;
     _calculationGeneration = generation;
+    _newGate();
+    announcement = null;
+    announcementId++;
     state = NavigationState.locating;
     message = '正在取得目前位置。';
     _changed();
     try {
       await _shutdown;
       if (!_valid(generation)) return;
-      final current = await location.current();
+      final current = replanOrigin ?? await location.current();
       if (!_valid(generation)) return;
-      if (!current.usable(clock(), rules)) {
+      if (!_usable(current)) {
         throw const NavigationFailure(
           'location_poor',
           '定位暫時不足，請到較開揚位置重試，並開啟精確定位。',
@@ -462,7 +619,7 @@ class NavigationController extends ChangeNotifier {
       if (begin) {
         final latest = await location.current();
         if (!_valid(generation)) return;
-        if (!latest.usable(clock(), rules)) {
+        if (!_usable(latest)) {
           throw const NavigationFailure('location_poor', '定位暫時不足，請重新定位後開始。');
         }
         if (latest.coordinate.distanceTo(current.coordinate) > 30) {
@@ -474,9 +631,11 @@ class NavigationController extends ChangeNotifier {
           destination: place,
           route: found,
         );
-        state = NavigationState.navigating;
-        message = '導航中。';
-        _say(progress!.instruction);
+        // Planning fixes can describe the preview, never a walking direction.
+        _newGate();
+        _rememberPlanning(latest);
+        state = NavigationState.locationPoor;
+        _setHold(NavigationHoldReason.waiting, forceAnnouncement: true);
         await _listen(generation);
         if (!_valid(generation)) return;
         _mustMatchPreview = false;
@@ -520,138 +679,477 @@ class NavigationController extends ChangeNotifier {
     if (destination == null || _calculating || _background || _disposed) {
       return Future<void>.value();
     }
-    if (state == NavigationState.locationPoor) {
-      session = null;
-      _shutdown = _stopLocation();
+    if (state == NavigationState.locationPoor && session != null) {
+      return _retryExisting();
     }
+    if (hasDirection) return Future<void>.value();
+    _replanUsed = false;
     _started = true;
     return _calculate(true);
   }
 
-  Future<void> _listen(int generation) async {
+  void _clearUnmatched() {
+    _unmatchedSince = null;
+    _unmatchedCount = 0;
+    _unmatchedStep = null;
+    _unmatchedIssue = null;
+    _unmatchedFix = null;
+  }
+
+  void _withdraw({bool geometry = true, bool clearUnmatched = true}) {
+    _authorized = false;
+    _firstMatch = null;
+    _firstStep = null;
+    _resetEntranceFixes();
+    if (geometry) progress?.resetEvidence();
+    if (clearUnmatched) _clearUnmatched();
+  }
+
+  void _newGate() {
+    ++_episode;
+    _quietSince = clock();
+    _autoRefreshUsed = false;
+    _permissionLost = false;
+    _withdraw();
+    _epochMono = clock();
+    _epochUTC = wallClock().toUtc();
+    _holdReason = null;
+  }
+
+  Duration _sampleMono(LocationFix f) =>
+      f.receivedAt -
+      Duration(
+        microseconds: (f.ageSeconds * Duration.microsecondsPerSecond).round(),
+      );
+
+  void _rememberPlanning(LocationFix f) {
+    final raw = f.sampledAt;
+    if (raw != null) {
+      if (!raw.isAfter(wallClock().toUtc()) &&
+          (_highUTC == null || raw.isAfter(_highUTC!))) {
+        _highUTC = raw;
+      }
+    } else if (location is SyntheticNavigationClock && f.ageSeconds.isFinite) {
+      final observation = _sampleMono(f);
+      if (_highMono == null || observation > _highMono!) {
+        _highMono = observation;
+      }
+    }
+  }
+
+  NavigationHoldReason? _validateIdentity(LocationFix f) {
+    final raw = f.sampledAt;
+    if (raw != null) {
+      if (raw.isAfter(wallClock().toUtc())) return NavigationHoldReason.stale;
+      if (_highUTC != null && !raw.isAfter(_highUTC!)) {
+        return raw.isAtSameMomentAs(_highUTC!)
+            ? NavigationHoldReason.duplicate
+            : NavigationHoldReason.outOfOrder;
+      }
+      _highUTC = raw;
+      if (_epochUTC != null && !raw.isAfter(_epochUTC!)) {
+        return NavigationHoldReason.stale;
+      }
+    } else {
+      if (location is! SyntheticNavigationClock ||
+          !f.ageSeconds.isFinite ||
+          f.ageSeconds < 0 ||
+          f.receivedAt > clock()) {
+        return NavigationHoldReason.stale;
+      }
+      final time = _sampleMono(f);
+      if (_highMono != null && time <= _highMono!) {
+        return time == _highMono!
+            ? NavigationHoldReason.duplicate
+            : NavigationHoldReason.outOfOrder;
+      }
+      _highMono = time;
+      if (_epochMono != null && time <= _epochMono!) {
+        return NavigationHoldReason.stale;
+      }
+    }
+    if (!_timeFresh(f)) return NavigationHoldReason.stale;
+    if (!_usable(f) || f.accuracy > rules.nearAccuracy) {
+      return NavigationHoldReason.precision;
+    }
+    return null;
+  }
+
+  Future<void> _mode(bool enable, {bool refresh = false}) async {
+    final service = location;
+    if (service is! NavigationRecoveryLocationService) return;
+    if (!refresh && _recoveryRequested == enable) return;
+    _recoveryRequested = enable;
+    try {
+      await (service as NavigationRecoveryLocationService).setRecoveryMode(
+        enable,
+        refresh: refresh,
+      );
+    } catch (_) {
+      // A hardware request is never position evidence. Normal updates continue
+      // if the platform cannot supply a stationary refresh.
+    }
+  }
+
+  Future<void> _retryExisting() async {
+    final generation = _generation;
+    _newGate();
+    _replanUsed = false;
+    // Withdraw the previous cue before awaiting platform work; retain the
+    // original reviewed route, detector lease, familiar recorder and session.
+    fix = null;
+    _setHold(NavigationHoldReason.waiting, forceAnnouncement: true);
+    if (_streamEnded) {
+      await _reopenStream(generation);
+    } else {
+      await _mode(true, refresh: true);
+    }
+  }
+
+  static bool _denied(Object error) {
+    final code = switch (error) {
+      NavigationFailure(:final code) => code,
+      PlatformException(:final code) => code,
+      _ => null,
+    };
+    return code == 'location_denied' || code == 'location_permission_changed';
+  }
+
+  Future<void> _reopenStream(int generation) async {
+    if (!_valid(generation) ||
+        _permissionLost ||
+        _reopeningGeneration == generation) {
+      return;
+    }
+    _reopeningGeneration = generation;
+    try {
+      await _listen(generation, refresh: true);
+    } catch (error) {
+      if (_valid(generation)) {
+        _streamEnded = true;
+        _permissionLost = _denied(error);
+        _setHold(
+          _permissionLost
+              ? NavigationHoldReason.permission
+              : NavigationHoldReason.unavailable,
+        );
+      }
+    } finally {
+      if (_reopeningGeneration == generation) _reopeningGeneration = null;
+    }
+  }
+
+  Future<void> _listen(int generation, {bool refresh = false}) async {
     await _subscription?.cancel();
-    _subscription = location.updates.listen(
+    if (!_valid(generation)) return;
+    _streamEnded = false;
+    final owned = _subscription = location.updates.listen(
       (value) {
-        if (!_valid(generation) || session?.id != generation) {
+        if (!_valid(generation) ||
+            session?.id != generation ||
+            _permissionLost) {
           return;
         }
-        if (fix != null && !fix!.usable(clock(), rules)) {
-          _resetEntranceFixes();
-          progress?.resetEvidence();
-        }
-        fix = value;
         _observeFamiliar(value);
         _update(value);
       },
       onError: (Object e) {
-        if (_valid(generation)) {
-          _familiar?.unavailable(permission: false);
-          fix = null;
-          _resetEntranceFixes();
-          state = NavigationState.locationPoor;
-          _error(e);
-          progress?.resetEvidence();
-          _changed();
-        }
+        if (!_valid(generation)) return;
+        _permissionLost = _denied(e);
+        _familiar?.unavailable(permission: _permissionLost);
+        fix = null;
+        _withdraw();
+        _setHold(
+          _permissionLost
+              ? NavigationHoldReason.permission
+              : NavigationHoldReason.unavailable,
+        );
+        if (!_permissionLost) unawaited(_mode(true));
       },
       onDone: () {
         if (!_valid(generation)) return;
-        _familiar?.unavailable(permission: false);
+        _streamEnded = true;
+        _familiar?.unavailable(permission: _permissionLost);
         fix = null;
-        _poor();
+        _withdraw();
+        _setHold(
+          _permissionLost
+              ? NavigationHoldReason.permission
+              : NavigationHoldReason.unavailable,
+        );
       },
     );
     await location.start();
     if (!_valid(generation)) {
-      await _stopLocation();
+      // An older start may complete after a different trip acquired GPS.
+      // Only release hardware if that later acquisition does not own it.
+      if (_subscription == null || identical(_subscription, owned)) {
+        await _stopLocation();
+      }
       return;
     }
+    if (!_authorized && !_permissionLost) await _mode(true, refresh: refresh);
+    if (!_valid(generation)) return;
     await location.keepAwake(true);
     if (!_valid(generation)) {
-      await location.keepAwake(false);
+      if (_subscription == null || identical(_subscription, owned)) {
+        await location.keepAwake(false);
+      }
       return;
     }
     _staleTimer?.cancel();
-    _staleTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+    _staleTimer = _periodicTimer(const Duration(seconds: 1), (_) {
       if (!_valid(generation)) return;
       _familiar?.tick(clock());
-      if (fix != null && !fix!.usable(clock(), rules)) {
-        _poor();
+      final current = fix;
+      if (current != null && !_timeFresh(current)) {
+        fix = null;
+        _withdraw();
+        _setHold(NavigationHoldReason.stale);
+        if (!_permissionLost) unawaited(_mode(true));
+      }
+      // Exactly one additional acquisition attempt if the source is silent.
+      // Merely redelivering cached data does not reset the watchdog.
+      if (state == NavigationState.locationPoor &&
+          !_permissionLost &&
+          session?.id == generation) {
+        final since = _quietSince ??= clock();
+        final quiet = clock() - since;
+        if (quiet >= _silentRefresh && !_autoRefreshUsed) {
+          _autoRefreshUsed = true;
+          if (_streamEnded) {
+            unawaited(_reopenStream(generation));
+          } else {
+            unawaited(_mode(true, refresh: true));
+          }
+        }
+        if (quiet >= _silentRefresh * 2 &&
+            _holdReason != NavigationHoldReason.unavailable) {
+          _setHold(NavigationHoldReason.unavailable);
+        }
       }
     });
   }
 
-  void _poor({bool resetEvidence = true}) {
-    _resetEntranceFixes();
-    if (resetEvidence) progress?.resetEvidence();
-    if (state != NavigationState.locationPoor) {
-      state = NavigationState.locationPoor;
-      message = '定位暫時不足，無法提供下一步。';
+  Duration? _lastHoldSpeech;
+  void _setHold(NavigationHoldReason reason, {bool forceAnnouncement = false}) {
+    _quietSince ??= clock();
+    final wasGuiding =
+        state == NavigationState.navigating || state == NavigationState.nearby;
+    final previous = _holdReason;
+    state = NavigationState.locationPoor;
+    _holdReason = reason;
+    message = _reasonText(reason, AppLanguage.chinese);
+    final now = clock();
+    if (forceAnnouncement ||
+        wasGuiding ||
+        (previous != reason &&
+            (reason == NavigationHoldReason.triedReplan ||
+                reason == NavigationHoldReason.permission ||
+                _lastHoldSpeech == null ||
+                (now - _lastHoldSpeech! >= const Duration(seconds: 8))))) {
+      _lastHoldSpeech = now;
       _say(message);
-      _changed();
     }
+    _changed();
+  }
+
+  /// The evidence has to consistently disagree in the same way. An ambiguous
+  /// projection, stale/duplicate timestamp or imprecise fix cannot buy a replan.
+  bool _qualifiesForReplan(
+    RouteMatchIssue? issue,
+    LocationFix f, {
+    int? pendingStep,
+  }) {
+    if (!(issue == RouteMatchIssue.offRoute ||
+        issue == RouteMatchIssue.outsideCorridor ||
+        issue == RouteMatchIssue.outsideProgressWindow ||
+        issue == RouteMatchIssue.progressJump ||
+        issue == RouteMatchIssue.pendingTurn)) {
+      _clearUnmatched();
+      return false;
+    }
+    final last = _unmatchedFix;
+    final now = f.sampledAt != null
+        ? Duration(microseconds: f.sampledAt!.microsecondsSinceEpoch)
+        : _sampleMono(f);
+    final lastTime = last == null
+        ? null
+        : (last.sampledAt == null
+              ? _sampleMono(last)
+              : Duration(microseconds: last.sampledAt!.microsecondsSinceEpoch));
+    if (last == null ||
+        lastTime == null ||
+        issue != _unmatchedIssue ||
+        pendingStep != _unmatchedStep ||
+        now - lastTime > rules.maxAge ||
+        (now - lastTime).isNegative ||
+        last.coordinate.distanceTo(f.coordinate) >
+            last.accuracy +
+                f.accuracy +
+                (now - lastTime).inMilliseconds / 1000 * 3) {
+      _clearUnmatched();
+      _unmatchedSince = now;
+      _unmatchedIssue = issue;
+      _unmatchedStep = pendingStep;
+    }
+    _unmatchedFix = f;
+    ++_unmatchedCount;
+    return _unmatchedCount >= 3 &&
+        now - _unmatchedSince! >= rules.deviationTime;
+  }
+
+  bool _mutuallyConsistent(LocationFix? first, LocationFix second) {
+    if (first == null ||
+        !_usable(first) ||
+        !_usable(second) ||
+        (first.sampledAt == null) != (second.sampledAt == null)) {
+      return false;
+    }
+    final elapsed = first.sampledAt != null
+        ? second.sampledAt!.difference(first.sampledAt!)
+        : _sampleMono(second) - _sampleMono(first);
+    return elapsed > Duration.zero &&
+        elapsed <= rules.maxAge &&
+        first.coordinate.distanceTo(second.coordinate) <=
+            first.accuracy +
+                second.accuracy +
+                elapsed.inMilliseconds / 1000 * 3;
   }
 
   void _update(LocationFix value) {
-    // The first fix can arrive during location.start(), before _calculate returns.
     if (state != NavigationState.navigating &&
-        state != NavigationState.nearby &&
-        state != NavigationState.locationPoor) {
+            state != NavigationState.nearby &&
+            state != NavigationState.locationPoor ||
+        progress == null) {
       return;
     }
-    if (!value.usable(clock(), rules)) {
-      _poor();
+    if (fix case final last? when !_timeFresh(last)) {
+      _withdraw();
+    }
+    if (_permissionLost) return;
+    final invalid = _validateIdentity(value);
+    if (invalid == null ||
+        (invalid == NavigationHoldReason.precision && _timeFresh(value))) {
+      _quietSince = clock();
+      _autoRefreshUsed = false;
+    }
+    if (invalid != null) {
+      // A new receipt of old data cannot replace the previously displayed
+      // accuracy, renew its lease, or build a new route/entrance vote.
+      if (invalid == NavigationHoldReason.precision && _timeFresh(value)) {
+        fix = value;
+      } else if (invalid == NavigationHoldReason.stale) {
+        fix = null;
+      }
+      _withdraw();
+      final timedOut =
+          _quietSince != null && clock() - _quietSince! >= _silentRefresh * 2;
+      _setHold(timedOut ? NavigationHoldReason.unavailable : invalid);
+      unawaited(_mode(true));
       return;
     }
-    final update = progress!.update(value, clock());
-    if (update.deviated) {
-      unawaited(_reroute());
+    fix = value;
+    final tracker = progress!;
+    final update = tracker.update(value, clock());
+    final issue = update.issue;
+    if (update.uncertain || issue != null) {
+      final replan = _qualifiesForReplan(
+        issue,
+        value,
+        pendingStep: update.pendingStepIndex,
+      );
+      _withdraw(geometry: false, clearUnmatched: false);
+      if (issue == RouteMatchIssue.pendingTurn &&
+          update.pendingStepIndex != null) {
+        _firstMatch = value;
+        _firstStep = update.pendingStepIndex;
+      }
+      final reason = switch (issue) {
+        RouteMatchIssue.duplicate => NavigationHoldReason.duplicate,
+        RouteMatchIssue.outOfOrder => NavigationHoldReason.outOfOrder,
+        RouteMatchIssue.precision => NavigationHoldReason.precision,
+        RouteMatchIssue.ambiguous => NavigationHoldReason.ambiguous,
+        RouteMatchIssue.progressJump || RouteMatchIssue.outsideProgressWindow =>
+          NavigationHoldReason.outsideProgress,
+        RouteMatchIssue.pendingTurn => NavigationHoldReason.pendingTurn,
+        _ => NavigationHoldReason.offLine,
+      };
+      _setHold(
+        _replanUsed && replan ? NavigationHoldReason.triedReplan : reason,
+      );
+      unawaited(_mode(true));
+      if (replan && !_replanUsed) unawaited(_reroute(value));
       return;
     }
-    if (update.uncertain) {
-      _poor(resetEvidence: false);
-      return;
-    }
-    _previousWalkingFix = _lastWalkingFix;
-    _lastWalkingFix = value;
+    _clearUnmatched();
     final wasNearby = state == NavigationState.nearby;
-    final recovering = state == NavigationState.locationPoor;
+    if (wasNearby && !update.nearby) {
+      _withdraw();
+      _setHold(NavigationHoldReason.waiting);
+      unawaited(_mode(true));
+      return;
+    }
+    final recovering = !_authorized;
+    if (recovering) {
+      final first = _firstMatch;
+      if (!_mutuallyConsistent(first, value) ||
+          _firstStep != tracker.stepIndex) {
+        _firstMatch = value;
+        _firstStep = tracker.stepIndex;
+        _setHold(NavigationHoldReason.firstMatch);
+        unawaited(_mode(true));
+        return;
+      }
+      _previousWalkingFix = first;
+      _firstMatch = null;
+      _firstStep = null;
+      _authorized = true;
+      _quietSince = null;
+      _replanUsed = false;
+      _holdReason = null;
+      unawaited(_mode(false));
+    } else {
+      _previousWalkingFix = _lastWalkingFix;
+    }
+    _lastWalkingFix = value;
     state = update.nearby ? NavigationState.nearby : NavigationState.navigating;
     message = update.nearby ? '已接近目的地，請確認入口。' : '導航中。';
-    if (wasNearby && !update.nearby) {
-      _poor();
-      return;
-    }
     if (!wasNearby && update.message != null) {
       _say(update.message!);
     } else if (recovering) {
-      _say('已恢復路線指示。${nextInstruction()}');
+      _say(nextInstruction());
     }
     _changed();
   }
 
-  Future<void> _reroute() async {
-    if (_lastRecalculation != null &&
-        clock() - _lastRecalculation! < rules.recalculateCooldown) {
-      _poor(resetEvidence: false);
+  Future<void> _reroute(LocationFix origin) async {
+    if (_replanUsed ||
+        _calculating ||
+        !_usable(origin) ||
+        (_lastRecalculation != null &&
+            clock() - _lastRecalculation! < rules.recalculateCooldown)) {
       return;
     }
+    _replanUsed = true;
     _lastRecalculation = clock();
+    _newGate();
     final generation = ++_generation;
     state = NavigationState.rerouting;
     _say('可能已偏離路線，正在重新計算。');
-    _changed();
     session = null;
+    _changed();
     _shutdown = _stopLocation();
     await _shutdown;
     if (!_valid(generation)) return;
-    await _calculate(true);
+    await _calculate(true, replanOrigin: origin);
   }
 
   bool get canConfirmEntrance =>
       state == NavigationState.nearby &&
       session != null &&
-      fix?.usable(clock(), rules) == true;
+      hasDirection &&
+      entranceFixes.length == 2;
 
   String nextInstruction({AppLanguage language = AppLanguage.chinese}) {
     if (!hasDirection) {
@@ -673,8 +1171,9 @@ class NavigationController extends ChangeNotifier {
 
   Future<String> currentPosition() async {
     final generation = _generation;
+    final episode = _episode;
     final current = fix;
-    if (current == null || !current.usable(clock(), rules)) {
+    if (current == null || !hasCurrentPosition) {
       return '定位暫時不足，無法確認目前位置。';
     }
     String? address;
@@ -688,15 +1187,16 @@ class NavigationController extends ChangeNotifier {
     if (!_valid(generation) ||
         state == NavigationState.paused ||
         state == NavigationState.failed ||
-        fix == null ||
-        !current.usable(clock(), rules)) {
+        episode != _episode ||
+        !identical(fix, current) ||
+        !_usable(current)) {
       return '定位已變更或導航已暫停，請重新查詢目前位置。';
     }
-    return '${address == null || address.trim().isEmpty ? '已取得目前位置' : address}。定位誤差約 ${current.accuracy.round()} 米。${progress == null || state == NavigationState.locationPoor || !detailedGuidance ? '' : '路線剩餘約 ${progress!.remaining.round()} 米。'}';
+    return '${address == null || address.trim().isEmpty ? '已取得目前位置' : address}。定位誤差約 ${current.accuracy.round()} 米。${progress == null || !hasDirection || !detailedGuidance ? '' : '路線剩餘約 ${progress!.remaining.round()} 米。'}';
   }
 
   Future<void> pause({bool background = false}) async {
-    _resetEntranceFixes();
+    _newGate();
     ++_generation;
     _background = background;
     _calculationGeneration = null;
@@ -739,6 +1239,7 @@ class NavigationController extends ChangeNotifier {
     // If GPS stops for pause, background, failure or reroute, do not bridge
     // the unobserved segment. It can only be reviewed/saved as a draft.
     _familiar?.unavailable(permission: false);
+    _recoveryRequested = false; // native stop releases this temporary mode
     _staleTimer?.cancel();
     _staleTimer = null;
     final subscription = _subscription;

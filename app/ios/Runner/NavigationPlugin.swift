@@ -36,6 +36,17 @@ final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLL
   private let events: FlutterEventChannel
   private let manager: CLLocationManager
   private let locationServicesEnabled: () -> Bool
+  private let isForeground: () -> Bool
+  private let scheduleRecoveryExpiry: (DispatchWorkItem) -> Void
+  private let scheduleFixExpiry: (DispatchWorkItem) -> Void
+  private var fixCycle: UInt = 0
+  private var fixSession: String?
+  private var ordinarySession: String?
+  private var recoveryExpiry: DispatchWorkItem?
+  private var recoveryCycle: UInt = 0
+  private var recoveryRefreshUsed = false
+  private var recoveryExpired = false
+  private var ordinaryPaused = false
   private let geocoder = CLGeocoder()
   private var sink: FlutterEventSink?
   private var search: MKLocalSearch?
@@ -100,9 +111,19 @@ final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLL
 
   init(messenger: FlutterBinaryMessenger,
        locationManager: CLLocationManager = CLLocationManager(),
-       locationServicesEnabled: @escaping () -> Bool = { CLLocationManager.locationServicesEnabled() }) {
+       locationServicesEnabled: @escaping () -> Bool = { CLLocationManager.locationServicesEnabled() },
+       isForeground: @escaping () -> Bool = { UIApplication.shared.applicationState == .active },
+       scheduleRecoveryExpiry: @escaping (DispatchWorkItem) -> Void = {
+         DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: $0)
+       },
+       scheduleFixExpiry: @escaping (DispatchWorkItem) -> Void = {
+         DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: $0)
+       }) {
     manager = locationManager
     self.locationServicesEnabled = locationServicesEnabled
+    self.isForeground = isForeground
+    self.scheduleRecoveryExpiry = scheduleRecoveryExpiry
+    self.scheduleFixExpiry = scheduleFixExpiry
     channel = FlutterMethodChannel(name: "hk.pathguide/navigation", binaryMessenger: messenger)
     events = FlutterEventChannel(name: "hk.pathguide/navigation/location", binaryMessenger: messenger)
     super.init()
@@ -120,7 +141,15 @@ final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLL
                        withId: "hk.pathguide/outdoor-recording/map")
     registrar.register(NavigationMapFactory { [weak plugin] map in plugin?.map = map }, withId: "hk.pathguide/navigation/map")
   }
-  deinit { NotificationCenter.default.removeObserver(self) }
+  deinit {
+    NotificationCenter.default.removeObserver(self)
+    recoveryExpiry?.cancel()
+    fixTimeout?.cancel()
+    manager.stopUpdatingLocation()
+    manager.distanceFilter = 2
+    manager.pausesLocationUpdatesAutomatically = true
+    manager.delegate = nil
+  }
   func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? { sink = events; return nil }
   func onCancel(withArguments arguments: Any?) -> FlutterError? { sink = nil; stop(); return nil }
   private func error(_ code: String, _ text: String) -> FlutterError { FlutterError(code: code, message: text, details: nil) }
@@ -156,10 +185,13 @@ final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLL
   }
   private func stop() {
     finishHeading()
+    clearOrdinaryRecovery()
+    ordinarySession = nil; ordinaryPaused = false
     tracking = false; awaitingTrackAuthorization = false; recordedTracking = false
     manager.stopUpdatingLocation()
     manager.distanceFilter = 2
     manager.pausesLocationUpdatesAutomatically = true
+    fixCycle &+= 1; fixSession = nil
     fixTimeout?.cancel(); fixTimeout = nil
     let reply = fixReply; fixReply = nil; reply?(error("cancelled", "已停止定位。")); awake(false)
   }
@@ -202,12 +234,30 @@ final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLL
     case "currentLocation":
       guard fixReply == nil else { result(error("busy", "正在定位，請稍候。")); return }
       guard locationServicesEnabled() else { result(error("location_disabled", "請先在系統設定開啟定位服務。")); return }
+      if args["fixSession"] is String, !isForeground() {
+        result(error("cancelled", "請返回導航畫面再取得新定位。")); return
+      }
+      fixCycle &+= 1
+      let cycle = fixCycle
+      fixSession = args["fixSession"] as? String
+      // A one-shot ordinary Apple request also needs a stationary sample.
+      // Its existing 15-second deadline restores the standard policy.
+      if fixSession != nil && !tracking {
+        manager.distanceFilter = kCLDistanceFilterNone
+        manager.pausesLocationUpdatesAutomatically = false
+      }
       fixReply = result
-      let timeout = DispatchWorkItem { [weak self] in self?.finishFix(nil, failure: self?.error("location_poor", "未能取得精確位置，請到開揚位置重試。")) }
-      fixTimeout = timeout; DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: timeout)
+      let timeout = DispatchWorkItem { [weak self] in
+        guard let self, self.fixCycle == cycle, self.fixReply != nil else { return }
+        self.finishFix(nil, failure: self.error("location_poor", "未能取得精確位置，請到開揚位置重試。"))
+      }
+      fixTimeout = timeout; scheduleFixExpiry(timeout)
       if manager.authorizationStatus == .notDetermined { manager.requestWhenInUseAuthorization() } else { requestFix() }
     case "startLocation":
       let recorded = args["recordedTrack"] as? Bool == true
+      if !recorded, args["navigationSession"] is String, !isForeground() {
+        result(error("cancelled", "請返回導航畫面再取得新定位。")); return
+      }
       if recorded && manager.authorizationStatus == .notDetermined {
         configureTracking(recorded: true)
         awaitingTrackAuthorization = true
@@ -216,9 +266,26 @@ final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLL
         return
       }
       guard authorized && manager.accuracyAuthorization == .fullAccuracy else { result(error("location_denied", "請開啟使用 App 期間的精確定位。")); return }
-      configureTracking(recorded: recorded)
+      configureTracking(recorded: recorded, session: args["navigationSession"] as? String)
       manager.startUpdatingLocation(); result(nil)
-    case "stopLocation": stop(); result(nil)
+    case "setLocationRecovery":
+      setOrdinaryRecovery(session: args["navigationSession"] as? String,
+                          enabled: args["enabled"] as? Bool == true,
+                          refresh: args["refresh"] as? Bool == true)
+      result(nil)
+    case "stopLocation":
+      // A delayed command belonging to the old Dart controller cannot stop a
+      // new ordinary or recorded session. Legacy/one-shot callers have no token.
+      let trackingToken = args["navigationSession"] as? String
+      let oneShotToken = args["fixSession"] as? String
+      if let token = trackingToken, token == ordinarySession {
+        stop()
+      } else if let token = oneShotToken, token == fixSession, fixReply != nil {
+        finishFix(nil, failure: error("cancelled", "已停止定位。"))
+      } else if trackingToken == nil && oneShotToken == nil {
+        stop()
+      }
+      result(nil)
     case "keepAwake": awake(args["enabled"] as? Bool == true); result(nil)
     case "address":
       guard let c = coordinate(args["coordinate"]) else { result(nil); return }
@@ -250,8 +317,53 @@ final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLL
       return place
     }
   }
-  private func configureTracking(recorded: Bool) {
+  private func clearOrdinaryRecovery() {
+    recoveryCycle &+= 1
+    recoveryExpiry?.cancel(); recoveryExpiry = nil
+    recoveryExpired = false; recoveryRefreshUsed = false
+  }
+  private func applyOrdinaryPolicy() {
+    manager.distanceFilter = 2
+    manager.pausesLocationUpdatesAutomatically = true
+  }
+  private func renewOrdinaryReceiverIfNeeded() {
+    guard recoveryExpiry != nil, !recoveryRefreshUsed, tracking, !recordedTracking, !awaitingTrackAuthorization,
+          ordinarySession != nil, isForeground(), authorized, manager.accuracyAuthorization == .fullAccuracy else { return }
+    // Reuse the same delegate and event sink. Core Location can deliver a
+    // cached fix afterwards: never turn this restart into position evidence.
+    recoveryRefreshUsed = true
+    manager.stopUpdatingLocation()
+    manager.startUpdatingLocation()
+  }
+  private func setOrdinaryRecovery(session: String?, enabled: Bool, refresh: Bool) {
+    guard let token = session, token == ordinarySession, tracking, !recordedTracking, !awaitingTrackAuthorization else { return }
+    guard enabled, isForeground(), authorized, manager.accuracyAuthorization == .fullAccuracy else {
+      clearOrdinaryRecovery(); applyOrdinaryPolicy(); return
+    }
+    if recoveryExpiry == nil {
+      // Periodic wait ticks cannot re-arm an expired window. A deliberate new
+      // retry may open a new window; repeated refresh calls cannot extend it.
+      guard !recoveryExpired || refresh else { return }
+      clearOrdinaryRecovery()
+      let cycle = recoveryCycle
+      manager.distanceFilter = kCLDistanceFilterNone
+      manager.pausesLocationUpdatesAutomatically = false
+      let expiry = DispatchWorkItem { [weak self] in
+        guard let self, self.ordinarySession == token, self.recoveryCycle == cycle,
+              self.tracking, !self.recordedTracking else { return }
+        self.clearOrdinaryRecovery(); self.recoveryExpired = true; self.applyOrdinaryPolicy()
+      }
+      recoveryExpiry = expiry
+      scheduleRecoveryExpiry(expiry)
+    }
+    if refresh || ordinaryPaused { renewOrdinaryReceiverIfNeeded() }
+  }
+  private func configureTracking(recorded: Bool, session: String? = nil) {
+    clearOrdinaryRecovery()
+    ordinarySession = recorded ? nil : session
+    ordinaryPaused = false
     recordedTracking = recorded
+    awaitingTrackAuthorization = false
     tracking = true
     manager.distanceFilter = recorded ? kCLDistanceFilterNone : 2
     manager.pausesLocationUpdatesAutomatically = !recorded
@@ -273,8 +385,20 @@ final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLL
       }
     }
     if tracking && (!authorized || manager.accuracyAuthorization != .fullAccuracy) {
-      sink?(error(authorized ? (recordedTracking ? "location_permission_changed" : "location_poor") : "location_denied", "定位權限已變更，請重新開啟精確定位後繼續。"))
-      stop()
+      let preciseChange = recordedTracking || ordinarySession != nil ? "location_permission_changed" : "location_poor"
+      stopForPermission(error(authorized ? preciseChange : "location_denied", "定位權限已變更，請重新開啟精確定位後繼續。"))
+    }
+  }
+  private func stopForPermission(_ failure: FlutterError) {
+    let currentSink = sink
+    let closeOrdinary = ordinarySession != nil
+    currentSink?(failure)
+    stop()
+    if closeOrdinary {
+      // Tell Flutter this receiver was released, not merely temporarily
+      // unavailable. A user retry may subscribe anew after restoring access.
+      sink = nil
+      currentSink?(FlutterEndOfEventStream)
     }
   }
   private func data(_ location: CLLocation) -> [String: Any] {
@@ -293,23 +417,47 @@ final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLL
     positionPin?.coordinate = location.coordinate
   }
   private func finishFix(_ location: CLLocation?, failure: FlutterError? = nil) {
+    fixCycle &+= 1; fixSession = nil
     fixTimeout?.cancel(); fixTimeout = nil; let reply = fixReply; fixReply = nil
-    if !tracking { manager.stopUpdatingLocation() }
+    if !tracking { manager.stopUpdatingLocation(); applyOrdinaryPolicy() }
     if let location { reply?(data(location)) }
     else { reply?(failure ?? error("location_poor", "定位暫時不足。")) }
   }
   func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-    guard let latest = locations.last else { return }
+    guard (tracking || fixReply != nil), authorized, manager.accuracyAuthorization == .fullAccuracy, let latest = locations.last else { return }
     lastLocation = latest; updateMap(latest)
-    if fixReply != nil && latest.horizontalAccuracy >= 0 && latest.horizontalAccuracy <= 25 && abs(latest.timestamp.timeIntervalSinceNow) <= 10 { finishFix(latest) }
-    if tracking && !awaitingTrackAuthorization && authorized { sink?(data(latest)) }
+    if fixReply != nil && latest.horizontalAccuracy >= 0 && latest.horizontalAccuracy <= 25 {
+      let age = -latest.timestamp.timeIntervalSinceNow
+      if fixSession != nil ? (0...10).contains(age) : abs(age) <= 10 { finishFix(latest) }
+    }
+    if tracking && !awaitingTrackAuthorization {
+      if !recordedTracking { ordinaryPaused = false }
+      // Preserve acquisition timestamps and delivery order. A single iOS
+      // callback can contain two real stationary samples or two copies of one.
+      // The controller rejects duplicate, stale and out-of-order evidence.
+      if ordinarySession != nil {
+        for sample in locations { sink?(data(sample)) }
+      } else {
+        sink?(data(latest))
+      }
+    }
+  }
+  func locationManagerDidPauseLocationUpdates(_ manager: CLLocationManager) {
+    guard tracking, !recordedTracking, !awaitingTrackAuthorization, ordinarySession != nil,
+          !ordinaryPaused, isForeground(), authorized, manager.accuracyAuthorization == .fullAccuracy else { return }
+    ordinaryPaused = true
+    sink?(error("location_paused", "系統暫停提供新定位，方向提示已暫停。"))
+    renewOrdinaryReceiverIfNeeded()
+  }
+  func locationManagerDidResumeLocationUpdates(_ manager: CLLocationManager) {
+    // Resume denotes receiver state, never two fresh matching locations.
+    ordinaryPaused = false
   }
   func locationManager(_ manager: CLLocationManager, didFailWithError failure: Error) {
     let code = (failure as? CLError)?.code
     if code == .locationUnknown { return }
-    if tracking && recordedTracking && code == .denied {
-      sink?(error("location_denied", "定位服務已停止，請檢查系統設定。"))
-      stop()
+    if tracking && code == .denied {
+      stopForPermission(error("location_denied", "定位服務已停止，請檢查系統設定。"))
       return
     }
     finishFix(nil, failure: error("location_poor", "定位暫時不可用，請檢查權限或重試。"))

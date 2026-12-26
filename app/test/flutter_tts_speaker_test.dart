@@ -138,6 +138,24 @@ void main() {
       expect(calls.where((c) => c.method == 'speak'), isEmpty);
     },
   );
+  test('G68 audio session setup outlasts position authorization; no native submission or submit callback', () async {
+    final speaker = FlutterTtsSpeaker(cantoneseOnly: true);
+    await speaker.initialize();
+    sharedGate = Completer<void>();
+    var permitted = true, submissions = 0;
+    final speech = speaker.speakIfCurrent(
+      '已失效的導航測試方向',
+      isCurrent: () => permitted,
+      onSubmit: () => submissions++,
+    );
+    await Future<void>.delayed(Duration.zero);
+    permitted =
+        false; // No explicit stop, simulating expiry before timer callback.
+    sharedGate!.complete();
+    await speech;
+    expect(submissions, 0);
+    expect(calls.where((c) => c.method == 'speak'), isEmpty);
+  });
   test(
     'Cantonese-only scene output never silently falls back to Mandarin',
     () async {

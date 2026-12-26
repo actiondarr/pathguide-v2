@@ -178,6 +178,18 @@ class _NavigationPageState extends State<NavigationPage>
   int _backendGeneration = 0;
   Place? _announcedTrip;
   String? _pendingStartSpeech;
+  String? _liveStartPrefix;
+  int? _liveStartReceipt;
+  bool Function()? _liveStartProof;
+  // The app checks this at the last moment as well as when queuing. Native
+  // voice setup can finish after a fix expires, even before the next timer.
+  bool Function()? _navigationOutputCurrent;
+  bool Function()? _locationCueCurrent;
+  bool get _canRepeatCue =>
+      !_blocked &&
+      !_stationaryScene &&
+      _nav.hasDirection &&
+      (_nav.state != NavigationState.nearby || _nav.canConfirmEntrance);
   bool _foreground = true, _listening = false;
   bool _confirmingEnd = false;
   MallPlan? _indoor;
@@ -288,9 +300,13 @@ class _NavigationPageState extends State<NavigationPage>
     if (!mounted ||
         target == null ||
         !identical(target, _target) ||
-        _nav.state != NavigationState.navigating) {
+        !_nav.walkingTask ||
+        _nav.session == null ||
+        !identical(_nav.session!.destination, _via)) {
       return;
     }
+    // A started session records a recently used destination, not a verified
+    // physical position. Directions still need two new matching samples.
     await widget.settings.rememberLinkedDestination(
       _linkedKey(target),
       favorite: false,
@@ -390,10 +406,10 @@ class _NavigationPageState extends State<NavigationPage>
         (previous != null && latest != null && !latest.isAfter(previous))) {
       return false;
     }
-    final now = _nav.clock(), rules = _nav.rules;
+    final rules = _nav.rules;
     return samples.every(
       (sample) =>
-          sample.usable(now, rules) &&
+          _nav.isCurrentPositionEvidence(sample) &&
           sample.accuracy > 0 &&
           sample.accuracy <= rules.linkedEntranceAccuracy &&
           sample.coordinate.distanceTo(gate.coordinate) <=
@@ -492,6 +508,7 @@ class _NavigationPageState extends State<NavigationPage>
           _arrivalRetry = true;
           _arrivalNotified = false;
         });
+        _withdrawStaleCue();
         _arrivalEvents.value++;
       });
     }
@@ -507,7 +524,11 @@ class _NavigationPageState extends State<NavigationPage>
       return;
     }
     _arrivalNotified = true;
-    if (!context.needsLiveRegion) unawaited(_say(_arrivalWords(offer)));
+    if (!context.needsLiveRegion) {
+      unawaited(
+        _say(_arrivalWords(offer), proof: () => _readyForArrival(offer)),
+      );
+    }
   }
 
   Future<void> _chooseArrivalShop(RecordedMallArrival offered) async {
@@ -1049,8 +1070,22 @@ class _NavigationPageState extends State<NavigationPage>
     if (mounted) setState(() {});
   }
 
+  void _withdrawStaleCue() {
+    // Losing a position/route witness withdraws an already queued or playing
+    // direction. Do not stop a healthy camera, detector or unrelated speech.
+    final oldCue = _locationCueCurrent;
+    if (oldCue != null && !oldCue()) {
+      _locationCueCurrent = null;
+      _navigationOutputCurrent = null;
+      _pendingStartSpeech = null;
+      ++_outputGeneration;
+      unawaited(_voiceOutput.stopOwned(SpeechChannel.navigation));
+    }
+  }
+
   void _changed() {
     if (!mounted) return;
+    _withdrawStaleCue();
     final selected = _nav.destination != null;
     if (_previouslySelected && !selected && !widget.returnNavigation) {
       // The old preview may have been scrolled down to its final controls.
@@ -1114,12 +1149,53 @@ class _NavigationPageState extends State<NavigationPage>
       _lastAnnouncement = _nav.announcementId;
       final text = _nav.announcement;
       if (text == null) {
-        unawaited(_stop());
+        ++_outputGeneration;
+        _locationCueCurrent = null;
+        _navigationOutputCurrent = null;
+        _pendingStartSpeech = null;
+        unawaited(_voiceOutput.stopOwned(SpeechChannel.navigation));
       } else if (!_blocked) {
+        final arrival = _nav.canConfirmEntrance;
+        final guiding = _nav.hasDirection;
+        final session = _nav.session;
+        final receipt = _lastAnnouncement;
+        final inGuide = _nav.hasTask;
+        final hold = _nav.holdTextFor(AppLanguage.chinese);
+        final holdReason = _nav.holdReason;
+        // The user has selected a destination, even while movement is unsafe.
+        // Confirm that identity once without granting permission to move.
+        final checkingPosition =
+            !guiding &&
+            inGuide &&
+            session != null &&
+            hold == text &&
+            _nav.state == NavigationState.locationPoor;
+        bool sameReceipt() =>
+            identical(session, _nav.session) && receipt == _nav.announcementId;
+        final translated = hold == text
+            ? _nav.holdTextFor(widget.settings.language) ?? text
+            : guiding && _nav.nextInstruction() == text
+            ? _nav.nextInstruction(language: widget.settings.language)
+            : guiding && _nav.progress?.turnPrompt == text
+            ? _nav.progress?.turnPromptFor(widget.settings.language) ?? text
+            : text;
         unawaited(
           _say(
-            _nav.canConfirmEntrance ? _entrancePrompt(text) : text,
-            startCue: _nav.hasDirection,
+            arrival ? _entrancePrompt(translated) : translated,
+            startCue: guiding || checkingPosition,
+            proof: guiding
+                ? () =>
+                      sameReceipt() &&
+                      (arrival ? _nav.canConfirmEntrance : _nav.hasDirection)
+                : checkingPosition
+                ? () =>
+                      sameReceipt() &&
+                      _nav.hasTask &&
+                      _nav.state == NavigationState.locationPoor &&
+                      !_nav.hasDirection &&
+                      holdReason == _nav.holdReason
+                : null,
+            visibleLiveCue: inGuide,
           ),
         );
       }
@@ -1130,10 +1206,22 @@ class _NavigationPageState extends State<NavigationPage>
 
   Future<void> _stop() async {
     ++_outputGeneration;
+    _locationCueCurrent = null;
+    _navigationOutputCurrent = null;
+    _pendingStartSpeech = null;
     await _voiceOutput.stop();
   }
 
-  Future<void> _say(String text, {bool startCue = false}) async {
+  Future<void> _say(
+    String text, {
+    bool startCue = false,
+    bool Function()? proof,
+    bool visibleLiveCue = false,
+  }) async {
+    if (!mounted || _blocked || proof?.call() == false) return;
+    // Without announcement support the visible guidance is a live region.
+    // Do not also queue an unsupported system announcement (or parallel TTS).
+    final useLiveRegion = visibleLiveCue && context.needsLiveRegion;
     final trip = _nav.destination;
     if (startCue && trip != null && !identical(_announcedTrip, trip)) {
       final target = _target;
@@ -1141,32 +1229,46 @@ class _NavigationPageState extends State<NavigationPage>
           ? trip.name
           : '${target.shop.name} · ${target.map.name}';
       final floor = target?.map.floors[target.shop.floorId]?.label;
-      text =
-          '${navigationStartText(label, floor: floor, language: widget.settings.language)} ${appText(text, widget.settings.language)}';
+      final prefix = navigationStartText(
+        label,
+        floor: floor,
+        language: widget.settings.language,
+      );
+      if (useLiveRegion) {
+        // The first current task card includes the destination and, when
+        // unverified, the waiting message, never an old movement instruction.
+        // Don't submit a competing announcement on an unsupported platform.
+        _liveStartPrefix = prefix;
+        _liveStartReceipt = _nav.announcementId;
+        _liveStartProof = proof;
+        _announcedTrip = trip;
+        return;
+      }
+      text = '$prefix ${appText(text, widget.settings.language)}';
       _pendingStartSpeech = text;
     } else {
       _pendingStartSpeech = null;
     }
+    if (useLiveRegion) return;
     _feedback.queue(_pendingStartSpeech == text ? text : context.tr(text));
     final generation = ++_outputGeneration;
-    final requiresFix =
-        _nav.state == NavigationState.navigating ||
-        _nav.state == NavigationState.nearby;
-    await _voiceOutput.speakNavigation(
-      text,
-      isCurrent: () =>
-          mounted &&
-          !_blocked &&
-          generation == _outputGeneration &&
-          (!requiresFix ||
-              (_nav.hasDirection && identical(trip, _nav.destination))),
-    );
+    bool current() =>
+        mounted &&
+        !_blocked &&
+        generation == _outputGeneration &&
+        (proof?.call() ?? true);
+    _locationCueCurrent = proof;
+    _navigationOutputCurrent = current;
+    await _voiceOutput.speakNavigation(text, isCurrent: current);
     if (mounted) _announceCameraNotice();
   }
 
   Future<void> _outputSpeak(String text) async {
     if (!mounted || _blocked) return;
     final generation = _backendGeneration;
+    final navigationCurrent = _voiceOutput.owner == SpeechChannel.navigation
+        ? _navigationOutputCurrent
+        : null;
     final trip = _nav.destination;
     final start =
         _voiceOutput.owner == SpeechChannel.navigation &&
@@ -1175,8 +1277,11 @@ class _NavigationPageState extends State<NavigationPage>
     bool current() =>
         mounted &&
         generation == _backendGeneration &&
+        (navigationCurrent?.call() ?? true) &&
         !_blocked &&
-        (!start || (identical(trip, _nav.destination) && _nav.hasDirection));
+        // A starting prefix names the selected destination, not a verified
+        // position. The per-utterance proof above governs movement cues.
+        (!start || (identical(trip, _nav.destination) && _nav.hasTask));
     void submitted(bool voiceOver) {
       if (start) _announcedTrip = trip;
       _feedback.submitted(text, voiceOver: voiceOver);
@@ -1215,8 +1320,16 @@ class _NavigationPageState extends State<NavigationPage>
           }
         }
         if (!current()) return;
-        submitted(false);
-        await _speaker.speak(text);
+        if (tts is FlutterTtsSpeaker && navigationCurrent != null) {
+          await tts.speakIfCurrent(
+            text,
+            isCurrent: current,
+            onSubmit: () => submitted(false),
+          );
+        } else {
+          submitted(false);
+          await tts.speak(text);
+        }
       }
     } catch (_) {
       if (mounted) setState(() => _speechStatus = '未能朗讀，可用讀屏或畫面查看指示。');
@@ -1388,6 +1501,18 @@ class _NavigationPageState extends State<NavigationPage>
           _nav.nextInstruction(language: widget.settings.language),
         )
       : _nav.nextInstruction(language: widget.settings.language);
+
+  Future<void> _repeatVerifiedCue() async {
+    final session = _nav.session;
+    final receipt = _nav.announcementId;
+    final arrival = _nav.canConfirmEntrance;
+    bool current() =>
+        _canRepeatCue &&
+        identical(session, _nav.session) &&
+        receipt == _nav.announcementId &&
+        (!arrival || _nav.canConfirmEntrance);
+    if (current()) await _say(_repeatInstruction(), proof: current);
+  }
 
   Future<void> _planIndoor() async {
     final place = _nav.destination;
@@ -1721,7 +1846,11 @@ class _NavigationPageState extends State<NavigationPage>
       }
     } else if (_nav.hasTask) {
       focusGuidanceRecovery(_recoveryFocus);
-      await _say(_repeatInstruction());
+      if (_canRepeatCue) {
+        await _repeatVerifiedCue();
+      } else {
+        await _say(_nav.locationStatusFor(widget.settings.language));
+      }
     }
   }
 
@@ -2138,8 +2267,21 @@ class _NavigationPageState extends State<NavigationPage>
   Future<void> _position() async {
     final generation = _outputGeneration;
     final text = await _nav.currentPosition();
-    if (mounted && generation == _outputGeneration && _foreground) {
-      await _say(text);
+    if (mounted && generation == _outputGeneration && !_blocked) {
+      final session = _nav.session;
+      final disclosedFix = _nav.fix;
+      final wasVerified = _nav.hasDirection;
+      final reportsUsableFix = _nav.hasCurrentPosition;
+      // The status can describe an unverified fix, but an old position or
+      // remaining distance must not leave a delayed speech queue.
+      await _say(
+        text,
+        proof: () =>
+            identical(session, _nav.session) &&
+            identical(disclosedFix, _nav.fix) &&
+            (!reportsUsableFix || _nav.hasCurrentPosition) &&
+            (!wasVerified || _nav.hasDirection),
+      );
     }
   }
 
@@ -2251,17 +2393,33 @@ class _NavigationPageState extends State<NavigationPage>
   Widget _activeGuide() {
     final nav = _nav;
     final paused = nav.state == NavigationState.paused;
+    final nearby = nav.canConfirmEntrance;
+    final guiding = nav.state == NavigationState.navigating && nav.hasDirection;
+    final awaitingCheck =
+        !guiding &&
+        !nearby &&
+        (nav.state == NavigationState.navigating ||
+            nav.state == NavigationState.nearby);
     final recovery =
         paused ||
+        awaitingCheck ||
         nav.state == NavigationState.failed ||
         nav.state == NavigationState.locationPoor;
-    final nearby = nav.state == NavigationState.nearby;
-    final guiding = nav.state == NavigationState.navigating && nav.hasDirection;
+    final hold = nav.holdTextFor(AppLanguage.chinese);
+    final statusMessage = hold != null && nav.message == hold
+        ? nav.holdTextFor(widget.settings.language) ?? nav.message
+        : nav.message;
     final instruction = _stationaryScene
         ? guideSceneHoldMessage(widget.settings.language == AppLanguage.english)
         : guiding
-        ? nav.progress!.turnPrompt ?? nav.progress!.instruction
-        : nav.message;
+        ? nav.progress!.turnPromptFor(widget.settings.language) ??
+              nav.progress!.instruction
+        : awaitingCheck
+        ? _text(
+            '正在重新核對位置，方向已暫停。',
+            'Checking your position again. Directions are paused.',
+          )
+        : statusMessage;
     final camera = _walkingCamera;
     final revealCamera =
         camera?.running == true || (camera == null && _recognition.ready);
@@ -2286,7 +2444,10 @@ class _NavigationPageState extends State<NavigationPage>
         ? Icons.arrow_upward_rounded
         : Icons.directions_walk;
     final location = Text(
-      nav.locationStatusFor(widget.settings.language),
+      nav.locationStatusFor(
+        widget.settings.language,
+        includeHoldReason: hold == null || nav.message != hold,
+      ),
       key: const ValueKey('navigation-location-status'),
       textAlign: TextAlign.center,
     );
@@ -2395,7 +2556,13 @@ class _NavigationPageState extends State<NavigationPage>
       guidance: Column(
         children: [
           GuideStatus(
-            message: appText(instruction, widget.settings.language),
+            message:
+                context.needsLiveRegion &&
+                    _liveStartPrefix != null &&
+                    _liveStartReceipt == nav.announcementId &&
+                    _liveStartProof?.call() == true
+                ? '$_liveStartPrefix ${appText(instruction, widget.settings.language)}'
+                : appText(instruction, widget.settings.language),
             icon: icon,
             navigationCard: true,
             tone: recovery ? GuideTone.yellow : GuideTone.green,
@@ -2432,7 +2599,7 @@ class _NavigationPageState extends State<NavigationPage>
               ),
             ),
           ],
-          location,
+          if (location.data?.isNotEmpty == true) location,
           if (_linkNotice != null)
             Semantics(liveRegion: true, child: Text(_linkNotice!)),
           if (_familiarAvailable &&
@@ -2584,30 +2751,14 @@ class _NavigationPageState extends State<NavigationPage>
           ListenableBuilder(
             listenable: _nav,
             builder: (_, _) => OutlinedButton(
-              onPressed:
-                  _nav.busy ||
-                      {
-                        NavigationState.paused,
-                        NavigationState.failed,
-                        NavigationState.locationPoor,
-                      }.contains(_nav.state)
+              onPressed: _nav.busy || !_canRepeatCue
                   ? null
                   : () {
                       Navigator.pop(sheetContext);
-                      if (mounted &&
-                          !_nav.busy &&
-                          !{
-                            NavigationState.paused,
-                            NavigationState.failed,
-                            NavigationState.locationPoor,
-                          }.contains(_nav.state)) {
-                        _say(_repeatInstruction());
-                      }
+                      if (mounted) unawaited(_repeatVerifiedCue());
                     },
               child: Text(
-                context.tr(
-                  _nav.state == NavigationState.nearby ? '重播到達提示' : '重播下一步',
-                ),
+                context.tr(_nav.canConfirmEntrance ? '重播到達提示' : '重播下一步'),
               ),
             ),
           ),
@@ -3137,7 +3288,8 @@ class _NavigationPageState extends State<NavigationPage>
                     (widget.mapBuilder ?? _platform.map)(route, place),
                     if (nav.progress != null && hasTask) ...[
                       AppText(
-                        nav.state == NavigationState.navigating
+                        nav.state == NavigationState.navigating &&
+                                nav.hasDirection
                             ? nav.progress!.instruction
                             : nav.message,
                         style: Theme.of(context).textTheme.titleLarge,
@@ -3169,6 +3321,11 @@ class _NavigationPageState extends State<NavigationPage>
                                             if (step.notice.isNotEmpty)
                                               step.notice,
                                           ].join('。'),
+                                          proof: () =>
+                                              nav.state ==
+                                                  NavigationState.preview &&
+                                              !nav.hasTask &&
+                                              identical(nav.route, route),
                                         ),
                                       )
                                     : null,

@@ -52,7 +52,7 @@ class NavigationPlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPer
     override fun onLocationResult(result: LocationResult) {
       val fix = result.lastLocation ?: return
       val age = (SystemClock.elapsedRealtimeNanos() - fix.elapsedRealtimeNanos).coerceAtLeast(0) / 1e9
-      val value = mutableMapOf<String, Any>("coordinate" to mapOf("latitude" to fix.latitude, "longitude" to fix.longitude), "accuracy" to fix.accuracy.toDouble(), "ageSeconds" to age)
+      val value = mutableMapOf<String, Any>("coordinate" to mapOf("latitude" to fix.latitude, "longitude" to fix.longitude), "accuracy" to fix.accuracy.toDouble(), "ageSeconds" to age, "sampledAtMillis" to fix.time)
       if (fix.hasBearing() && fix.hasSpeed() && fix.speed > 0.8) value["course"] = fix.bearing.toDouble()
       if (fixReply != null && age <= 10 && fix.accuracy <= 25 && fine()) finishFix(value)
       if (tracking) sink?.success(value)

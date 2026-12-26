@@ -80,6 +80,13 @@ NavigationController controller(f.Services services) => NavigationController(
   clock: () => services.now,
 );
 
+void matchCurrentRoute(f.Services services) {
+  for (var i = 0; i < 2; i++) {
+    services.now += const Duration(seconds: 1);
+    services.emit(0);
+  }
+}
+
 class DelayedStartSpeaker extends f.RecordingNavigationSpeaker {
   Completer<void>? delayedStop;
   @override
@@ -116,6 +123,8 @@ void main() {
       await tester.pumpAndSettle();
       speaker.delayedStop = Completer<void>();
       await nav.start();
+      expect(nav.hasDirection, isFalse);
+      matchCurrentRoute(services);
       await tester.pumpAndSettle();
       expect(nav.state, NavigationState.navigating);
       expect(speaker.words.where((s) => s.startsWith('開始戶外導航，目的地：')), isEmpty);
@@ -125,15 +134,33 @@ void main() {
       await tester.pumpAndSettle();
       expect(speaker.words.where((s) => s.startsWith('開始戶外導航，目的地：')), isEmpty);
       await tester.runAsync(nav.start);
+      expect(nav.hasDirection, isFalse);
+      matchCurrentRoute(services);
       await tester.pumpAndSettle();
       final cue = speaker.words.where((s) => s.startsWith('開始戶外導航，目的地：'));
-      expect(cue, hasLength(1));
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pumpAndSettle();
+      expect(
+        cue,
+        hasLength(1),
+        reason:
+            'state=${nav.state}; msg=${nav.message}; speech=${speaker.words}',
+      );
       expect(cue.single, contains('測試目的地'));
-      expect(cue.single, contains('沿測試街前進'));
+      expect(speaker.words, contains(contains('沿測試街前進')));
       await tester.runAsync(nav.pause);
       await tester.runAsync(nav.start);
+      expect(nav.hasDirection, isFalse);
+      matchCurrentRoute(services);
       await tester.pumpAndSettle();
-      expect(cue, hasLength(1));
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pumpAndSettle();
+      expect(
+        cue,
+        hasLength(1),
+        reason:
+            'state=${nav.state}; msg=${nav.message}; speech=${speaker.words}',
+      );
       await tester.pumpWidget(const SizedBox());
       await tester.pumpAndSettle();
     },
@@ -250,6 +277,8 @@ void main() {
         candidate('new-first'),
       ];
       await nav.start();
+      expect(nav.hasDirection, isFalse);
+      matchCurrentRoute(services);
       expect(nav.state, NavigationState.navigating);
       expect(nav.session!.route.id, 'new-second');
       expect(services.comparisons, 2);
@@ -369,11 +398,23 @@ void main() {
       final startCue = speaker.words.where((s) => s.startsWith('開始戶外導航，目的地：'));
       expect(startCue, hasLength(1));
       expect(startCue.single, contains('測試目的地'));
-      expect(startCue.single, contains('沿備選路線前進'));
+      expect(startCue.single, contains('等緊新定位'));
+      // One explicitly requested preview is already in the history.
+      // The start must not repeat it until the walking evidence is valid.
+      final matchingDirections = speaker.words.where(
+        (s) => s.contains('沿備選路線前進'),
+      );
+      expect(matchingDirections, hasLength(1));
+      matchCurrentRoute(services);
+      await tester.pumpAndSettle();
+      expect(startCue, hasLength(1));
+      expect(matchingDirections, hasLength(2));
       await tester.runAsync(() async {
         await nav.pause();
         await nav.start();
       });
+      expect(nav.hasDirection, isFalse);
+      matchCurrentRoute(services);
       await tester.pumpAndSettle();
       expect(
         speaker.words.where((s) => s.startsWith('開始戶外導航，目的地：')),

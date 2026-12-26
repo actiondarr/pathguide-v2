@@ -42,6 +42,33 @@ Place place({
   coordinate: gps.point(east),
 );
 
+// Keep elapsed, receipt and raw device observation times on one synthetic clock.
+// Advancing receipt time without advancing device time simulates redelivery.
+class _TimedArrivalLocation extends gps.Services {
+  static final _epoch = DateTime.utc(2026, 1, 1);
+  DateTime get wall => _epoch.add(now);
+
+  void raw(
+    double east,
+    DateTime observed, {
+    double north = 0,
+    double accuracy = 5,
+  }) {
+    stream.add(
+      LocationFix(
+        coordinate: gps.point(east, north),
+        receivedAt: now,
+        sampledAt: observed,
+        accuracy: accuracy,
+      ),
+    );
+  }
+
+  @override
+  void emit(double east, {double north = 0, double accuracy = 5}) =>
+      raw(east, wall, north: north, accuracy: accuracy);
+}
+
 class FailingDestinations extends gps.MemoryStore {
   bool reject = false;
   @override
@@ -303,9 +330,21 @@ void main() {
       addTearDown(t.view.reset);
       final s = (await t.runAsync(testStore))!;
       final m = (await t.runAsync(() => record(s)))!;
-      final service = gps.Services(),
-          nav = controller(service),
-          speaker = gps.RecordingNavigationSpeaker();
+      final timed = scenario == 'same device location twice'
+          ? _TimedArrivalLocation()
+          : null;
+      final service = timed ?? gps.Services();
+      final nav = timed == null
+          ? controller(service)
+          : NavigationController(
+              searchService: timed,
+              routeService: timed,
+              location: timed,
+              store: gps.MemoryStore(),
+              clock: () => timed.now,
+              wallClock: () => timed.wall,
+            );
+      final speaker = gps.RecordingNavigationSpeaker();
       final settings = AppSettings.memory(
         language: en ? AppLanguage.english : AppLanguage.chinese,
       );
@@ -367,17 +406,10 @@ void main() {
       approach(service);
       service.now += const Duration(seconds: 1);
       if (scenario == 'same device location twice') {
-        final timestamp = DateTime.utc(2026, 1, 1);
+        final stamp = timed!.wall;
         for (final east in [194.0, 195.0]) {
           service.now += const Duration(milliseconds: 200);
-          service.stream.add(
-            LocationFix(
-              coordinate: gps.point(east),
-              accuracy: 5,
-              receivedAt: service.now,
-              sampledAt: timestamp,
-            ),
-          );
+          timed.raw(east, stamp);
         }
       } else {
         service.emit(195);
@@ -387,9 +419,9 @@ void main() {
       if (scenario == 'no fixed identity' ||
           scenario == 'same device location twice') {
         expect(find.byKey(key), findsNothing);
-        expect(nav.state, NavigationState.nearby);
-        expect(find.byTooltip('完成戶外導航').hitTestable(), findsOneWidget);
         if (scenario == 'no fixed identity') {
+          expect(nav.state, NavigationState.nearby);
+          expect(find.byTooltip('完成戶外導航').hitTestable(), findsOneWidget);
           await t.tap(find.byTooltip('完成戶外導航'));
           await t.pumpAndSettle();
           expect(find.text('已核對入口，繼續去店舖'), findsNothing);
@@ -397,16 +429,21 @@ void main() {
           expect(nav.destination, dest);
         }
         if (scenario == 'same device location twice') {
+          expect(nav.state, NavigationState.locationPoor);
+          expect(nav.holdReason, NavigationHoldReason.duplicate);
+          expect(nav.hasDirection, isFalse);
+          expect(nav.canConfirmEntrance, isFalse);
+          expect(find.byTooltip('完成戶外導航').hitTestable(), findsNothing);
           service.now += const Duration(seconds: 1);
-          service.stream.add(
-            LocationFix(
-              coordinate: gps.point(196),
-              accuracy: 5,
-              receivedAt: service.now,
-              sampledAt: DateTime.utc(2026, 1, 1, 0, 0, 1),
-            ),
-          );
+          service.emit(196);
+          await t.pumpAndSettle();
+          expect(nav.hasDirection, isFalse);
+          expect(find.byKey(key), findsNothing);
+          service.now += const Duration(seconds: 1);
+          service.emit(197);
           await waitFor(t, find.byKey(key));
+          expect(nav.state, NavigationState.nearby);
+          expect(find.byTooltip('完成戶外導航').hitTestable(), findsOneWidget);
           expect(nav.destination, dest);
         }
       } else {

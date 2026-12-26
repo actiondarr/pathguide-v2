@@ -33,6 +33,7 @@ import 'indoor_transfer_test.dart' show approach;
 import 'outdoor_route_page_test.dart' show TestLocation, RecordingSpeaker;
 import 'outdoor_route_fixtures.dart' show at, elapsed;
 import 'support/g15_capture.dart';
+import 'support/g68_direction_fixture.dart';
 
 class ReturnHost {
   ReturnHost(this.t);
@@ -385,6 +386,7 @@ void main() {
       expect(navs.single.destination!.toMap(), h.place.toMap());
       expect(services.single.starts, 0);
       await tapLabel(t, '開始導航');
+      confirmSyntheticDirection(services.last, navs.last);
       await waitFor(t, find.text('暫停導航'));
       expect(services.single.starts, 1);
       await t.tap(find.byTooltip('結束導航'));
@@ -403,6 +405,7 @@ void main() {
       expect(opens, 2);
       expect(navs.last.destination!.toMap(), h.place.toMap());
       await tapLabel(t, '開始導航');
+      confirmSyntheticDirection(services.last, navs.last);
       await waitFor(t, find.text('暫停導航'));
       approach(services.last);
       services.last.now += const Duration(seconds: 4);

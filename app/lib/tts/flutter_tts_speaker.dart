@@ -170,10 +170,25 @@ class FlutterTtsSpeaker implements Speaker {
   }
 
   @override
-  Future<void> speak(String text) async {
+  Future<void> speak(String text) => _speak(text);
+
+  /// A position-dependent navigation cue can expire *during* iOS audio
+  /// setup. Consult its owner again, immediately before native submission.
+  /// Other producers continue to use speak() with their original behaviour.
+  Future<void> speakIfCurrent(
+    String text, {
+    required bool Function() isCurrent,
+    VoidCallback? onSubmit,
+  }) => _speak(text, isCurrent: isCurrent, onSubmit: onSubmit);
+
+  Future<void> _speak(
+    String text, {
+    bool Function()? isCurrent,
+    VoidCallback? onSubmit,
+  }) async {
     final generation = ++_speechGeneration;
     if (!_ready) await initialize();
-    if (generation != _speechGeneration) return;
+    if (generation != _speechGeneration || isCurrent?.call() == false) return;
     if (_resolved == null) {
       if (cantoneseOnly) throw StateError('Cantonese voice unavailable');
       return;
@@ -189,11 +204,12 @@ class FlutterTtsSpeaker implements Speaker {
         ],
       );
     }
-    if (generation != _speechGeneration) return;
+    if (generation != _speechGeneration || isCurrent?.call() == false) return;
     _finishSpeech();
     final pending = Completer<void>();
     _pendingSpeech = pending;
     try {
+      onSubmit?.call();
       await Future.wait<void>([
         _tts.speak(text).then((result) {
           if (result == 0) throw StateError('語音服務未接受播報');

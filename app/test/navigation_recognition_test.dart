@@ -6,6 +6,7 @@ import 'package:pathguide/settings/app_settings.dart';
 import 'package:pathguide/vision/detection.dart';
 import 'package:pathguide/vision/vision_source.dart';
 
+import 'support/g68_direction_fixture.dart';
 import 'support/h5_runtime_controls.dart';
 
 import 'navigation_test.dart' as fixture;
@@ -26,6 +27,7 @@ void main() {
     );
     await nav.select(fixture.place());
     await nav.start();
+    confirmSyntheticDirection(services, nav);
     final speaker = fixture.RecordingNavigationSpeaker();
     final settings = AppSettings.memory();
     await settings.setObjectSpeech(false);

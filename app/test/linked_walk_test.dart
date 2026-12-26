@@ -11,6 +11,7 @@ import 'package:pathguide/mall/mall_destination.dart';
 import 'package:pathguide/mall/mall_guidance_page.dart';
 import 'package:pathguide/mall/mall_map.dart';
 import 'package:pathguide/mall/mall_store.dart';
+import 'package:pathguide/navigation/navigation_controller.dart';
 import 'package:pathguide/navigation/navigation_models.dart';
 import 'package:pathguide/navigation/navigation_page.dart';
 import 'package:pathguide/settings/app_settings.dart';
@@ -21,7 +22,6 @@ import 'captured_route_store_test.dart' show TestVault;
 import 'indoor_transfer_test.dart' show approach;
 import 'mall_lift_test.dart' show recordLift;
 import 'mall_page_test.dart' show tapLabel, waitFor, photoReply, analyzeReply;
-import 'navigation_phase_b_test.dart' show controller;
 import 'navigation_test.dart' as gps;
 import 'recognition_session_test.dart' show Camera;
 import 'route_camera_fixture.dart';
@@ -29,6 +29,29 @@ import 'support/mall_fixture.dart';
 
 import 'support/g15_capture.dart';
 import 'support/pump_real_io.dart';
+
+// Every generated observation has a real source time on the same synthetic
+// wall clock as the controller. Dispatching a cached position is not a new
+// observation; no future timestamp is manufactured for familiar-route consent.
+class _LinkedGps extends gps.Services {
+  final DateTime _epoch = DateTime.utc(2026, 1, 1);
+  DateTime get wall => _epoch.add(now);
+
+  LocationFix sample(double east, {double north = 0, double accuracy = 5}) =>
+      LocationFix(
+        coordinate: gps.point(east, north),
+        accuracy: accuracy,
+        receivedAt: now,
+        sampledAt: wall,
+      );
+
+  @override
+  Future<LocationFix> current() async => sample(0);
+
+  @override
+  void emit(double east, {double north = 0, double accuracy = 5}) =>
+      stream.add(sample(east, north: north, accuracy: accuracy));
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -116,9 +139,16 @@ void main() {
           }
           return s;
         }))!;
-        final service = gps.Services()
+        final service = _LinkedGps()
           ..searchPending = (Completer<List<Place>>()..complete([]));
-        final nav = controller(service);
+        final nav = NavigationController(
+          location: service,
+          searchService: service,
+          routeService: service,
+          store: gps.MemoryStore(),
+          clock: () => service.now,
+          wallClock: () => service.wall,
+        );
         final english = scenario == 'entrance only';
         final settings = AppSettings.memory(
           language: english ? AppLanguage.english : AppLanguage.chinese,
@@ -242,6 +272,40 @@ void main() {
           ),
         );
         await t.pumpAndSettle();
+        Future<void> twoFreshWalkingObservations() async {
+          final startPrefix = english
+              ? 'Starting outdoor guidance.'
+              : '開始戶外導航，目的地：';
+          int startCount() =>
+              spoken.where((word) => word.startsWith(startPrefix)).length;
+          // Spoken destination identity requires no stale walking direction.
+          expect(startCount(), 1);
+          expect(nav.hasDirection, isFalse);
+          expect(
+            spoken.any(
+              (word) => word.contains('沿測試街前進') || word.contains('左轉進入測試路'),
+            ),
+            isFalse,
+          );
+          service.now += const Duration(seconds: 1);
+          service.emit(0);
+          await t.pumpAndSettle();
+          expect(nav.hasDirection, isFalse);
+          expect(nav.entranceFixes, isEmpty);
+          expect(
+            spoken.any(
+              (word) => word.contains('沿測試街前進') || word.contains('左轉進入測試路'),
+            ),
+            isFalse,
+          );
+          service.now += const Duration(seconds: 1);
+          service.emit(0);
+          await t.pumpAndSettle();
+          expect(nav.hasDirection, isTrue);
+          expect(nav.state, NavigationState.navigating);
+          expect(startCount(), 1); // No second destination announcement.
+        }
+
         final label = enabled ? 'Cafe · 測試商場 · L7 · 701' : '書店 · 測試商場 · 地下';
         if (useShortcut) {
           await waitFor(t, find.text(label));
@@ -288,6 +352,7 @@ void main() {
           expect(cue, hasLength(1));
           expect(cue.single, contains(nav.destination!.name));
           expect(cue.single, isNot(contains('書店')));
+          await twoFreshWalkingObservations();
           approach(service);
           service.now += const Duration(seconds: 4);
           service.emit(194);
@@ -332,6 +397,8 @@ void main() {
           outdoorCue.single,
           contains(enabled ? 'Cafe · 測試商場，L7' : '書店 · 測試商場，地下'),
         );
+        expect(outdoorCue.single, contains('等緊新定位'));
+        await twoFreshWalkingObservations();
         if (scenario == 'familiar handoff') {
           await tapLabel(t, '更多操作');
           await tapLabel(t, '精簡導航');
@@ -341,16 +408,7 @@ void main() {
           expect(nav.familiarRecorder, isNotNull);
           // Timestamped synthetic GPS: actual local capture, not the plan.
           service.now += const Duration(seconds: 1);
-          service.stream.add(
-            LocationFix(
-              coordinate: gps.point(0),
-              accuracy: 3,
-              receivedAt: service.now,
-              sampledAt: DateTime.now().toUtc().add(
-                const Duration(milliseconds: 10),
-              ),
-            ),
-          );
+          service.emit(0, accuracy: 3);
           await t.pumpAndSettle();
           expect(nav.familiarRecorder!.pointCount, 1);
         }

@@ -1643,6 +1643,182 @@ class RunnerTests: XCTestCase {
     XCTAssertEqual(failure?.code, "invalid_argument")
   }
 
+  func testG68OrdinaryRecoveryAfterStartBoundedNoExtraListenerAndRestoresPolicy() throws {
+    let manager = NavigationTestLocationManager()
+    var deadlines: [DispatchWorkItem] = []
+    let plugin = NavigationPlugin(messenger: NavigationTestMessenger(), locationManager: manager,
+      locationServicesEnabled: { true }, isForeground: { true }, scheduleRecoveryExpiry: { deadlines.append($0) })
+    var events: [Any] = []
+    _ = plugin.onListen(withArguments: nil) { if let value = $0 { events.append(value) } }
+    func call(_ method: String, _ args: [String: Any]) {
+      plugin.handle(FlutterMethodCall(methodName: method, arguments: args), result: { XCTAssertNil($0) })
+    }
+    let id = "ordinary-fixture"
+    func recovery(_ on: Bool, _ refresh: Bool = false) {
+      call("setLocationRecovery", ["navigationSession":id, "enabled":on, "refresh":refresh])
+    }
+    recovery(true, true)
+    XCTAssertEqual(manager.starts, 0)
+    call("startLocation", ["navigationSession":id])
+    XCTAssertEqual(manager.distanceFilter, 2)
+    XCTAssertTrue(manager.pausesLocationUpdatesAutomatically)
+    recovery(true)
+    XCTAssertEqual(manager.distanceFilter, kCLDistanceFilterNone)
+    XCTAssertFalse(manager.pausesLocationUpdatesAutomatically)
+    XCTAssertEqual(manager.starts, 1)
+    recovery(true, true); recovery(true, true)
+    XCTAssertEqual(manager.starts, 2) // initial + one deliberate refresh on same manager
+    XCTAssertEqual(deadlines.count, 1)
+    let base = Date(timeIntervalSince1970: 1_800_000_000)
+    func sample(_ offset: TimeInterval) -> CLLocation {
+      CLLocation(coordinate: CLLocationCoordinate2D(latitude:22.3,longitude:114.1),
+        altitude:0,horizontalAccuracy:13,verticalAccuracy:5,timestamp:base.addingTimeInterval(offset))
+    }
+    plugin.locationManager(manager, didUpdateLocations: [sample(0),sample(0),sample(1),sample(-1)])
+    let times = events.compactMap { ($0 as? [String:Any])?["sampledAtMillis"] as? Int64 }
+    XCTAssertEqual(times, [1_800_000_000_000,1_800_000_000_000,1_800_000_001_000,1_799_999_999_000])
+    deadlines[0].perform()
+    XCTAssertEqual(manager.distanceFilter, 2)
+    XCTAssertTrue(manager.pausesLocationUpdatesAutomatically)
+    recovery(true)
+    XCTAssertEqual(deadlines.count, 1) // waiting tick cannot extend the receiver window
+    recovery(true, true)
+    XCTAssertEqual(deadlines.count, 2) // user explicitly asked for another window
+    recovery(false)
+    XCTAssertEqual(manager.distanceFilter, 2)
+    XCTAssertTrue(manager.pausesLocationUpdatesAutomatically)
+    call("stopLocation", ["navigationSession":id]); recovery(true, true)
+    XCTAssertEqual(deadlines.count, 2)
+    XCTAssertEqual(manager.starts, 3)
+  }
+
+  func testG68StaleSessionsCannotControlNewTrackingOrStealRecording() {
+    let manager = NavigationTestLocationManager()
+    var foreground = true
+    var deadlines: [DispatchWorkItem] = []
+    let plugin = NavigationPlugin(messenger: NavigationTestMessenger(), locationManager: manager,
+      locationServicesEnabled: { true }, isForeground: { foreground }, scheduleRecoveryExpiry: { deadlines.append($0) })
+    func call(_ m: String, _ a: [String:Any]) {
+      plugin.handle(FlutterMethodCall(methodName:m,arguments:a)) { XCTAssertNil($0) }
+    }
+    func recover(_ id: String) { call("setLocationRecovery", ["navigationSession":id,"enabled":true,"refresh":true]) }
+    call("startLocation", ["navigationSession":"A"]); recover("A")
+    call("startLocation", ["navigationSession":"B"])
+    let bStarts = manager.starts
+    recover("A"); call("stopLocation",["navigationSession":"A"])
+    XCTAssertEqual(manager.starts, bStarts)
+    XCTAssertEqual(manager.distanceFilter, 2)
+    recover("B"); XCTAssertEqual(manager.starts,bStarts+1)
+    // Old timeout must not turn off the new session's dense window.
+    deadlines.first?.perform()
+    XCTAssertEqual(manager.distanceFilter, kCLDistanceFilterNone)
+    foreground = false
+    recover("B")
+    XCTAssertEqual(manager.distanceFilter, 2)
+    XCTAssertEqual(manager.starts,bStarts+1)
+    NotificationCenter.default.post(name:UIApplication.didEnterBackgroundNotification,object:nil)
+    recover("B")
+    XCTAssertEqual(manager.starts,bStarts+1)
+    plugin.handle(FlutterMethodCall(methodName:"startLocation", arguments:["navigationSession":"late"])) {
+      XCTAssertEqual(($0 as? FlutterError)?.code,"cancelled")
+    }
+    XCTAssertEqual(manager.starts,bStarts+1)
+    foreground = true
+    call("startLocation", ["recordedTrack":true])
+    let recordedStarts = manager.starts
+    recover("B"); call("stopLocation",["navigationSession":"B"])
+    XCTAssertEqual(manager.starts,recordedStarts)
+    XCTAssertEqual(manager.distanceFilter,kCLDistanceFilterNone)
+    XCTAssertFalse(manager.pausesLocationUpdatesAutomatically)
+    call("stopLocation",[:])
+    XCTAssertEqual(manager.distanceFilter,2)
+    XCTAssertTrue(manager.pausesLocationUpdatesAutomatically)
+  }
+
+  func testG68AutoPauseSignalsNoLocationAndAtMostOneRefreshPerWindow() {
+    let manager = NavigationTestLocationManager()
+    var deadlines: [DispatchWorkItem] = []
+    let plugin = NavigationPlugin(messenger: NavigationTestMessenger(),locationManager:manager,
+      locationServicesEnabled:{true},isForeground:{true},scheduleRecoveryExpiry:{deadlines.append($0)})
+    var events:[Any] = []
+    _ = plugin.onListen(withArguments:nil) { if let v = $0 { events.append(v) } }
+    func call(_ m: String, _ a: [String:Any]) {
+      plugin.handle(FlutterMethodCall(methodName:m,arguments:a)) { XCTAssertNil($0) }
+    }
+    call("startLocation",["navigationSession":"A"])
+    plugin.locationManagerDidPauseLocationUpdates(manager)
+    plugin.locationManagerDidPauseLocationUpdates(manager)
+    XCTAssertEqual(events.compactMap { ($0 as? FlutterError)?.code },["location_paused"])
+    XCTAssertEqual(manager.starts,1)
+    call("setLocationRecovery",["navigationSession":"A","enabled":true])
+    XCTAssertEqual(manager.starts,2)
+    plugin.locationManagerDidResumeLocationUpdates(manager)
+    plugin.locationManagerDidPauseLocationUpdates(manager)
+    XCTAssertEqual(manager.starts,2)
+    XCTAssertEqual(events.compactMap { $0 as? [String:Any] }.count,0)
+    manager.accuracy = .reducedAccuracy
+    plugin.locationManagerDidChangeAuthorization(manager)
+    call("setLocationRecovery",["navigationSession":"A","enabled":true,"refresh":true])
+    XCTAssertEqual(manager.starts,2)
+    XCTAssertEqual(manager.distanceFilter,2)
+    XCTAssertTrue(manager.pausesLocationUpdatesAutomatically)
+    XCTAssertEqual(events.compactMap { ($0 as? FlutterError)?.code }.last,"location_permission_changed")
+    XCTAssertTrue(events.last as AnyObject? === FlutterEndOfEventStream)
+    manager.accuracy = .fullAccuracy
+    var newEvents: [Any] = []
+    _ = plugin.onListen(withArguments: nil) { if let value = $0 { newEvents.append(value) } }
+    call("startLocation",["navigationSession":"B"])
+    call("setLocationRecovery",["navigationSession":"B","enabled":true])
+    XCTAssertEqual(manager.starts,3)
+    // Recovery on the retired token cannot close the new subscription.
+    call("setLocationRecovery",["navigationSession":"A","enabled":false])
+    XCTAssertFalse(manager.pausesLocationUpdatesAutomatically)
+    plugin.locationManager(manager,didFailWithError:NSError(domain:kCLErrorDomain,code:CLError.Code.denied.rawValue))
+    XCTAssertEqual(newEvents.compactMap { ($0 as? FlutterError)?.code },["location_denied"])
+    XCTAssertTrue(newEvents.last as AnyObject? === FlutterEndOfEventStream)
+    XCTAssertTrue(manager.pausesLocationUpdatesAutomatically)
+  }
+  func testG68SingleFixStopAndTimeoutCannotCompleteNextRequestOrStartAStream() throws {
+    let manager = NavigationTestLocationManager()
+    var deadlines: [DispatchWorkItem] = []
+    let plugin = NavigationPlugin(messenger: NavigationTestMessenger(),locationManager:manager,
+      locationServicesEnabled:{true},isForeground:{true},
+      scheduleFixExpiry:{deadlines.append($0)})
+    var first: [Any?] = [], second: [Any?] = [], third: [Any?] = []
+    plugin.handle(FlutterMethodCall(methodName:"currentLocation",arguments:["fixSession":"fix-A"])){first.append($0)}
+    XCTAssertEqual(manager.starts,1)
+    XCTAssertEqual(manager.distanceFilter,kCLDistanceFilterNone)
+    XCTAssertFalse(manager.pausesLocationUpdatesAutomatically)
+    plugin.handle(FlutterMethodCall(methodName:"stopLocation",arguments:["fixSession":"fix-A"])){XCTAssertNil($0)}
+    XCTAssertEqual(manager.distanceFilter,2)
+    XCTAssertTrue(manager.pausesLocationUpdatesAutomatically)
+    XCTAssertEqual(first.count,1)
+    XCTAssertEqual((first.first as? FlutterError)?.code,"cancelled")
+    plugin.handle(FlutterMethodCall(methodName:"currentLocation",arguments:["fixSession":"fix-B"])){second.append($0)}
+    XCTAssertEqual(deadlines.count,2)
+    plugin.handle(FlutterMethodCall(methodName:"stopLocation",arguments:["fixSession":"fix-A"])){XCTAssertNil($0)}
+    deadlines[0].perform()
+    XCTAssertTrue(second.isEmpty)
+    let future = CLLocation(coordinate:CLLocationCoordinate2D(latitude:22.3,longitude:114.1),
+      altitude:0,horizontalAccuracy:13,verticalAccuracy:5,timestamp:Date(timeIntervalSinceNow:2))
+    plugin.locationManager(manager,didUpdateLocations:[future])
+    XCTAssertTrue(second.isEmpty)
+    deadlines[1].perform()
+    XCTAssertEqual(second.count,1)
+    XCTAssertEqual((second.first as? FlutterError)?.code,"location_poor")
+    XCTAssertEqual(manager.distanceFilter,2)
+    XCTAssertTrue(manager.pausesLocationUpdatesAutomatically)
+    plugin.handle(FlutterMethodCall(methodName:"currentLocation",arguments:["fixSession":"fix-C"])){third.append($0)}
+    let final = CLLocation(coordinate:future.coordinate,altitude:0,horizontalAccuracy:13,
+      verticalAccuracy:5,timestamp:Date(timeIntervalSinceNow:-1))
+    plugin.locationManager(manager,didUpdateLocations:[final])
+    let packet = try XCTUnwrap(third.first as? [String:Any])
+    XCTAssertEqual(packet["sampledAtMillis"] as? Int64,Int64((final.timestamp.timeIntervalSince1970*1000).rounded()))
+    deadlines[2].perform()
+    XCTAssertEqual(third.count,1)
+    XCTAssertEqual(manager.starts,3)
+  }
+
   func testNavigationCurrentLocationRejectsStaleFixAndEncodesFreshFix() throws {
     let manager = NavigationTestLocationManager()
     let plugin = NavigationPlugin(messenger: NavigationTestMessenger(), locationManager: manager,
@@ -2164,14 +2340,20 @@ class RunnerTests: XCTestCase {
       ($0.file, folder.appendingPathComponent($0.file).path)
     })
     let detector = IOSDualDetector(fallback: base, ids: ids, pilotPaths: paths)
+    // Diagnostic only: log actual preprocessing, inference and decode time
+    // without altering the assertions, receiver, input, clocks or limits.
+    detector.observeTimings { print("B68_MODEL_DIAG \($0)") }
     XCTAssertEqual(detector.mode, "dual_trial")
     XCTAssertEqual(detector.supportedIds.count, 98)
     let pixels = try gradientBuffer(width: 8, height: 6, fullRange: true)
     let now = ProcessInfo.processInfo.systemUptime
     let a = try XCTUnwrap(detector.infer(pixels, rotation: 90, threshold: 0.3, at: now, view: 1, thermal: .nominal))
+    let primaryFinished = ProcessInfo.processInfo.systemUptime
+    print("B68_MODEL_DIAG primary capture-to-return ms=\((primaryFinished-now)*1000)")
     XCTAssertEqual(a.1.count, 22 * 8400)
     XCTAssertNil(try detector.infer(pixels, rotation: 90, threshold: 0.3, at: now, view: 1, thermal: .nominal))
     Thread.sleep(forTimeInterval: 0.15)
+    print("B68_MODEL_DIAG before auxiliary gap ms=\((ProcessInfo.processInfo.systemUptime-primaryFinished)*1000)")
     let b = try XCTUnwrap(detector.infer(pixels, rotation: 90, threshold: 0.3,
       at: ProcessInfo.processInfo.systemUptime, view: 2, thermal: .nominal))
     XCTAssertEqual(b.1.count, 84 * 8400)
@@ -2333,6 +2515,24 @@ private final class NavigationTestLocationManager: CLLocationManager {
   var status: CLAuthorizationStatus = .authorizedWhenInUse
   var accuracy: CLAccuracyAuthorization = .fullAccuracy
   var starts = 0, stops = 0, authorizationRequests = 0
+
+  // This receiver already fakes start/stop and authorization; it must also
+  // model the automatic-pause control. Core Location's simulator getter can
+  // report false even after a true setter while no real receiver is running.
+  // Keep the requested policy so tests verify every production setter call,
+  // still exercise the real SDK setter, and expose the SDK readback separately.
+  private var requestedAutomaticPause = false
+  override var pausesLocationUpdatesAutomatically: Bool {
+    get { requestedAutomaticPause }
+    set {
+      requestedAutomaticPause = newValue
+      super.pausesLocationUpdatesAutomatically = newValue
+      let sdkValue = super.pausesLocationUpdatesAutomatically
+      if sdkValue != newValue {
+        print("NavigationTestLocationManager: requested automatic pause=\(newValue), SDK readback=\(sdkValue) (synthetic receiver)")
+      }
+    }
+  }
   override var authorizationStatus: CLAuthorizationStatus { status }
   override var accuracyAuthorization: CLAccuracyAuthorization { accuracy }
   override func requestWhenInUseAuthorization() { authorizationRequests += 1 }

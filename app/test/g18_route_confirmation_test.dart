@@ -3,6 +3,7 @@ import 'package:pathguide/navigation/navigation_models.dart';
 
 import 'navigation_destination_input_test.dart' as c;
 import 'navigation_test.dart' as f;
+import 'support/g68_direction_fixture.dart';
 
 void main() {
   test(
@@ -20,7 +21,10 @@ void main() {
       expect(nav.session, isNull);
       expect(service.starts, 0);
       expect(nav.message, contains('重新核對'));
+      // The changed candidate was explicitly reviewed above. A new route
+      // session still needs two independent GPS matches before directions.
       await nav.start();
+      confirmSyntheticDirection(service, nav);
       expect(nav.state, NavigationState.navigating);
       expect(service.starts, 1);
     },

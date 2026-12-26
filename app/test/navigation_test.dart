@@ -66,7 +66,11 @@ class MemoryStore implements DestinationStore {
 }
 
 class Services
-    implements PlaceSearchService, WalkingRouteService, LocationService {
+    implements
+        PlaceSearchService,
+        WalkingRouteService,
+        LocationService,
+        SyntheticNavigationClock {
   @override
   MapProvider get provider => MapProvider.apple;
   final stream = StreamController<LocationFix>.broadcast(sync: true);
@@ -486,12 +490,36 @@ void main() {
         location: services,
         store: store,
         clock: () => services.now,
+        wallClock: () => DateTime.utc(2026, 1, 1).add(services.now),
       );
     });
     tearDown(() async {
       nav.dispose();
       await services.stream.close();
     });
+    DateTime syntheticWall() => DateTime.utc(2026, 1, 1).add(services.now);
+    void measured(double east, {double accuracy = 5}) {
+      services.stream.add(
+        LocationFix(
+          coordinate: point(east),
+          accuracy: accuracy,
+          receivedAt: services.now,
+          sampledAt: syntheticWall(),
+        ),
+      );
+    }
+
+    void verifyCurrentLine() {
+      expect(nav.state, NavigationState.locationPoor);
+      expect(nav.hasDirection, isFalse);
+      services.now += const Duration(seconds: 1);
+      measured(0);
+      expect(nav.hasDirection, isFalse);
+      services.now += const Duration(seconds: 1);
+      measured(0);
+      expect(nav.hasDirection, isTrue);
+    }
+
     Future<void> walk(Iterable<int> positions) async {
       await nav.select(place());
       await nav.start();
@@ -532,7 +560,7 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 1100));
         expect(nav.state, NavigationState.locationPoor);
         expect(nav.announcementId, id + 1);
-        expect(nav.announcement, contains('定位暫時不足'));
+        expect(nav.announcement, contains('定位已過時'));
         services.now += const Duration(seconds: 1);
         services.emit(40);
         expect(nav.nextInstruction(), contains('沒有有效'));
@@ -595,6 +623,7 @@ void main() {
       expect(nav.busy, true);
       newer.complete(route());
       await restarted;
+      verifyCurrentLine();
       expect(nav.state, NavigationState.navigating);
     });
     test(
@@ -631,15 +660,18 @@ void main() {
         await nav.select(place());
         await nav.start();
         services.now = const Duration(seconds: 1);
-        services.emit(0, accuracy: 80);
+        measured(0, accuracy: 80);
         expect(nav.state, NavigationState.locationPoor);
         services.now = const Duration(seconds: 2);
-        services.emit(0);
+        measured(0);
+        expect(nav.hasDirection, isFalse);
+        services.now += const Duration(milliseconds: 400);
+        measured(0);
         expect(nav.state, NavigationState.navigating);
-        expect(nav.announcement, contains('已恢復路線指示'));
+        expect(nav.announcement, contains('沿測試街前進'));
         final spoken = nav.announcementId;
         services.now = const Duration(seconds: 3);
-        services.emit(1);
+        measured(1);
         expect(nav.announcementId, spoken);
       },
     );
@@ -667,6 +699,7 @@ void main() {
       expect(services.awake, false);
       await nav.start();
       expect(services.calculations, 2);
+      verifyCurrentLine();
       expect(nav.state, NavigationState.navigating);
       expect(services.awake, true);
       await nav.pause();
@@ -799,6 +832,7 @@ void main() {
           location: services,
           store: store,
           clock: () => services.now,
+          wallClock: syntheticWall,
         );
         await tester.pumpWidget(
           MaterialApp(
@@ -824,6 +858,8 @@ void main() {
         await tester.ensureVisible(find.text('開始導航'));
         await tester.tap(find.text('開始導航'));
         await tester.pump();
+        await tester.pump();
+        verifyCurrentLine();
         await tester.pump();
         expect(nav.state, NavigationState.navigating);
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
