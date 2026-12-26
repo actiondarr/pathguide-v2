@@ -162,6 +162,8 @@ class MallDraftEntry {
   final String draftId, mapId, name;
   final int baseVersion, baseRevision, revision;
   final DateTime updatedAtUtc;
+  // Where it is indexed, not part of the immutable recording payload.
+  bool get isArchived => this is _ArchivedMallDraftEntry;
 
   Map<String, Object?> _map() => {
     'draftId': draftId,
@@ -192,6 +194,19 @@ class MallDraftEntry {
     }
     return entry;
   }
+}
+
+class _ArchivedMallDraftEntry extends MallDraftEntry {
+  _ArchivedMallDraftEntry(MallDraftEntry source)
+    : super(
+        draftId: source.draftId,
+        mapId: source.mapId,
+        name: source.name,
+        baseVersion: source.baseVersion,
+        baseRevision: source.baseRevision,
+        revision: source.revision,
+        updatedAtUtc: source.updatedAtUtc,
+      );
 }
 
 class MallDraftRecord {
@@ -431,11 +446,16 @@ class MallDraftJournal {
       if (drafts.length > 8 || discarded.length > _maxTombstones) {
         throw const FormatException();
       }
+      final archived = (cat['archives'] ??= <String, dynamic>{}) as Map;
+      if (archived.length > 8) throw const FormatException();
       final ids = <String>{};
-      for (final row in drafts.entries) {
+      for (final (isArchive, row) in [
+        for (final row in drafts.entries) (false, row),
+        for (final row in archived.entries) (true, row),
+      ]) {
         final info = row.value as Map;
         final entry = MallDraftEntry._decode(info['entry'] as Map);
-        if (entry.mapId != row.key ||
+        if ((isArchive ? entry.draftId : entry.mapId) != row.key ||
             !ids.add(entry.draftId) ||
             discarded.containsKey(entry.draftId) ||
             !_fileName.hasMatch(info['file'] as String) ||
@@ -566,6 +586,78 @@ class MallDraftJournal {
         .toList(growable: false);
   });
 
+  /// One catalog snapshot; a concurrent archive can never appear both active
+  /// and read-only (or disappear from both parts of this list).
+  Future<List<MallDraftEntry>> listForReview() => _locked((key) async {
+    final cat = await _catalog(key);
+    return [
+      for (final info in (cat['drafts'] as Map).values)
+        MallDraftEntry._decode(info['entry'] as Map),
+      for (final info in ((cat['archives'] as Map?) ?? {}).values)
+        _ArchivedMallDraftEntry(MallDraftEntry._decode(info['entry'] as Map)),
+    ];
+  });
+  Future<List<MallDraftEntry>> listReviewCopies() => _locked((key) async {
+    final cat = await _catalog(key);
+    return ((cat['archives'] as Map?) ?? {}).values
+        .map(
+          (info) => _ArchivedMallDraftEntry(
+            MallDraftEntry._decode(info['entry'] as Map),
+          ),
+        )
+        .toList();
+  });
+
+  /// Only move the authenticated pointer. Keep the same manifest and all
+  /// original recorded media. A review copy cannot be resumed or published.
+  Future<void> keepForReview(MallDraftEntry e) => _locked((key) async {
+    final cat = await _catalog(key), drafts = cat['drafts'] as Map;
+    final archived = (cat['archives'] ??= <String, dynamic>{}) as Map;
+    final info = drafts[e.mapId] as Map?;
+    bool exact(Map? info) =>
+        info != null &&
+        info['entry']['mapId'] == e.mapId &&
+        info['entry']['draftId'] == e.draftId &&
+        info['entry']['revision'] == e.revision;
+    if (exact(archived[e.draftId] as Map?)) {
+      await _readRecord(e, archived[e.draftId] as Map, key);
+      return;
+    }
+    if (!exact(info)) throw const RouteStoreFailure(RouteProblem.conflict);
+    if (archived.length >= min(limits.maxDrafts, 8)) {
+      throw const RouteStoreFailure(RouteProblem.capacity);
+    }
+    await _readRecord(e, info!, key);
+    drafts.remove(e.mapId);
+    archived[e.draftId] = info;
+    try {
+      await _commit(cat, key);
+    } on RouteStoreFailure catch (error) {
+      if (error.problem != RouteProblem.outcomeUnknown) rethrow;
+      final readback = await _catalog(key);
+      if (!exact((readback['archives'] as Map? ?? {})[e.draftId] as Map?) ||
+          exact(readback['drafts'][e.mapId] as Map?)) {
+        rethrow;
+      }
+    }
+  });
+
+  Future<MallDraftRecord> readReviewCopy(MallDraftEntry e) =>
+      _locked((key) async {
+        final cat = await _catalog(key);
+        final info = ((cat['archives'] as Map?) ?? {})[e.draftId] as Map?;
+        if (info == null ||
+            info['entry']['mapId'] != e.mapId ||
+            info['entry']['revision'] != e.revision) {
+          throw const RouteStoreFailure(RouteProblem.conflict);
+        }
+        return _readRecord(
+          _ArchivedMallDraftEntry(MallDraftEntry._decode(info['entry'] as Map)),
+          info,
+          key,
+        );
+      });
+
   Future<MallDraftRecord?> read(
     String mapId, {
     String? expectedDraftId,
@@ -663,7 +755,8 @@ class MallDraftJournal {
       final old = previous == null
           ? null
           : MallDraftEntry._decode(previous['entry'] as Map);
-      if ((cat['discarded'] as Map).containsKey(draftId) ||
+      if (((cat['archives'] as Map?) ?? {}).containsKey(draftId) ||
+          (cat['discarded'] as Map).containsKey(draftId) ||
           (old != null && old.draftId != draftId) ||
           drafts.values.any(
             (row) =>

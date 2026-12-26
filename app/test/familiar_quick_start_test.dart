@@ -108,8 +108,19 @@ void main() {
         expect(location.starts, 0);
         await t.pageBack();
         await t.pumpAndSettle();
-        await t.tap(find.text('屋企去車站'));
-        await t.tap(find.text('屋企去車站').first, warnIfMissed: false);
+        final favourite = find.byWidgetPredicate(
+          (w) =>
+              w is ListTile &&
+              w.title is Text &&
+              (w.title as Text).data == '屋企去車站' &&
+              w.onTap != null,
+        );
+        expect(
+          favourite.hitTestable(),
+          findsOneWidget,
+          reason: 'Returning from a read-only route must not block the next one-tap walk',
+        );
+        await t.tap(favourite);
         if (recognition) {
           camera.ready.complete(
             const VisionSourceStatus(ok: true, message: '辨識中'),

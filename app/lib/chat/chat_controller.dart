@@ -47,7 +47,10 @@ class ChatController extends ChangeNotifier {
   String _status = '';
   String get status => _status.isNotEmpty
       ? _status
-      : _tr('可以直接提問，亦可加入相片。', 'Ask a question, or add a photo.');
+      : _tr(
+          '可以直接提問。加入相片後，可以喺手機離線讀字。',
+          'Ask a question. Add a photo to read text offline on your phone.',
+        );
   String? _operation, _contextAccount;
   bool _accountPinned = false;
   bool _ocrInProgress = false, _ocrPrepared = false;

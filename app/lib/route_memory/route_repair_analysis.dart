@@ -77,6 +77,8 @@ class RouteRepairReport {
     Iterable<String> reusable = const [],
     Map<String, List<RepairJourney>> shared = const {},
     Iterable<String> withoutReturn = const [],
+    Iterable<String> blockedReturns = const [],
+    Iterable<String> reportedReturns = const [],
     Iterable<int> forward = const [],
     Iterable<int> reverse = const [],
     this.sourceChanged = false,
@@ -84,6 +86,8 @@ class RouteRepairReport {
        reusableSegmentIds = Set.unmodifiable(reusable),
        sharedSegmentJourneys = Map.unmodifiable(shared),
        shopsWithoutReturn = Set.unmodifiable(withoutReturn),
+       shopsWithBlockedReturn = Set.unmodifiable(blockedReturns),
+       shopsWithReportedReturn = Set.unmodifiable(reportedReturns),
        forwardSections = Set.unmodifiable(forward),
        returnSections = Set.unmodifiable(reverse);
 
@@ -92,7 +96,9 @@ class RouteRepairReport {
   /// Retained recordings, not permission to issue directions in a new context.
   final Set<String> reusableSegmentIds;
   final Map<String, List<RepairJourney>> sharedSegmentJourneys;
-  final Set<String> shopsWithoutReturn;
+  final Set<String> shopsWithoutReturn,
+      shopsWithBlockedReturn,
+      shopsWithReportedReturn;
   final Set<int> forwardSections, returnSections;
 
   /// Supplied historical observations did not match this document version.
@@ -196,6 +202,8 @@ abstract final class RouteRepairAnalysis {
       );
     }
     for (final p in track.coveredPassages) {
+      // The GPS join takes priority for replay. The recorded visual evidence is retained unchanged.
+      if (joins.contains(p.leftSegment)) continue;
       if (p.usableFor(track) &&
           track.coveredPassages
                   .where(
@@ -273,7 +281,14 @@ abstract final class RouteRepairAnalysis {
     final alternatives = <String, Set<RepairJourney>>{};
     final shopJourneys = <String, Set<RepairJourney>>{};
     final uses = <String, Set<RepairJourney>>{};
-    final hasReturn = <String>{};
+    final recordedReturn = <String>{};
+    final openReturn = <String>{};
+    // For each item compare with ONLY that item provisionally available.
+    // These private analysis graphs never become navigable.
+    final withoutOneClosure = {
+      for (final id in excluded)
+        id: reviewMap.withPassageStatus(id, blocked: false),
+    };
     // Keep per-directed-journey planner results bounded to this analysis.
     void inspect(RepairJourney journey) {
       final origin = journey.originId, dest = journey.destinationId;
@@ -285,15 +300,6 @@ abstract final class RouteRepairAnalysis {
       final historical = excluded.isEmpty
           ? open
           : plan(map, includeBlocked: true);
-      // A second reported problem can affect a legal detour used because the
-      // former, shorter path is already closed. Include that actual path too.
-      final existing = closed.isEmpty
-          ? historical
-          : reportedSegments.isEmpty
-          ? open
-          : closed.contains(origin)
-          ? null
-          : plan(map);
       if (historical == null && open == null) return;
       if (journey.isReturn &&
           (historical?.walkingSegments.isEmpty ?? true) &&
@@ -302,24 +308,31 @@ abstract final class RouteRepairAnalysis {
       }
       final shopFlag = reportedShops.contains(journey.shopId);
       if (shopFlag) (shopJourneys[journey.shopId] ??= {}).add(journey);
-      final depends = <String>{
-        if (map.segments.containsKey(origin)) origin,
-        ...?historical?.walkingSegments.map((s) => s.id),
-        ...?existing?.walkingSegments.map((s) => s.id),
-      };
       final hasOpen =
           open != null &&
           (!journey.isReturn || open.walkingSegments.isNotEmpty);
-      for (final id in depends.intersection(excluded)) {
-        (affected[id] ??= {}).add(journey);
-        if (hasOpen && !shopFlag) (alternatives[id] ??= {}).add(journey);
+      if (journey.isReturn) {
+        if (historical != null && historical.walkingSegments.isNotEmpty) {
+          recordedReturn.add(journey.shopId);
+        }
+        if (hasOpen) openReturn.add(journey.shopId);
+      }
+      for (final entry in withoutOneClosure.entries) {
+        if (excluded.contains(origin) && origin != entry.key) continue;
+        final available = plan(entry.value);
+        if (available == null ||
+            !(origin == entry.key ||
+                available.walkingSegments.any((s) => s.id == entry.key))) {
+          continue;
+        }
+        (affected[entry.key] ??= {}).add(journey);
+        if (hasOpen && !shopFlag) (alternatives[entry.key] ??= {}).add(journey);
       }
       if (open == null ||
           shopFlag ||
           (journey.isReturn && open.walkingSegments.isEmpty)) {
         return;
       }
-      if (journey.isReturn) hasReturn.add(journey.shopId);
       for (final segment in open.walkingSegments) {
         (uses[segment.id] ??= {}).add(journey);
       }
@@ -416,7 +429,9 @@ abstract final class RouteRepairAnalysis {
         for (final e in uses.entries)
           if (e.value.length > 1) e.key: _ordered(e.value),
       },
-      withoutReturn: map.shops.keys.where((id) => !hasReturn.contains(id)),
+      withoutReturn: map.shops.keys.where((id) => !recordedReturn.contains(id)),
+      blockedReturns: recordedReturn.difference(openReturn),
+      reportedReturns: recordedReturn.intersection(reportedShops),
       sourceChanged: stale,
     );
   }

@@ -12,6 +12,7 @@ import '../ui/guide_design.dart';
 import 'mall_camera.dart';
 import 'mall_guided_session.dart';
 import 'mall_floor_evidence.dart';
+import 'mall_gate_place_picker.dart';
 import 'mall_candidate_recording.dart';
 import 'mall_entrance_alignment.dart';
 import 'mall_map.dart';
@@ -469,6 +470,7 @@ class _MallRecordPageState extends State<MallRecordPage>
       builder: (context) => MallPointDialog(
         settings: settings,
         kind: kind,
+        doorsToReview: draft.doorsToReview,
         nodes: draft.floorNodes.toList(),
         shops: draft.floorShops.toList(),
         photoLabels: image.recognizedLabels,
@@ -982,7 +984,18 @@ class _MallRecordPageState extends State<MallRecordPage>
       return;
     }
     final point = fix.coordinate;
-    var accessible = false;
+    final generation = _camera.generation;
+    final previous = draft.currentOutdoorGate;
+    // A changed physical gate must be paired again. A routine reconfirmation
+    // at the same pose does not silently clear the companion's mapping.
+    var venue =
+        previous != null &&
+            previous.coordinate.distanceTo(point) <=
+                const NavigationRules().linkedEntranceRadius
+        ? previous.appleVenueId
+        : null;
+    Place? selectedPlace;
+    var accessible = previous?.stepFree ?? false;
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => StatefulBuilder(
@@ -1005,6 +1018,45 @@ class _MallRecordPageState extends State<MallRecordPage>
                   'Confirm you are at the recorded entrance facing inside. This coordinate will be used for walking directions.',
                 ),
               ),
+              if (venue != null)
+                Text(
+                  t(
+                    '已配對地圖商場${selectedPlace == null ? '' : '：${selectedPlace!.name}'}。確認前請核對係同一商場。',
+                    'Map mall paired${selectedPlace == null ? '' : ': ${selectedPlace!.name}'}. Check it is the same mall before confirming.',
+                  ),
+                ),
+              TextButton(
+                onPressed: () async {
+                  final choice = await showDialog<Place>(
+                    context: context,
+                    builder: (_) => MallGatePlacePicker(
+                      initialQuery: draft.name,
+                      gate: point,
+                      service: NativeNavigationServices(MapProvider.apple),
+                      tr: t,
+                    ),
+                  );
+                  if (context.mounted && choice != null) {
+                    update(() {
+                      selectedPlace = choice;
+                      venue = choice.appleVenueId;
+                    });
+                  }
+                },
+                child: Text(
+                  venue == null
+                      ? t('選填：配對地圖上嘅商場', 'Optional: pair the mall on the map')
+                      : t('更改地圖配對', 'Change map pairing'),
+                ),
+              ),
+              if (venue != null)
+                TextButton(
+                  onPressed: () => update(() {
+                    venue = null;
+                    selectedPlace = null;
+                  }),
+                  child: Text(t('取消地圖配對', 'Remove map pairing')),
+                ),
               CheckboxListTile(
                 value: accessible,
                 onChanged: (v) => update(() => accessible = v == true),
@@ -1028,8 +1080,42 @@ class _MallRecordPageState extends State<MallRecordPage>
     if (ok != true || !mounted || !_camera.running || draft.incomingId != id) {
       return;
     }
+    // The confirmation dialog or a map search may have outlived the original
+    // observation. Do not save an old point or a pose from a restarted camera.
+    if (!fix.usable(navigationNow(), const NavigationRules())) {
+      try {
+        fix = await NativeNavigationServices(MapProvider.apple).current();
+      } catch (_) {
+        fix = null;
+      }
+    }
+    if (!mounted ||
+        !_camera.running ||
+        generation != _camera.generation ||
+        draft.incomingId != id ||
+        fix == null ||
+        !fix.usable(navigationNow(), const NavigationRules()) ||
+        fix.accuracy <= 0 ||
+        fix.accuracy > const NavigationRules().linkedEntranceAccuracy ||
+        point.distanceTo(fix.coordinate) >
+            const NavigationRules().linkedEntranceRadius ||
+        (selectedPlace != null &&
+            selectedPlace!.coordinate.distanceTo(fix.coordinate) >
+                const NavigationRules().linkedEntranceRadius)) {
+      _notice = t(
+        '入口位置或相機狀態已變，未更改入口。企喺原入口再核對。',
+        'The position or camera changed. The entrance was not changed. Check again at the same entrance.',
+      );
+      return;
+    }
     draft.connectGate(
-      MallGate(id, point, accuracy: fix.accuracy, stepFree: accessible),
+      MallGate(
+        id,
+        fix.coordinate,
+        accuracy: fix.accuracy,
+        stepFree: accessible,
+        appleVenueId: venue,
+      ),
     );
     _notice = t(
       '已連接戶外入口。路線未儲存。',

@@ -666,20 +666,32 @@ class GuideShortcutBar extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Semantics(
-                header: true,
-                child: Text(
-                  title,
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
+        LayoutBuilder(
+          builder: (context, bounds) {
+            final heading = Semantics(
+              header: true,
+              child: Text(
+                title,
+                style: Theme.of(context).textTheme.titleMedium,
               ),
-            ),
-            if (onMore != null)
-              TextButton(onPressed: onMore, child: Text(moreLabel)),
-          ],
+            );
+            final more = onMore == null
+                ? null
+                : TextButton(onPressed: onMore, child: Text(moreLabel));
+            if (bounds.maxWidth < 320 ||
+                MediaQuery.textScalerOf(context).scale(16) > 24) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [heading, ?more],
+              );
+            }
+            return Row(
+              children: [
+                Expanded(child: heading),
+                if (more != null) Flexible(child: more),
+              ],
+            );
+          },
         ),
         GuideActionGrid(
           minCellWidth: 88,

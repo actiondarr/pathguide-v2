@@ -11,7 +11,10 @@ import 'mall_recording.dart';
 /// A verified historical recording, deliberately not a MallSavedMap.
 /// It cannot be supplied as today's navigation map.
 class MallHistoricalMap {
-  const MallHistoricalMap._(this.map, this.version);
+  MallHistoricalMap._(this.map, this.version, Iterable<String> retired,this.doorHistoryIncomplete)
+      : retiredDoorConflicts = Set.unmodifiable(retired);
+  final Set<String> retiredDoorConflicts;
+  final bool doorHistoryIncomplete;
   final MallMap map;
   final int version;
 
@@ -21,6 +24,9 @@ class MallHistoricalMap {
   };
 }
 
+class MallRollbackRetiredDoorConflict extends MallRollbackClosureConflict {
+  const MallRollbackRetiredDoorConflict();
+}
 class MallRollbackClosureConflict extends RouteStoreFailure {
   const MallRollbackClosureConflict() : super(RouteProblem.conflict);
 }
@@ -48,8 +54,23 @@ class MallStore {
 
   Future<List<String>> activeIds() => _store.activeMallIds();
 
-  Future<bool> isCurrent(MallSavedMap saved) =>
-      _store.isActive(saved.map.id, saved.version, saved.revision);
+  Future<bool> isCurrent(MallSavedMap saved) => _store.isActive(
+    saved.map.id,
+    saved.version,
+    saved.revision,
+    saved.catalogClosures,
+  );
+
+  int get catalogGeneration => _store.mallCatalogGeneration;
+  Stream<void> get catalogChanges => _store.mallCatalogChanges;
+
+  /// One-way invalidation for a running trip; never authorizes a new map.
+  Stream<void> invalidations(MallSavedMap saved) => _store.mallInvalidations(
+    saved.map.id,
+    saved.version,
+    saved.revision,
+    saved.catalogClosures,
+  );
 
   Future<MallSavedMap> read(RouteLibraryEntry entry) => readCurrent(entry.id);
 
@@ -82,6 +103,7 @@ class MallStore {
       state.revision,
       snapshot.document.views,
       state.media,
+      catalogClosures: state.passages,
     );
   }
 
@@ -112,7 +134,10 @@ class MallStore {
     if (!snapshot.published || !snapshot.document.compatible || map == null) {
       throw const RouteStoreFailure(RouteProblem.incompatible);
     }
-    return MallHistoricalMap._(map, snapshot.version);
+    final doors=await _store.inspectMallDoorRestore(
+      map.id,version,expectedRevision:current.revision,expectedActiveVersion:current.version,
+    );
+    return MallHistoricalMap._(map,snapshot.version,doors.retired,doors.missingHistory);
   }
 
   /// A restore selects an existing authenticated recording; it never creates
@@ -126,6 +151,10 @@ class MallStore {
       throw const RouteStoreFailure(RouteProblem.conflict);
     }
     final target = await readHistorical(latest, version);
+    if(target.doorHistoryIncomplete) throw const RouteStoreFailure(RouteProblem.conflict);
+    if (target.retiredDoorConflicts.isNotEmpty) {
+      throw const MallRollbackRetiredDoorConflict();
+    }
     if (target.unrepresentableClosures(latest).isNotEmpty) {
       throw const MallRollbackClosureConflict();
     }

@@ -45,11 +45,14 @@ class MallDoorDetails {
     this.detail = '',
     this.aliases = const [],
     this.existingShopId,
+    this.reviewedOldDoors = const {},
   });
   final String name, detail;
   final List<String> aliases;
   final MallSide side;
   final String? existingShopId;
+  // Explicit per-approach review: true = still a shop entrance, false = no longer opens into this shop.
+  final Map<String, bool> reviewedOldDoors;
 }
 
 class MallSignDraft {
@@ -71,10 +74,15 @@ class MallSavedMap {
     this.version,
     this.revision,
     Iterable<CapturedRouteView> views,
-    Map<String, Uint8List> media,
-  ) : views = List.unmodifiable(views),
-      media = Map.unmodifiable(media);
+    Map<String, Uint8List> media, {
+    Map<String, bool> catalogClosures = const {},
+  }) : views = List.unmodifiable(views),
+       media = Map.unmodifiable(media),
+       catalogClosures = Map.unmodifiable(catalogClosures);
 
+  // Authenticated active closure overlay, distinct from the immutable saved
+  // map's built-in closed segments. Memory only; no document format change.
+  final Map<String, bool> catalogClosures;
   final MallMap map;
   final int version, revision;
   final List<CapturedRouteView> views;
@@ -158,10 +166,14 @@ class MallRecording {
     return exit;
   }
 
+  MallGate? get currentOutdoorGate => _gates[incomingId];
+
   void connectGate(MallGate gate) {
     if (gate.startId != _incomingId ||
         !atStart ||
         _direction != null ||
+        (gate.appleVenueId != null &&
+            !MallGate.validVenueId(gate.appleVenueId)) ||
         !gate.coordinate.valid ||
         !gate.accuracy.isFinite ||
         gate.accuracy <= 0 ||
@@ -389,6 +401,12 @@ class MallRecording {
   bool get hasApproach => _approach != null;
   int get pendingIntermediateCount => _intermediate.length;
   bool get hasStart => _starts.isNotEmpty;
+  Map<String, String> doorsToReview(String shopId, String? sameNode) => {
+    for (final id in _shops[shopId]?.entrances.keys ?? const <String>[])
+      if (_segments[id] case final edge?
+          when !edge.blocked && edge.toId != sameNode)
+        id: '${_floors[_nodes[edge.toId]!.floorId]!.label} · ${_nodes[edge.fromId]!.name} → ${_nodes[edge.toId]!.name}',
+  };
   Iterable<MallNode> get floorNodes =>
       _nodes.values.where((node) => node.floorId == floor.id);
   Iterable<MallShop> get floorShops =>
@@ -683,13 +701,28 @@ class MallRecording {
               ))) {
         throw const FormatException('Check the shop name and unit');
       }
+      final requiredDoors = existing == null
+          ? <String>{}
+          : doorsToReview(existing.id, existingNodeId).keys.toSet();
+      if (door.reviewedOldDoors.length != requiredDoors.length ||
+          !requiredDoors.containsAll(door.reviewedOldDoors.keys)) {
+        throw const FormatException(
+          'Confirm each previous shop entrance before saving the new door',
+        );
+      }
       shop = MallShop(
         existing?.id ?? newId(),
         floor.id,
         door.name,
         door.detail,
         door.aliases,
-        {...?existing?.entrances, edge.id: door.side},
+        {
+          for (final old
+              in existing?.entrances.entries ??
+                  const <MapEntry<String, MallSide>>[])
+            if (door.reviewedOldDoors[old.key] != false) old.key: old.value,
+          edge.id: door.side,
+        },
       );
     }
 

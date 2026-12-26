@@ -122,7 +122,8 @@ void main() {
       await tester.tap(find.text('刪除整個商場「測試商場新名」'));
       await waitFor(tester, find.text('刪除整個商場'));
       await tester.tap(find.text('刪除整個商場'));
-      await waitFor(tester, find.text('呢部手機未有商場路網。'));
+      await waitFor(tester, find.textContaining('呢部手機未有商場路網。'));
+      expect(find.textContaining('請同行者先錄一條商場路線'), findsOneWidget);
       await finishIo(tester, () async {
         final reopened = await MallStore.open(root: root, vault: vault);
         expectSync(await reopened.list(), isEmpty);

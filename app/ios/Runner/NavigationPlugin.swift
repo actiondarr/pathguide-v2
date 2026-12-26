@@ -241,9 +241,13 @@ final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLL
     }
     return items.filter { $0.placemark.isoCountryCode == "HK" }.prefix(10).map { item -> [String: Any] in
       let c = item.placemark.coordinate
-      return ["provider": "apple", "id": "\(c.latitude),\(c.longitude):\(item.name ?? "")",
+      var place: [String: Any] = ["provider": "apple", "id": "\(c.latitude),\(c.longitude):\(item.name ?? "")",
               "name": item.name ?? "目的地", "address": item.placemark.title ?? "",
               "coordinate": ["latitude": c.latitude, "longitude": c.longitude]]
+      if #available(iOS 18.0, *), let venueID = item.identifier?.rawValue, !venueID.isEmpty {
+        place["appleVenueId"] = venueID
+      }
+      return place
     }
   }
   private func configureTracking(recorded: Bool) {

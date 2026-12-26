@@ -393,6 +393,11 @@ void main() {
         await disk(t, () => h.store.rename(oldRow, '已改名商場'));
         await h.showManagement();
         await h.press('繼續智能錄路草稿：測試商場');
+        await h.wait(find.text('呢份草稿係舊路網'));
+        expect(find.textContaining('不能續錄或導航'), findsOneWidget);
+        expect(find.text('保留唯讀副本，騰出草稿位置'), findsOneWidget);
+        expect(h.native.calls, isEmpty);
+        await h.press('保留現狀');
         await h.wait(find.textContaining('正式路網已更改，未能安全續錄'));
         expect(find.byType(MallRecordPage), findsNothing);
         expect(

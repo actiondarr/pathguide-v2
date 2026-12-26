@@ -71,6 +71,7 @@ class OutdoorReplayPage extends OutdoorRoutePage {
     this.startImmediately = false,
     this.direction = OutdoorReplayDirection.forward,
     this.refreshReverseApproval,
+    this.refreshForwardSnapshot,
     this.coveredStore,
     this.coveredVisionFactory,
   });
@@ -81,7 +82,7 @@ class OutdoorReplayPage extends OutdoorRoutePage {
   final VoidCallback? onFinished;
   final bool startImmediately;
   final OutdoorReplayDirection direction;
-  final Future<RouteSnapshot?> Function()? refreshReverseApproval;
+  final Future<RouteSnapshot?> Function()? refreshReverseApproval, refreshForwardSnapshot;
   final OutdoorRouteStore? coveredStore;
   final VisionSource Function(RouteObjectFeed)? coveredVisionFactory;
 
@@ -102,7 +103,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   bool _validatingReturn = false, _returnUnavailable = false;
   int _returnEpoch = 0;
   bool get _published =>
-      (!_return || (widget.snapshot.canReplayReverse && !_returnUnavailable)) &&
+      !_returnUnavailable && (!_return || widget.snapshot.canReplayReverse) &&
       ((widget.snapshot.published && _track.draftReason == null) ||
           _track.partiallyReplayable);
   bool get _showStartNotes =>
@@ -403,6 +404,11 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   OutdoorCoveredPassage? _coveredPassage;
   Map<String, Uint8List> _coveredReferences = {}, _coveredImages = {};
   bool _coveredPolling = false, _coveredTransition = false;
+  // Version authentication and the live camera confirmation both await I/O.
+  // Preserve input order; a newer callback must not consume witness 2 first.
+  bool _checkingCoveredGps = false;
+  final _coveredGpsPending =
+      <({LocationFix fix, RouteKeyframe frame, int epoch})>[];
   int _coveredEpoch = 0;
   String? _coveredStatus;
   _CoveredNotice? _coveredNotice;
@@ -435,6 +441,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     _coveredStore = null;
     _coveredExitFrame = null;
     _coveredExitAt = null;
+    _coveredGpsPending.clear();
     // Feed/model initialization is optional and never owns the route camera.
     // Invalidate it synchronously. RecognitionSession serializes any later
     // direct-camera acquisition behind the canceled generation; the exact
@@ -1420,19 +1427,25 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     child: Text(tr('用地圖規劃至下一個實錄路段', 'Plan map route to next recorded section')),
   );
 
+  String get _changedRecordingMessage => _return
+      ? tr('回程核對已改變或無法確認，請返回路線列表重新選擇。','Return approval changed or could not be verified. Return to the route list and select again.')
+      : tr('呢條路線已更新或暫時未能核對。未開始去程，請返回列表重新選擇。','The route changed or cannot be checked. Outbound navigation has not started. Return to the list and select again.');
+
   Future<void> _begin() async {
     if (!_published || _validatingReturn || _coveredVersionInvalid) return;
     var snapshot = widget.snapshot;
-    if (_return && widget.refreshReverseApproval != null) {
+    final refresh = _return ? widget.refreshReverseApproval : widget.refreshForwardSnapshot;
+    if (refresh != null) {
       final epoch = ++_returnEpoch;
       setState(() => _validatingReturn = true);
       try {
-        final actual = await widget.refreshReverseApproval!();
+        final actual = await refresh();
         if (!mounted || _leaving || !foreground || epoch != _returnEpoch) {
           return;
         }
         if (actual == null ||
-            !actual.canReplayReverse ||
+            actual.document.id != snapshot.document.id ||
+            (_return && !actual.canReplayReverse) ||
             actual.version != snapshot.version ||
             actual.manifestSha != snapshot.manifestSha ||
             !setEquals(
@@ -1447,10 +1460,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
           setState(() => _returnUnavailable = true);
           unawaited(
             say(
-              tr(
-                '回程核對已改變或無法確認，請返回路線列表重新選擇。',
-                'Return approval changed or could not be verified. Return to the route list and select again.',
-              ),
+              _changedRecordingMessage,
             ),
           );
         }
@@ -1480,10 +1490,38 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   @override
   void onFix(LocationFix fix) {
     if (_replay?.coveredExitCurrent(now) == true) {
-      unawaited(_checkCoveredGpsFix(fix));
+      final frame = _coveredExitFrame, localizer = _coveredLocalizer;
+      if (frame == null || localizer == null) return;
+      if (_coveredGpsPending.length >= 2) {
+        // Cannot check every witness in time. Drop the entire pair rather
+        // than skip a possibly conflicting fix or manufacture a direction.
+        _coveredGpsPending.clear();
+        _rejectCoveredObservation(localizer);
+        return;
+      }
+      _coveredGpsPending.add((fix: fix, frame: frame, epoch: _coveredEpoch));
+      if (!_checkingCoveredGps) unawaited(_drainCoveredGps());
       return;
     }
     _applyFix(fix);
+  }
+
+  Future<void> _drainCoveredGps() async {
+    _checkingCoveredGps = true;
+    try {
+      while (_coveredGpsPending.isNotEmpty) {
+        final job = _coveredGpsPending.removeAt(0);
+        if (!mounted || !_active ||
+            _coveredEpoch != job.epoch ||
+            !identical(_coveredExitFrame, job.frame) ||
+            _replay?.coveredExitCurrent(now) != true) {
+          continue;
+        }
+        await _checkCoveredGpsFix(job.fix);
+      }
+    } finally {
+      _checkingCoveredGps = false;
+    }
   }
 
   Future<void> _checkCoveredGpsFix(LocationFix fix) async {
@@ -2196,12 +2234,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
               if (_returnUnavailable)
                 Semantics(
                   liveRegion: true,
-                  child: Text(
-                    tr(
-                      '回程核對已改變或無法確認，請返回路線列表重新選擇。',
-                      'Return approval changed or could not be verified. Return to the route list and select again.',
-                    ),
-                  ),
+                  child: Text(_changedRecordingMessage),
                 ),
               if (replay == null && _showStartNotes) _startClues(),
               if (replay != null && state != null) ...[

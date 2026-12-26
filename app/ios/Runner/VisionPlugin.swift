@@ -966,6 +966,7 @@ final class IOSObjectModel {
   let transposed: Bool
   private let classIds: [Int]
   private let pilotContract: IOSObjectModelContract?
+  var timingProbe: ((String) -> Void)?
   var bufferState: String {
     "input=\(interpreter.inputByteCount)B output=\(interpreter.outputByteCount)B"
   }
@@ -999,6 +1000,7 @@ final class IOSObjectModel {
 
   func detect(_ pixelBuffer: CVPixelBuffer, rotation: Int, threshold: Float32) throws
     -> (IOSPreparedFrame, [Float32], IOSDecodeResult, [IOSDetection], Double) {
+    let totalStart = timingProbe == nil ? nil : CFAbsoluteTimeGetCurrent()
     let prepared = try IOSFramePreprocessor.prepare(
       pixelBuffer: pixelBuffer,
       inputSize: inputSize,
@@ -1032,6 +1034,10 @@ final class IOSObjectModel {
       maximum: 100, prioritizePilot: pilotContract != nil
     )
 
+    if let probe = timingProbe, let totalStart {
+      let finish = CFAbsoluteTimeGetCurrent()
+      probe(String(format: "model classes=%d preprocessMs=%.1f inferenceMs=%.1f decodeMs=%.1f", modelClassCount, (start - totalStart) * 1000, inferenceMs, (finish-start) * 1000 - inferenceMs))
+    }
     return (prepared, values, decoded, candidates, inferenceMs)
   }
 }
@@ -1073,6 +1079,10 @@ final class IOSDualDetector {
       }
       mode = "dual_trial"
     } catch { degrade() }
+  }
+  func observeTimings(_ probe: ((String) -> Void)?) {
+    fallback.timingProbe = probe
+    for model in pilots { model.timingProbe = probe }
   }
   func invalidate() { snapshots.removeAll(); conditionalEvidence.reset(); fallbackObserved = false; evidenceAgeMs = 0 }
   private func degrade() {

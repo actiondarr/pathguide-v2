@@ -25,6 +25,7 @@ import 'recognition_session_test.dart' as vision;
 import 'route_camera_fixture.dart';
 import 'support/mall_fixture.dart';
 import 'support/g15_capture.dart';
+import 'support/pump_real_io.dart';
 
 Future<void> waitFor(WidgetTester tester, Finder target) async {
   for (var attempt = 0; attempt < 1200; attempt++) {
@@ -892,6 +893,7 @@ void main() {
       final detectors = <vision.Camera>[];
       var walkingStatus = 'denied';
       String? cameraHealth;
+      final deliveredHealth = <(int, String)>[];
       (int, int)? next;
       final native = RouteNativeFixture()
         ..changeCapture = (result) {
@@ -906,6 +908,7 @@ void main() {
           (reply['header'] as Map)['walkingStatus'] = walkingStatus;
           if (cameraHealth != null) {
             (reply['header'] as Map)['cameraHealth'] = cameraHealth;
+            deliveredHealth.add((sequence, cameraHealth!));
           }
           return reply;
         };
@@ -1127,16 +1130,29 @@ void main() {
 
       Future<void> frame(int reference, int steps) async {
         final expected = compared + 1;
+        final previousEmptyPolls = noFramePolls;
         next = (reference, steps);
         await tester.pump(const Duration(milliseconds: 801));
-        for (var attempt = 0; attempt < 160 && compared < expected; attempt++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 2)),
-          );
-          await tester.pump(const Duration(milliseconds: 20));
-        }
+        // Native comparison is only the start of the final decision. The
+        // subsequent empty poll can begin only after this frame passes the
+        // real map/lease checks and the serial observation finishes.
+        await waitForRealIo(
+          tester,
+          () => compared >= expected && noFramePolls > previousEmptyPolls,
+          description: 'This one frame must complete the navigation pipeline',
+        );
         expect(compared, expected);
         await tester.pumpAndSettle();
+      }
+
+      Future<void> repeatCurrentCue() async {
+        final before = announcements.length;
+        await h5Repeat(tester, '重聽下一步');
+        await waitForRealIo(
+          tester,
+          () => announcements.length > before,
+          description: 'A requested repeat must produce a new verified cue',
+        );
       }
 
       await tester.pump(const Duration(milliseconds: 801));
@@ -1168,7 +1184,7 @@ void main() {
       expect(preferences.objectSpeech, isFalse);
       expect(detectors.last.disposed, 0);
       await tapLabel(tester, '關閉');
-      await h5Repeat(tester, '重聽下一步');
+      await repeatCurrentCue();
       expect(announcements.last, contains('沿已錄通道直行'));
       expect(announcements.last, isNot(contains('開始去')));
       expect(native.current, same(original));
@@ -1193,13 +1209,13 @@ void main() {
       expect(native.calls.where((m) => m == 'start'), hasLength(1));
       expect(find.byTooltip('辨識設定').hitTestable(), findsOneWidget);
       final beforeRepeat = announcements.length;
-      await h5Repeat(tester, '重聽下一步');
+      await repeatCurrentCue();
       expect(announcements.length, beforeRepeat + 1);
       expect(announcements.last, '到 KFC 分叉，喺呢度右轉。');
       await frame(99, 9); // A fresh image that matches none of the saved poses.
       expect(announcements.last, contains('方向提示已暫停'));
       final beforeLostRepeat = announcements.length;
-      await h5Repeat(tester, '重聽下一步');
+      await repeatCurrentCue();
       expect(announcements.length, beforeLostRepeat + 1);
       expect(announcements.last, contains('等候重新辨認'));
       expect(announcements.last, contains('重新確認位置'));
@@ -1212,15 +1228,27 @@ void main() {
       expect(announcements.last, '到 KFC 分叉，喺呢度右轉。');
       // Native bad health must interrupt the existing route without restarting hardware.
       Future<void> healthFrame(String health) async {
+        final expectedSequence = sequence + 1;
+        final previousEmptyPolls = noFramePolls;
+        final previousHealthCount = deliveredHealth.length;
         cameraHealth = health;
         next = (3, 9);
         await tester.pump(const Duration(milliseconds: 801));
-        for (var attempt = 0; attempt < 100; attempt++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 2)),
-          );
-          await tester.pump(const Duration(milliseconds: 5));
-        }
+        // An idle poll may be doing the authenticated disk check. The fake
+        // timer may skip the next poll while it is occupied. Require this
+        // original one health frame to be consumed and processed instead of
+        // assuming a fixed fake-time sleep supplied it.
+        await waitForRealIo(
+          tester,
+          () =>
+              next == null &&
+              sequence == expectedSequence &&
+              noFramePolls > previousEmptyPolls,
+          description: 'The one injected $health frame must finish processing',
+        );
+        expect(deliveredHealth.skip(previousHealthCount), [
+          (expectedSequence, health),
+        ]);
         await tester.pumpAndSettle();
       }
 
@@ -1249,7 +1277,7 @@ void main() {
       native.sendEvent('paused');
       await waitFor(tester, find.text('重新定位並繼續'));
       expect(announcements.last, contains('方向提示已暫停'));
-      await h5Repeat(tester, '重聽下一步');
+      await repeatCurrentCue();
       expect(detectors.last.disposed, 1);
       expect(find.bySemanticsLabel('重新定位並繼續'), findsOneWidget);
       expect(find.bySemanticsLabel('結束導航'), findsOneWidget);
@@ -1294,7 +1322,7 @@ void main() {
       final resume = announcements.last;
       expect(resume, contains('按「重新定位並繼續」'));
       expect(resume, isNot(contains('右轉')));
-      await h5Repeat(tester, '重聽下一步');
+      await repeatCurrentCue();
       await tester.pumpAndSettle();
       expect(announcements.length, beforeClosingHelp + 2);
       expect(announcements.last, resume);

@@ -23,6 +23,7 @@ import 'navigation_test.dart' as nav_fixture;
 import 'outdoor_route_fixtures.dart';
 import 'support/g15_capture.dart';
 import 'support/mall_fixture.dart';
+import 'support/pump_real_io.dart';
 
 Future<Directory> directory(WidgetTester t) async {
   final root = (await t.runAsync(
@@ -396,6 +397,11 @@ void main() {
         expect(find.text('選用這段室內路線').hitTestable(), findsOneWidget);
         await captureG15(t, 'g57-s3-explicit-start-$suffix');
         await tapLabel(t, '選用這段室內路線');
+        await waitForRealIo(
+          t,
+          () => plan != null,
+          description: 'The explicitly selected start must be authenticated and returned',
+        );
         await t.pumpAndSettle();
         expect(plan?.startId, fork.start.id);
         expect(plan?.shopId, fork.bookShop.id);

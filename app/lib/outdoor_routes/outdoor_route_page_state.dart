@@ -222,8 +222,8 @@ String outdoorDraftLabel(OutdoorDraftReason? reason, bool english) =>
             : '草稿，未能重行。只記錄到起點一個軌跡點。',
       OutdoorDraftReason.gap =>
         english
-            ? 'A gap is recorded and there is not yet enough verified recorded path to guide a walk. Recording saved.'
-            : '軌跡有缺口，且未有足夠已核對路段，未能重行。已保留記錄。',
+            ? 'A gap is recorded and there is not yet enough verified recorded path to guide a walk.'
+            : '軌跡有缺口，且未有足夠已核對路段，未能重行。已保留記錄供核對。',
       OutdoorDraftReason.shortTrack =>
         english
             ? 'Draft only. Replay unavailable. The track is too short to check walking direction.'

@@ -544,6 +544,7 @@ const english = <String, String>{
   "定位暫時不足，請到較開揚位置。": "Location is unreliable. Move to a more open area.",
   "未能完成導航操作，請重試。": "Unable to complete navigation. Please retry.",
   "正在搜尋目的地。": "Searching for destinations.",
+  "未能核對收藏地點，請重新搜尋目的地。": "This saved place could not be verified. Search for the destination again.",
   "找不到目的地，請修改名稱或地址。": "Destination not found. Edit the name or address.",
   "正在取得目前位置。": "Getting your current location.",
   "定位暫時不足，請到較開揚位置重試，並開啟精確定位。": "Location is unreliable. Enable precise location and retry in a more open area.",

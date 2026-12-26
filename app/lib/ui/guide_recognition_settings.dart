@@ -184,6 +184,24 @@ class _GuideRecognitionSettingsActionState
                               ],
                             ),
                           ),
+                          ListTile(
+                            title: Text(t('碰撞預警', 'Collision warnings')),
+                            subtitle: Text(
+                              t(
+                                '本畫面未有可靠嘅碰撞量測。',
+                                'Reliable collision measurements are unavailable here.',
+                              ),
+                            ),
+                          ),
+                          ListTile(
+                            title: Text(t('路面通行提示', 'Surface guidance')),
+                            subtitle: Text(
+                              t(
+                                '本畫面未能可靠判斷路面通行。',
+                                'Reliable surface accessibility is unavailable here.',
+                              ),
+                            ),
+                          ),
                         ],
                       );
                     },

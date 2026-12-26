@@ -6,6 +6,11 @@ import '../route_memory/route_package.dart';
 import '../route_memory/route_token.dart';
 import 'outdoor_track.dart';
 
+class OutdoorVersionLimit extends RouteStoreFailure {
+  const OutdoorVersionLimit(this.limit) : super(RouteProblem.capacity);
+  final int limit;
+}
+
 class OutdoorRouteStore {
   OutdoorRouteStore(this.store);
   final EncryptedRouteStore store;
@@ -37,6 +42,40 @@ class OutdoorRouteStore {
       a.activeVersion == b.activeVersion &&
       a.draftVersion == b.draftVersion &&
       jsonEncode(a.versions) == jsonEncode(b.versions);
+
+  /// Checks the currently selected version and its authenticated contents.
+  /// Historical files can still be read separately but do not qualify here.
+  Future<RouteSnapshot> readCurrentSelection(
+    RouteLibraryEntry expected, {
+    required int version,
+    String? manifestSha,
+  }) async {
+    final latest = await _entry(expected.id);
+    if (!_sameEntry(expected, latest) ||
+        (latest.activeVersion != version && latest.draftVersion != version)) {
+      throw const RouteStoreFailure(RouteProblem.conflict);
+    }
+    final snapshot = await store.read(expected.id, version: version);
+    if ((manifestSha != null && manifestSha != snapshot.manifestSha) ||
+        !_sameEntry(latest, await _entry(expected.id))) {
+      throw const RouteStoreFailure(RouteProblem.conflict);
+    }
+    return snapshot;
+  }
+
+  Future<void> checkRevisionRoom(
+    RouteLibraryEntry expected,
+    RouteSnapshot source,
+  ) async {
+    await readCurrentSelection(
+      expected,
+      version: source.version,
+      manifestSha: source.manifestSha,
+    );
+    if (expected.versions.length >= store.limits.versionsPerRoute) {
+      throw OutdoorVersionLimit(store.limits.versionsPerRoute);
+    }
+  }
 
   /// History pruning retains monotonic allocation, so the next number may
   /// exceed max(known versions) + 1. A lost write receipt instead requires
@@ -305,6 +344,15 @@ class OutdoorRouteStore {
         if (successor == null) rethrow;
         persistedVersion = successor;
       }
+      bool initialSelection(RouteLibraryEntry e) =>
+          e.revision == 1 &&
+          e.problem == null &&
+          e.versions.length == 1 &&
+          e.versions.single == recoverVersion &&
+          (e.draftVersion ?? e.activeVersion) == recoverVersion;
+      if (expectedRevision == 0 && !initialSelection(await _entry(document.id))) {
+        rethrow;
+      }
       final persisted = await store.read(
         document.id,
         version: persistedVersion,
@@ -317,6 +365,9 @@ class OutdoorRouteStore {
                 previousVersions,
               ) !=
               persistedVersion) {
+        rethrow;
+      }
+      if (expectedRevision == 0 && !initialSelection(await _entry(document.id))) {
         rethrow;
       }
       final actual = persisted.document.toMap();

@@ -909,6 +909,102 @@ void main() {
     await close(tester);
   });
 
+  testWidgets('Build66 more controls expose one name, state and tap', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(430, 932);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final semantics = tester.ensureSemantics();
+    await start(tester, initialSection: AppSection.explore);
+    await openControls(tester);
+    for (final (tooltip, name) in [('關閉播報', '今次自動播報'), ('隱藏標籤', '今次物件標籤')]) {
+      final control = find.byTooltip(tooltip);
+      await tester.ensureVisible(control);
+      await tester.pump();
+      final data = tester.getSemantics(control).getSemanticsData();
+      expect(data.label, name);
+      expect(data.hasAction(ui.SemanticsAction.tap), isTrue);
+      expect(data.flagsCollection.isToggled, ui.Tristate.isTrue);
+    }
+    await capture(tester, 'build66-more-controls');
+    semantics.dispose();
+    await close(tester);
+  });
+
+  testWidgets(
+    'Build66 compact English more controls retain one focusable action',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 568);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final semantics = tester.ensureSemantics();
+      await start(
+        tester,
+        initialSection: AppSection.explore,
+        settings: AppSettings.memory(language: AppLanguage.english),
+      );
+      await tester.tap(find.byKey(const ValueKey('vision-settings-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      final status = find.byKey(const ValueKey('recognition-more-status'));
+      await tester.ensureVisible(status);
+      await tester.pump();
+      expect(tester.getSize(status).width, lessThanOrEqualTo(292));
+      for (final (tooltip, name) in [
+        ('Turn speech off', 'Automatic speech this session'),
+        ('Hide labels', 'Object labels this session'),
+      ]) {
+        final control = find.byTooltip(tooltip);
+        await tester.ensureVisible(control);
+        await tester.pump();
+        final data = tester.getSemantics(control).getSemanticsData();
+        expect(data.label, name);
+        expect(data.hasAction(ui.SemanticsAction.tap), isTrue);
+        expect(data.flagsCollection.isToggled, ui.Tristate.isTrue);
+        expect(tester.getSize(control).height, greaterThanOrEqualTo(44));
+      }
+      expect(tester.takeException(), isNull);
+      await capture(tester, 'build66-more-controls-compact-en');
+      semantics.dispose();
+      await close(tester);
+    },
+  );
+
+  testWidgets(
+    'Build66 primary recognition settings retain safety limits without duplicate menu',
+    (tester) async {
+      await start(tester, initialSection: AppSection.explore);
+      await tester.tap(find.byTooltip('辨識設定'));
+      await tester.pumpAndSettle();
+      final scroll = find
+          .descendant(
+            of: find.byType(BottomSheet),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      for (final label in ['本畫面未有可靠嘅碰撞量測。', '本畫面未能可靠判斷路面通行。']) {
+        final text = find.text(label);
+        if (text.evaluate().isEmpty) {
+          await tester.scrollUntilVisible(text, 100, scrollable: scroll);
+        }
+        await tester.ensureVisible(text);
+        await tester.pumpAndSettle();
+        expect(text.hitTestable(), findsOneWidget);
+      }
+      await tester.tap(find.byKey(const ValueKey('runtime-recognition-done')));
+      await tester.pumpAndSettle();
+      await openControls(tester);
+      expect(find.byTooltip('提示設定'), findsNothing);
+      expect(find.text('重聽目前辨識結果'), findsOneWidget);
+      await close(tester);
+    },
+  );
+
   testWidgets('daily recognition hides model and diagnostic controls', (
     tester,
   ) async {
@@ -919,7 +1015,7 @@ void main() {
     expect(find.text('技術資料'), findsNothing);
     expect(find.byKey(const ValueKey('speech-threshold')), findsNothing);
     expect(find.byKey(const ValueKey('detection-threshold')), findsNothing);
-    expect(find.text('自動播報'), findsOneWidget);
+    expect(find.text('今次自動播報'), findsOneWidget);
     await close(tester);
   });
 
@@ -1346,40 +1442,74 @@ void main() {
 
   for (final english in [false, true]) {
     for (final compact in [false, true]) {
-      testWidgets('Build63 V1 actual live camera controls, labels and question (en=$english compact=$compact)', (tester) async {
-        final semantics = tester.ensureSemantics();
-        try {
-          tester.view.devicePixelRatio = 1;
-          tester.view.physicalSize = compact ? const Size(320, 568) : const Size(430, 932);
-          tester.platformDispatcher.textScaleFactorTestValue = compact ? 2 : 1;
-          addTearDown(tester.view.reset);
-          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-          final settings = AppSettings.memory(language: english ? AppLanguage.english : AppLanguage.chinese);
-          await start(tester, initialSection: AppSection.explore, settings: settings);
-          questionFrame(.15);
-          await flushAsync(tester);
-          final label = english ? 'Ask about the view' : '問目前畫面';
-          expect(find.bySemanticsLabel(label), findsOneWidget);
-          final ask = find.byTooltip(label).hitTestable();
-          expect(ask, findsOneWidget);
-          if (!const bool.fromEnvironment('SCENE_DESCRIPTION_ENABLED')) {
-            final sceneLabel = english ? 'Scene descriptions unavailable' : '場景描述未啟用';
-            final disabled = tester.getSemantics(find.bySemanticsLabel(sceneLabel));
-            expect(disabled.getSemanticsData().hint, contains(english ? 'not enabled' : '未啟用'));
-            expect(tester.widget<GuideRoundAction>(find.byKey(const ValueKey('live-scene-auto'))).onPressed, isNull);
+      testWidgets(
+        'Build63 V1 actual live camera controls, labels and question (en=$english compact=$compact)',
+        (tester) async {
+          final semantics = tester.ensureSemantics();
+          try {
+            tester.view.devicePixelRatio = 1;
+            tester.view.physicalSize = compact
+                ? const Size(320, 568)
+                : const Size(430, 932);
+            tester.platformDispatcher.textScaleFactorTestValue = compact
+                ? 2
+                : 1;
+            addTearDown(tester.view.reset);
+            addTearDown(
+              tester.platformDispatcher.clearTextScaleFactorTestValue,
+            );
+            final settings = AppSettings.memory(
+              language: english ? AppLanguage.english : AppLanguage.chinese,
+            );
+            await start(
+              tester,
+              initialSection: AppSection.explore,
+              settings: settings,
+            );
+            questionFrame(.15);
+            await flushAsync(tester);
+            final label = english ? 'Ask about the view' : '問目前畫面';
+            expect(find.bySemanticsLabel(label), findsOneWidget);
+            final ask = find.byTooltip(label).hitTestable();
+            expect(ask, findsOneWidget);
+            if (!const bool.fromEnvironment('SCENE_DESCRIPTION_ENABLED')) {
+              final sceneLabel = english
+                  ? 'Scene descriptions unavailable'
+                  : '場景描述未啟用';
+              final disabled = tester.getSemantics(
+                find.bySemanticsLabel(sceneLabel),
+              );
+              expect(
+                disabled.getSemanticsData().hint,
+                contains(english ? 'not enabled' : '未啟用'),
+              );
+              expect(
+                tester
+                    .widget<GuideRoundAction>(
+                      find.byKey(const ValueKey('live-scene-auto')),
+                    )
+                    .onPressed,
+                isNull,
+              );
+            }
+            expect(tester.takeException(), isNull);
+            await capture(
+              tester,
+              'g63-v1-live-${english ? "en" : "zh"}-${compact ? "compact" : "normal"}',
+            );
+            await tester.tap(ask);
+            await tester.pumpAndSettle();
+            expect(find.widgetWithText(AlertDialog, label), findsOneWidget);
+            expect(tester.takeException(), isNull);
+            await tester.binding.handlePopRoute();
+            await tester.pumpAndSettle();
+            expect(find.byTooltip(label).hitTestable(), findsOneWidget);
+            await close(tester);
+          } finally {
+            semantics.dispose();
           }
-          expect(tester.takeException(), isNull);
-          await capture(tester, 'g63-v1-live-${english ? "en" : "zh"}-${compact ? "compact" : "normal"}');
-          await tester.tap(ask);
-          await tester.pumpAndSettle();
-          expect(find.widgetWithText(AlertDialog, label), findsOneWidget);
-          expect(tester.takeException(), isNull);
-          await tester.binding.handlePopRoute();
-          await tester.pumpAndSettle();
-          expect(find.byTooltip(label).hitTestable(), findsOneWidget);
-          await close(tester);
-        } finally { semantics.dispose(); }
-      });
+        },
+      );
     }
   }
 

@@ -374,7 +374,13 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
   private let sessionQueue = DispatchQueue(label: "hk.pathguide.route-camera.session")
   private let imageQueue = DispatchQueue(label: "hk.pathguide.route-camera.jpeg", qos: .userInitiated)
   private let mailbox = RouteFrameMailbox()
-  private let objectQueue = DispatchQueue(label: "hk.pathguide.route.objects", qos: .utility)
+  // This is a live camera consumer with a strict capture-to-result deadline,
+  // not deferrable background work. Use regular QoS, below userInitiated
+  // landmark JPEG work. One in-flight task, thermal pacing and expiry stay
+  // mandatory. Never make camera capture or navigation wait for inference.
+  private let objectQueue = DispatchQueue(label: "hk.pathguide.route.objects", qos: .default)
+  // Optional local diagnostic observer. Never contains images, boxes, locations or route IDs.
+  var objectTimingProbe: ((String) -> Void)?
   private let loadObjects: RouteObjectTask.Load
   private var objects: RouteObjectTask?
   private let sceneQueue = DispatchQueue(label: "hk.pathguide.route.scene", qos: .utility)
@@ -631,12 +637,14 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
       after: mailbox.snapshot(epoch: context.epoch)?.sequence ?? 0)
     objects = task
     let load = loadObjects
+    let probe = objectTimingProbe
     objectQueue.async { [weak task] in
       guard let task else { DispatchQueue.main.async { result(["loaded": false]) }; return }
       let loaded: (Int, Int, RouteObjectTask.Detect)?
       if let pilotPaths = args["dualTrialPaths"] as? [String: String] {
         if let base = try? IOSObjectModel(path: path, ids: ids.map(\.intValue), threads: 2, tensorContract: tensorContract) {
           task.dual = IOSDualDetector(fallback: base, ids: ids.map(\.intValue), pilotPaths: pilotPaths)
+          if let probe { task.dual?.observeTimings(probe) }
           loaded = (base.modelClassCount, base.inputSize, { pixels, rotation in
             let (_, _, _, boxes, ms) = try base.detect(pixels, rotation: rotation, threshold: threshold)
             return (boxes, ms)
@@ -647,6 +655,7 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
         guard let self, self.objects === task, let (count, side, detect) = loaded else {
           result(["loaded": false]); return
         }
+        self.objectTimingProbe?("loaded mode=\(task.dual?.mode ?? "single")")
         var response: [String: Any] = ["loaded": true, "classes": count, "inputSize": side]
         if let dual = task.dual { response.merge(dual.metadata) { _, new in new } }
         result(response)
@@ -667,6 +676,10 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
       guard self.isActive(), let frame = self.mailbox.snapshot(epoch: task.epoch),
             frame.sequence > task.lastSequence, frame.rotation == 90,
             self.valid(frame.header(requestID: task.id, now: self.now())) else {
+        if let probe = self.objectTimingProbe {
+          let candidate = self.mailbox.snapshot(epoch: task.epoch)
+          probe("wait seq=\(candidate?.sequence ?? -1) last=\(task.lastSequence) fresh=\(candidate.map { self.valid($0.header(requestID: task.id, now: self.now())) } ?? false) active=\(self.isActive())")
+        }
         self.scheduleObjects(task, detect: detect, threshold: threshold); return
       }
       task.lastSequence = frame.sequence
@@ -688,9 +701,14 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
         }
         self.scheduleObjects(task, detect: detect, threshold: threshold); return
       }
+      let probe = self.objectTimingProbe
       self.objectQueue.async { [weak task] in
         guard let task else { return }
         let observation: ([IOSDetection], Double)?
+        let stamp = probe == nil ? nil : ProcessInfo.processInfo.systemUptime
+        probe?("start seq=\(frame.sequence)")
+        let beginAge = probe == nil ? nil :
+          frame.hostTime.map { CMTimeGetSeconds(self.now()) - CMTimeGetSeconds($0) }
         var skipped = false
         var metadata: [String: Any] = [:]
         if let dual = task.dual, let host = frame.hostTime {
@@ -711,6 +729,13 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
           guard let self, self.objects === task, self.access?.isCurrent == true,
                 self.context?.epoch == task.epoch else { return }
           let header = frame.header(requestID: task.id, now: self.now())
+          if let probe, let stamp {
+            let mode = modelMetadata["modelMode"] as? String ?? "single"
+            let n = (modelMetadata["observedClassIds"] as? [Int])?.count ?? 0
+            let age = header["ageMs"] as? Double ?? -1
+            let elapsed = (ProcessInfo.processInfo.systemUptime - stamp) * 1000
+            probe(String(format: "complete seq=%lld startAgeMs=%.1f endAgeMs=%.1f workAndDispatchMs=%.1f mode=%@ observed=%d skipped=%d hot=%d", frame.sequence, (beginAge ?? -1) * 1000, age, elapsed, mode, n, wasSkipped ? 1 : 0, hot ? 1 : 0))
+          }
           guard self.isActive(), self.valid(header),
                 let age = header["ageMs"] as? Double,
                 let latest = self.mailbox.snapshot(epoch: task.epoch),

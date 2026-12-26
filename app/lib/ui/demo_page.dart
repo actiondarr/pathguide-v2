@@ -1542,8 +1542,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
               !_controlsOpen &&
                   _sceneFeature &&
                   (_scene.automatic ||
-                      (_scene.available &&
-                          guideSceneMayStart(_scene)))
+                      (_scene.available && guideSceneMayStart(_scene)))
               ? () {
                   if (_scene.automatic) {
                     _scene.setAutomatic(false);
@@ -1604,6 +1603,63 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     );
   }
 
+  // The mock/developer screen also needs a readable heading at large text.
+  // Do not force the title and all action labels into a single narrow row.
+  Widget _diagnosticHeader(BuildContext context) {
+    final compact =
+        MediaQuery.sizeOf(context).width < 360 ||
+        MediaQuery.textScalerOf(context).scale(16) > 22;
+    final back = IconButton(
+      tooltip: context.tr(widget.developerControls ? '返回測試列表' : '返回首頁'),
+      constraints: const BoxConstraints(minWidth: 56, minHeight: 56),
+      onPressed: widget.onBack,
+      icon: const Icon(Icons.arrow_back),
+    );
+    final title = Semantics(
+      header: true,
+      child: AppText('即時物件辨識', style: Theme.of(context).textTheme.titleLarge),
+    );
+    final ask = TextButton(
+      key: const ValueKey('ask-recognition'),
+      onPressed: _canAsk ? _ask : null,
+      style: TextButton.styleFrom(
+        textStyle: Theme.of(context).textTheme.labelLarge
+            ?.copyWith(fontSize: 16, fontWeight: FontWeight.w700),
+      ),
+      child: Text(
+        widget.settings.language == AppLanguage.english
+            ? 'Ask about the view'
+            : '問目前畫面',
+      ),
+    );
+    final settings = PromptSettingsButton(settings: widget.settings);
+    return Padding(
+      padding: const EdgeInsets.only(right: 16),
+      child: compact
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    back,
+                    Expanded(child: title),
+                    settings,
+                  ],
+                ),
+                Padding(padding: const EdgeInsets.only(left: 16), child: ask),
+              ],
+            )
+          : Row(
+              children: [
+                back,
+                Expanded(child: title),
+                ask,
+                settings,
+              ],
+            ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!widget.developerControls && _mode == SourceMode.camera) {
@@ -1614,49 +1670,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
       body: SafeArea(
         child: Column(
           children: <Widget>[
-            Padding(
-              padding: const EdgeInsets.only(right: 16),
-              child: Row(
-                children: <Widget>[
-                  IconButton(
-                    tooltip: context.tr(
-                      widget.developerControls ? '返回測試列表' : '返回首頁',
-                    ),
-                    constraints: const BoxConstraints(
-                      minWidth: 56,
-                      minHeight: 56,
-                    ),
-                    onPressed: widget.onBack,
-                    icon: const Icon(Icons.arrow_back),
-                  ),
-                  Expanded(
-                    child: Semantics(
-                      header: true,
-                      child: AppText(
-                        '即時物件辨識',
-                        style: Theme.of(context).textTheme.titleLarge,
-                      ),
-                    ),
-                  ),
-                  TextButton(
-                    key: const ValueKey('ask-recognition'),
-                    onPressed: _canAsk ? _ask : null,
-                    style: TextButton.styleFrom(
-                      textStyle: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    child: Text(
-                      widget.settings.language == AppLanguage.english
-                          ? 'Ask about the view'
-                          : '問目前畫面',
-                    ),
-                  ),
-                  PromptSettingsButton(settings: widget.settings),
-                ],
-              ),
-            ),
+            _diagnosticHeader(context),
             if (widget.settings.feedbackEnabled && _mode == SourceMode.camera)
               CaptureFeedbackButton(trace: _feedback),
             Padding(
@@ -1674,156 +1688,177 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
               ),
             ),
             Expanded(
-              child: Stack(
-                fit: StackFit.expand,
-                children: <Widget>[
-                  ExcludeSemantics(child: _previewArea()),
-                  Align(
-                    alignment: Alignment.bottomCenter,
-                    child: Container(
-                      width: double.infinity,
-                      constraints: BoxConstraints(
-                        maxHeight: MediaQuery.sizeOf(context).height * 0.28,
-                      ),
-                      padding: const EdgeInsets.all(16),
-                      color: AppColors.background.withValues(alpha: 0.94),
-                      child: SingleChildScrollView(
-                        key: const ValueKey('vision-main-scroll'),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Semantics(
-                              liveRegion:
-                                  _screenReader &&
-                                  _speakEnabled &&
-                                  !_controlsOpen &&
-                                  !MediaQuery.supportsAnnounceOf(context),
-                              child: AppText(
-                                _answer ?? _readback,
-                                key: const ValueKey('current-result'),
+              child: LayoutBuilder(
+                builder: (context, available) => Column(
+                  children: [
+                    Expanded(
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: <Widget>[
+                          ExcludeSemantics(child: _previewArea()),
+                          Align(
+                            alignment: Alignment.bottomCenter,
+                            child: Container(
+                              width: double.infinity,
+                              constraints: BoxConstraints(
+                                maxHeight:
+                                    MediaQuery.sizeOf(context).height * 0.28,
                               ),
-                            ),
-                            if (_ttsError != null)
-                              AppText(
-                                _ttsError!,
-                                style: const TextStyle(
-                                  color: AppColors.warning,
+                              padding: const EdgeInsets.all(16),
+                              color: AppColors.background.withValues(
+                                alpha: 0.94,
+                              ),
+                              child: SingleChildScrollView(
+                                key: const ValueKey('vision-main-scroll'),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    Semantics(
+                                      liveRegion:
+                                          _screenReader &&
+                                          _speakEnabled &&
+                                          !_controlsOpen &&
+                                          !MediaQuery.supportsAnnounceOf(
+                                            context,
+                                          ),
+                                      child: AppText(
+                                        _answer ?? _readback,
+                                        key: const ValueKey('current-result'),
+                                      ),
+                                    ),
+                                    if (_ttsError != null)
+                                      AppText(
+                                        _ttsError!,
+                                        style: const TextStyle(
+                                          color: AppColors.warning,
+                                        ),
+                                      ),
+                                  ],
                                 ),
                               ),
-                          ],
-                        ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  ),
-                ],
-              ),
-            ),
-            if (_sceneFeature)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxHeight: MediaQuery.sizeOf(context).height * 0.24,
-                  ),
-                  child: SingleChildScrollView(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        SwitchListTile(
-                          key: const ValueKey('live-scene-auto'),
-                          dense: true,
-                          title: const AppText('場景模式'),
-                          subtitle: _scene.objectFallback
-                              ? AppText(_fallbackMessage)
-                              : null,
-                          value: _scene.automatic,
-                          onChanged:
-                              !_controlsOpen &&
-                                  (_scene.automatic ||
-                                      _scene.available &&
-                                          !_scene.restricted &&
-                                          _scene.attempts <
-                                              _scene.maxSessionAttempts)
-                              ? (value) {
-                                  if (value) {
-                                    unawaited(_startScene());
-                                  } else {
-                                    _scene.setAutomatic(false);
-                                  }
-                                }
-                              : null,
-                        ),
-                        if (!_scene.available &&
-                            _sourceReady &&
-                            _requestedRunning &&
-                            _mode == SourceMode.camera)
-                          OutlinedButton(
-                            key: const ValueKey('live-scene-prepare'),
-                            onPressed: _preparingScene ? null : _prepareScene,
-                            child: Text(
-                              _preparingScene ? '正在準備場景分析…' : '重試場景準備',
+                    if (_sceneFeature)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight: (MediaQuery.sizeOf(context).height * .24)
+                                .clamp(0.0, available.maxHeight * .45)
+                                .toDouble(),
+                          ),
+                          child: SingleChildScrollView(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                SwitchListTile(
+                                  key: const ValueKey('live-scene-auto'),
+                                  dense: true,
+                                  title: const AppText('場景模式'),
+                                  subtitle: _scene.objectFallback
+                                      ? AppText(_fallbackMessage)
+                                      : null,
+                                  value: _scene.automatic,
+                                  onChanged:
+                                      !_controlsOpen &&
+                                          (_scene.automatic ||
+                                              _scene.available &&
+                                                  !_scene.restricted &&
+                                                  _scene.attempts <
+                                                      _scene.maxSessionAttempts)
+                                      ? (value) {
+                                          if (value) {
+                                            unawaited(_startScene());
+                                          } else {
+                                            _scene.setAutomatic(false);
+                                          }
+                                        }
+                                      : null,
+                                ),
+                                if (!_scene.available &&
+                                    _sourceReady &&
+                                    _requestedRunning &&
+                                    _mode == SourceMode.camera)
+                                  OutlinedButton(
+                                    key: const ValueKey('live-scene-prepare'),
+                                    onPressed: _preparingScene
+                                        ? null
+                                        : _prepareScene,
+                                    child: Text(
+                                      _preparingScene ? '正在準備場景分析…' : '重試場景準備',
+                                    ),
+                                  ),
+                                Text(
+                                  _scene.status,
+                                  key: const ValueKey('live-scene-status'),
+                                ),
+                                Text(
+                                  '後端：${_scene.backendStatus}；拒絕原因：${_scene.rejectionDescription}',
+                                  key: const ValueKey('live-scene-outcome'),
+                                ),
+                                if (_scene.text != null)
+                                  Text(
+                                    _scene.text!,
+                                    key: const ValueKey('live-scene-result'),
+                                  ),
+                                Text('播音：${_scene.speechStatus}'),
+                                if (_scene.serverLimits != null)
+                                  Text(
+                                    '伺服器累計 ${_scene.serverLimits!.count}／${_scene.serverLimits!.maxRequests} 次；當前許可餘下 ${_scene.serverLimits!.windowRemaining} 次；仍受費用上限限制。',
+                                  ),
+                                ExpansionTile(
+                                  key: const ValueKey('live-scene-diagnostics'),
+                                  title: const Text('場景測試資料'),
+                                  children: [
+                                    TextButton(
+                                      key: const ValueKey(
+                                        'live-scene-test-speech',
+                                      ),
+                                      onPressed: _scene.canTestSpeech
+                                          ? _scene.testSpeech
+                                          : null,
+                                      child: const Text('本機語音測試（不取相／不上傳）'),
+                                    ),
+                                    TextButton.icon(
+                                      key: const ValueKey(
+                                        'live-scene-copy-diagnostics',
+                                      ),
+                                      onPressed: () => Clipboard.setData(
+                                        ClipboardData(text: _scene.diagnostics),
+                                      ),
+                                      icon: const Icon(Icons.copy),
+                                      label: const Text('複製測試資料'),
+                                    ),
+                                    Padding(
+                                      padding: const EdgeInsets.all(8),
+                                      child: Text(_scene.diagnostics),
+                                    ),
+                                  ],
+                                ),
+                                if (_scene.preparationCode != null)
+                                  ExpansionTile(
+                                    title: const Text('場景準備資料'),
+                                    children: [
+                                      Text('初始化狀態：${_scene.preparationCode}'),
+                                    ],
+                                  ),
+                                if (_scene.attempts > 0)
+                                  Text(
+                                    '本次使用已嘗試 ${_scene.attempts}／${_scene.maxSessionAttempts} 次；估算 US\$${_scene.estimatedUsd.toStringAsFixed(6)}${_scene.usageUnknown ? '（另有未知用量）' : ''}，不是帳單硬上限。',
+                                  ),
+                              ],
                             ),
                           ),
-                        Text(
-                          _scene.status,
-                          key: const ValueKey('live-scene-status'),
                         ),
-                        Text(
-                          '後端：${_scene.backendStatus}；拒絕原因：${_scene.rejectionDescription}',
-                          key: const ValueKey('live-scene-outcome'),
-                        ),
-                        if (_scene.text != null)
-                          Text(
-                            _scene.text!,
-                            key: const ValueKey('live-scene-result'),
-                          ),
-                        Text('播音：${_scene.speechStatus}'),
-                        if (_scene.serverLimits != null)
-                          Text(
-                            '伺服器累計 ${_scene.serverLimits!.count}／${_scene.serverLimits!.maxRequests} 次；當前許可餘下 ${_scene.serverLimits!.windowRemaining} 次；仍受費用上限限制。',
-                          ),
-                        ExpansionTile(
-                          key: const ValueKey('live-scene-diagnostics'),
-                          title: const Text('場景測試資料'),
-                          children: [
-                            TextButton(
-                              key: const ValueKey('live-scene-test-speech'),
-                              onPressed: _scene.canTestSpeech
-                                  ? _scene.testSpeech
-                                  : null,
-                              child: const Text('本機語音測試（不取相／不上傳）'),
-                            ),
-                            TextButton.icon(
-                              key: const ValueKey(
-                                'live-scene-copy-diagnostics',
-                              ),
-                              onPressed: () => Clipboard.setData(
-                                ClipboardData(text: _scene.diagnostics),
-                              ),
-                              icon: const Icon(Icons.copy),
-                              label: const Text('複製測試資料'),
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.all(8),
-                              child: Text(_scene.diagnostics),
-                            ),
-                          ],
-                        ),
-                        if (_scene.preparationCode != null)
-                          ExpansionTile(
-                            title: const Text('場景準備資料'),
-                            children: [Text('初始化狀態：${_scene.preparationCode}')],
-                          ),
-                        if (_scene.attempts > 0)
-                          Text(
-                            '本次使用已嘗試 ${_scene.attempts}／${_scene.maxSessionAttempts} 次；估算 US\$${_scene.estimatedUsd.toStringAsFixed(6)}${_scene.usageUnknown ? '（另有未知用量）' : ''}，不是帳單硬上限。',
-                          ),
-                      ],
-                    ),
-                  ),
+                      ),
+                  ],
                 ),
               ),
+            ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
               child: Row(
@@ -1934,7 +1969,9 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
                         const SizedBox(height: 12),
                         if (!widget.developerControls &&
                             _mode == SourceMode.camera) ...[
-                          PromptSettingsButton(settings: widget.settings),
+                          // All prompt preferences and safety limits stay in
+                          // the main recognition settings, not a duplicate
+                          // nested settings entry in More.
                           if (widget.settings.feedbackEnabled)
                             CaptureFeedbackButton(trace: _feedback),
                         ],
@@ -2065,46 +2102,56 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Row(
-            children: <Widget>[
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: AppColors.primary.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: const Icon(
-                  Icons.visibility_rounded,
-                  size: 24,
-                  color: AppColors.primary,
-                ),
-              ),
-              const SizedBox(width: 11),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    const AppText(
-                      '即時環境辨識',
-                      style: TextStyle(
-                        color: AppColors.text,
-                        fontSize: 17,
-                        fontWeight: FontWeight.w800,
-                      ),
+          LayoutBuilder(
+            builder: (context, limits) {
+              final compact =
+                  limits.maxWidth < 330 ||
+                  MediaQuery.textScalerOf(context).scale(16) > 22;
+              final identity = Row(
+                children: [
+                  Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: AppColors.primary.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(14),
                     ),
-                    const SizedBox(height: 2),
-                    AppText(
-                      _mode == SourceMode.camera ? '後置相機・裝置端 AI' : '模擬資料・介面測試',
-                      style: const TextStyle(
-                        color: AppColors.textMuted,
-                        fontSize: 11,
-                      ),
+                    child: const Icon(
+                      Icons.visibility_rounded,
+                      size: 24,
+                      color: AppColors.primary,
                     ),
-                  ],
-                ),
-              ),
-              Container(
+                  ),
+                  const SizedBox(width: 11),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        const AppText(
+                          '即時環境辨識',
+                          style: TextStyle(
+                            color: AppColors.text,
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        AppText(
+                          _mode == SourceMode.camera
+                              ? '後置相機・裝置端 AI'
+                              : '模擬資料・介面測試',
+                          style: const TextStyle(
+                            color: AppColors.textMuted,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+              final status = Container(
+                key: const ValueKey('recognition-more-status'),
                 constraints: const BoxConstraints(minHeight: 34),
                 padding: const EdgeInsets.symmetric(
                   horizontal: 11,
@@ -2120,18 +2167,40 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
                   children: <Widget>[
                     Icon(icon, size: 14, color: color),
                     const SizedBox(width: 5),
-                    AppText(
-                      label,
-                      style: TextStyle(
-                        color: color,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
+                    Flexible(
+                      child: AppText(
+                        label,
+                        style: TextStyle(
+                          color: color,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                        ),
+                        softWrap: true,
                       ),
                     ),
                   ],
                 ),
-              ),
-            ],
+              );
+              // A translated status badge must never consume the title's
+              // entire row or extend beyond a large-text viewport.
+              return compact
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [identity, const SizedBox(height: 8), status],
+                    )
+                  : Row(
+                      children: [
+                        Expanded(child: identity),
+                        const SizedBox(width: 8),
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: limits.maxWidth * .44,
+                          ),
+                          child: status,
+                        ),
+                      ],
+                    );
+            },
           ),
           if (!_sourceReady)
             Padding(
@@ -2229,39 +2298,60 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
         children: <Widget>[
           if (widget.developerControls) ..._developerSettings(refresh),
           const SizedBox(height: 10),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: _controlToggle(
-                  tooltip: _speakEnabled ? '關閉播報' : '開啟播報',
-                  label: '自動播報',
-                  icon: _speakEnabled
-                      ? Icons.volume_up_rounded
-                      : Icons.volume_off_rounded,
-                  enabled: _speakEnabled,
-                  onTap: () {
-                    setState(() => _speakEnabled = !_speakEnabled);
-                    if (!_speakEnabled) _stopSpeech();
-                    refresh();
-                  },
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _controlToggle(
-                  tooltip: _showLabels ? '隱藏標籤' : '顯示標籤',
-                  label: '物件標籤',
-                  icon: _showLabels
-                      ? Icons.label_rounded
-                      : Icons.label_off_rounded,
-                  enabled: _showLabels,
-                  onTap: () {
-                    setState(() => _showLabels = !_showLabels);
-                    refresh();
-                  },
-                ),
-              ),
-            ],
+          LayoutBuilder(
+            builder: (context, available) {
+              final english = widget.settings.language == AppLanguage.english;
+              final compact =
+                  available.maxWidth < 350 ||
+                  MediaQuery.textScalerOf(context).scale(16) > 22;
+              final speech = _controlToggle(
+                tooltip: english
+                    ? (_speakEnabled ? 'Turn speech off' : 'Turn speech on')
+                    : (_speakEnabled ? '關閉播報' : '開啟播報'),
+                label: english ? 'Automatic speech this session' : '今次自動播報',
+                hint: english
+                    ? 'For this session only; saved speech preferences stay the same.'
+                    : '只影響今次辨識，唔會改已儲存嘅播報偏好。',
+                icon: _speakEnabled
+                    ? Icons.volume_up_rounded
+                    : Icons.volume_off_rounded,
+                enabled: _speakEnabled,
+                onTap: () {
+                  setState(() => _speakEnabled = !_speakEnabled);
+                  if (!_speakEnabled) _stopSpeech();
+                  refresh();
+                },
+              );
+              final labels = _controlToggle(
+                tooltip: english
+                    ? (_showLabels ? 'Hide labels' : 'Show labels')
+                    : (_showLabels ? '隱藏標籤' : '顯示標籤'),
+                label: english ? 'Object labels this session' : '今次物件標籤',
+                hint: english
+                    ? 'Changes only the visible labels in the camera preview.'
+                    : '只改鏡頭畫面嘅物件名稱標示。',
+                icon: _showLabels
+                    ? Icons.label_rounded
+                    : Icons.label_off_rounded,
+                enabled: _showLabels,
+                onTap: () {
+                  setState(() => _showLabels = !_showLabels);
+                  refresh();
+                },
+              );
+              return compact
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [speech, const SizedBox(height: 8), labels],
+                    )
+                  : Row(
+                      children: [
+                        Expanded(child: speech),
+                        const SizedBox(width: 10),
+                        Expanded(child: labels),
+                      ],
+                    );
+            },
           ),
           if (speechWarning != null)
             Padding(
@@ -2282,16 +2372,22 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
   Widget _controlToggle({
     required String tooltip,
     required String label,
+    required String hint,
     required IconData icon,
     required bool enabled,
     required VoidCallback onTap,
   }) {
     return Semantics(
+      container: true,
+      excludeSemantics: true,
       button: true,
       toggled: enabled,
-      label: context.tr(label),
+      label: label,
+      hint: hint,
+      onTap: onTap,
       child: Tooltip(
         message: tooltip,
+        excludeFromSemantics: true,
         child: Material(
           color: enabled
               ? AppColors.primary.withValues(alpha: 0.14)
@@ -2319,10 +2415,8 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
                     ),
                     const SizedBox(width: 8),
                     Flexible(
-                      child: AppText(
+                      child: Text(
                         label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: enabled
                               ? AppColors.primary

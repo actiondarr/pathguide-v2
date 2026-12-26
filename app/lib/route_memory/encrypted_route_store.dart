@@ -82,6 +82,11 @@ class MallStorageBudgetGate {
 
 class _RouteActor extends SerialQueue {
   final Map<String, int> routeEpoch = {};
+  // Path-scoped and shared by every store on this isolate. A notice revokes
+  // an old navigation lease; it does not assert a successful commit.
+  int mallCatalogGeneration = 0;
+  final mallPublishing =
+      StreamController<Map<String, dynamic>>.broadcast(sync: true);
 }
 
 /// In-memory capability for one fully authenticated immutable outdoor version.
@@ -457,6 +462,13 @@ class EncryptedRouteStore {
     await _step('beforeCatalogCommit');
     if (token != null) _guard(token);
     try {
+      // Do not allow another async navigation decision between replacing
+      // this route's catalog and notifying its old readers. On an uncertain
+      // write a conservative stop is intentional. Other routes are filtered.
+      if (_mall) {
+        _actor.mallCatalogGeneration++;
+        if (_actor.mallPublishing.hasListener) _actor.mallPublishing.add(cat);
+      }
       await _files.rename(temp, _catalogFile.path);
       await _step('afterCatalogCommit');
     } catch (_) {
@@ -560,15 +572,49 @@ class EncryptedRouteStore {
     ];
   });
 
-  /// Recheck the catalog without decrypting every map and its history.
-  Future<bool> isActive(String id, int version, int revision) =>
-      _locked((key) async {
-        final catalog = await _catalog(key);
-        final entry = catalog['routes'][id] as Map?;
-        return entry != null &&
-            entry['active'] == version &&
-            entry['revision'] == revision;
-      });
+  // Revokes a cross-map uniqueness observation; never authorizes a location.
+  int get mallCatalogGeneration => _actor.mallCatalogGeneration;
+  Stream<void> get mallCatalogChanges => _actor.mallPublishing.stream.map<void>((_) {});
+
+  /// In-process invalidation only. A listener must still read the authenticated
+  /// catalog at each decision and on resume (disk failure or outside writer).
+  Stream<void> mallInvalidations(
+    String id,
+    int version,
+    int revision,
+    Map<String, bool> closures,
+  ) => _actor.mallPublishing.stream
+      .where((cat) => !_matchesActive(cat, id, version, revision, closures))
+      .map<void>((_) {});
+
+  static bool _matchesActive(
+    Map cat,
+    String id,
+    int version,
+    int revision,
+    Map<String, bool> closures,
+  ) {
+    final entry = (cat['routes'] as Map)[id] as Map?;
+    if (entry == null ||
+        entry['active'] != version ||
+        entry['revision'] != revision) {
+      return false;
+    }
+    final live = entry['mallPassageStatus'] as Map? ?? const {};
+    return live.length == closures.length &&
+        closures.entries.every((e) => live[e.key] == e.value);
+  }
+
+  /// Authenticated catalog check, without decrypting every map/photo again.
+  Future<bool> isActive(
+    String id,
+    int version,
+    int revision, [
+    Map<String, bool> closures = const {},
+  ]) => _locked(
+    (key) async =>
+        _matchesActive(await _catalog(key), id, version, revision, closures),
+  );
 
   /// A bounded scratch transaction, under the very same lock, vault and
   /// file policy as the real save. No route, version or catalog is created.
@@ -1153,6 +1199,54 @@ class EncryptedRouteStore {
     });
   }
 
+  /// Read current and historical recorded shop entrances. Existing catalogue
+  /// version 'next' survives history cleanup; no new data format or guessed
+  /// closure is needed. Returning to the same map never proves a new doorway.
+  Future<({Set<String> retired, bool missingHistory})> inspectMallDoorRestore(
+    String id, int version, {required int expectedRevision,required int expectedActiveVersion}
+  ) => _locked((key) async {
+    final e=(await _catalog(key))['routes'][id] as Map?;
+    if(!_mall || e==null || e['revision']!=expectedRevision || e['active']!=expectedActiveVersion){
+      throw const RouteStoreFailure(RouteProblem.conflict);
+    }
+    final current=(await _read(id,e['active'] as int,e,key)).document.mall;
+    final target=(await _read(id,version,e,key)).document.mall;
+    if(current==null || target==null) throw const RouteStoreFailure(RouteProblem.incompatible);
+    return _mallDoorRestore(id,version,e,key,current,target);
+  });
+
+  Future<({Set<String> retired, bool missingHistory})> _mallDoorRestore(
+    String id,int version,Map e,SecretKey key,MallMap current,MallMap target,
+  ) async {
+    final versions=_versions(e).where((v)=>v>version).toList();
+    var retained=versions.length==((e['next'] as int)-1-version);
+    final newlyIntroduced=target.shops.values.any((shop)=>shop.entrances.keys.any(
+      (door)=>!(current.shops[shop.id]?.entrances.containsKey(door)??false)));
+    final retired=<String>{};
+    void compare(MallMap known){
+      for(final shop in known.shops.values){
+        for(final oldDoor in target.shops[shop.id]?.entrances.keys ?? const <String>[]){
+          if(known.segments.containsKey(oldDoor) && !shop.entrances.containsKey(oldDoor)) retired.add(oldDoor);
+        }
+      }
+    }
+    compare(current);
+    for(final v in versions.where((v)=>v!=e['active'])){
+      try {
+        final s=await _read(id,v,e,key);
+        if(!s.published) continue;
+        final known=s.document.mall;
+        if(!s.document.compatible || known==null){retained=false;continue;}
+        compare(known);
+      } on RouteStoreFailure {
+        // The selected original can still be reviewed, but an unreadable
+        // newer record cannot confirm a previously missing shop entrance.
+        retained=false;
+      }
+    }
+    return (retired:Set<String>.unmodifiable(retired),missingHistory:newlyIntroduced && !retained);
+  }
+
   Future<void> rollback(
     String id,
     int version, {
@@ -1184,6 +1278,8 @@ class EncryptedRouteStore {
         if (current == null) {
           throw const RouteStoreFailure(RouteProblem.incompatible);
         }
+        final doors=await _mallDoorRestore(id,version,e,key,current,target);
+        if(doors.retired.isNotEmpty || doors.missingHistory) throw const RouteStoreFailure(RouteProblem.conflict);
         final overrides = Map<String, bool>.from(
           e['mallPassageStatus'] as Map? ?? {},
         );

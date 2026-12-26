@@ -188,6 +188,10 @@ class _AppShellState extends State<AppShell> {
                   OutdoorRouteList(
                     settings: widget.settings,
                     showHeading: false,
+                    onSearchDestination: () {
+                      Navigator.of(context).pop();
+                      unawaited(_select(AppSection.outdoor));
+                    },
                     mode: mode,
                     startFavoritesImmediately: startFavoritesImmediately,
                     onFinished: _finishAndGoHome,
@@ -631,14 +635,18 @@ class _SettingsPageState extends State<SettingsPage> {
                 SwitchListTile(
                   key: const ValueKey('settings-object-speech'),
                   title: Text(RecognitionCopy(settings.language).objects),
-                  subtitle: Text(RecognitionCopy(settings.language).objectsHint),
+                  subtitle: Text(
+                    RecognitionCopy(settings.language).objectsHint,
+                  ),
                   value: settings.objectSpeech,
                   onChanged: settings.setObjectSpeech,
                 ),
                 SwitchListTile(
                   key: const ValueKey('settings-walking-recognition'),
                   title: Text(RecognitionCopy(settings.language).navigation),
-                  subtitle: Text(RecognitionCopy(settings.language).navigationHint),
+                  subtitle: Text(
+                    RecognitionCopy(settings.language).navigationHint,
+                  ),
                   value: settings.navigationRecognition,
                   onChanged: settings.setNavigationRecognition,
                 ),
@@ -656,7 +664,10 @@ class _SettingsPageState extends State<SettingsPage> {
                       for (final detail in SceneDetail.values)
                         DropdownMenuItem(
                           value: detail,
-                          child: Text(RecognitionCopy(settings.language).detailChoice(detail)),
+                          child: Text(
+                            RecognitionCopy(settings.language)
+                                .detailChoice(detail),
+                          ),
                         ),
                     ],
                   ),

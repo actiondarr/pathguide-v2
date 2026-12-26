@@ -14,6 +14,8 @@ mixin RecordingStorageCheck<T extends StatefulWidget> on State<T> {
   Future<void> checkDeviceRecordingStorage();
   void recordingStorageReady();
   String storageText(String zh, String en);
+  String? recordingStorageReason(Object error) => null;
+  String? _specificReason;
 
   bool get _needsCheck => Platform.isIOS || injectedStorageCheck != null;
   _Check _check = _Check.pending;
@@ -37,6 +39,7 @@ mixin RecordingStorageCheck<T extends StatefulWidget> on State<T> {
       } catch (e) {
         if (mounted) {
           setState(() {
+            _specificReason = recordingStorageReason(e);
             _problem = e is RouteStoreFailure ? e.problem : RouteProblem.io;
             _check = _Check.blocked;
           });
@@ -58,20 +61,21 @@ mixin RecordingStorageCheck<T extends StatefulWidget> on State<T> {
             '正在檢查能否儲存，未開始錄製。',
             'Checking storage. Recording has not started.',
           )
-        : switch (_problem) {
-            RouteProblem.capacity => storageText(
-              '路線儲存空間不足，未開始錄製。騰出空間後再檢查。',
-              'Route storage is full. Recording has not started. Free space and check again.',
-            ),
-            RouteProblem.keyUnavailable => storageText(
-              '未能開啟受保護的路線儲存，未開始錄製。解鎖手機後重試；仍然失敗請檢查測試版本。',
-              'Protected route storage is unavailable. Recording has not started. Unlock the phone and retry. If it still fails, check the test build.',
-            ),
-            _ => storageText(
-              '暫時未能儲存路線，未開始錄製。原有路線不變，請再檢查。',
-              'Route storage is unavailable. Recording has not started. Existing routes are unchanged. Check again.',
-            ),
-          };
+        : _specificReason ??
+              switch (_problem) {
+                RouteProblem.capacity => storageText(
+                  '路線儲存空間不足，未開始錄製。騰出空間後再檢查。',
+                  'Route storage is full. Recording has not started. Free space and check again.',
+                ),
+                RouteProblem.keyUnavailable => storageText(
+                  '未能開啟受保護的路線儲存，未開始錄製。解鎖手機後重試；仍然失敗請檢查測試版本。',
+                  'Protected route storage is unavailable. Recording has not started. Unlock the phone and retry. If it still fails, check the test build.',
+                ),
+                _ => storageText(
+                  '暫時未能儲存路線，未開始錄製。原有路線不變，請再檢查。',
+                  'Route storage is unavailable. Recording has not started. Existing routes are unchanged. Check again.',
+                ),
+              };
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [

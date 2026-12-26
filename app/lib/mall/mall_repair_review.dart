@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
 import '../route_memory/route_repair_analysis.dart';
@@ -5,7 +7,29 @@ import '../settings/app_settings.dart';
 import 'mall_map.dart';
 import 'mall_widgets.dart';
 
-import 'dart:convert';
+String mallRepairShop(AppSettings settings, MallMap map, MallShop shop) => [
+  map.floors[shop.floorId]?.label,
+  shop.name,
+  if (shop.detail.isNotEmpty) shop.detail,
+].nonNulls.join(' · ');
+
+String mallRepairAnchor(AppSettings settings, MallMap map, String id) {
+  String t(String zh, String en) => mallText(settings, zh, en);
+  final node = map.anchorNode(id),
+      start = map.starts[id],
+      edge = map.segments[id];
+  if (node == null) return t('未有已錄位置', 'No recorded position');
+  final facing = start == null
+      ? null
+      : t('面向 ${start.facing}', 'facing ${start.facing}');
+  final from = edge == null ? null : map.nodes[edge.fromId]?.name;
+  return [
+    map.floors[node.floorId]?.label,
+    node.name,
+    facing,
+    if (from != null) t('由 $from 行近', 'approaching from $from'),
+  ].nonNulls.join(' · ');
+}
 
 String mallRepairTitle(
   AppSettings settings,
@@ -15,10 +39,8 @@ String mallRepairTitle(
   String t(String zh, String en) => mallText(settings, zh, en);
   final edge = map.segments[item.targetId];
   final shop = map.shops[item.targetId];
-  final anchor = map.anchorNode(item.targetId);
-  final path = edge == null
-      ? ''
-      : '${map.nodes[edge.fromId]!.name} → ${map.nodes[edge.toId]!.name}';
+
+  final path = edge == null ? '' : mallRepairAnchor(settings, map, edge.id);
   return switch (item.kind) {
     RepairIssueKind.blockedSegment => t('已封閉：$path', 'Closed: $path'),
     RepairIssueKind.reportedSegment => t(
@@ -26,16 +48,16 @@ String mallRepairTitle(
       'Companion reported for review: $path',
     ),
     RepairIssueKind.reportedShop => t(
-      '同行者申報店舖有變：${shop?.name ?? ""}',
-      'Companion reported shop change: ${shop?.name ?? ""}',
+      '同行者申報店舖有變：${shop == null ? "" : mallRepairShop(settings, map, shop)}',
+      'Companion reported shop change: ${shop == null ? "" : mallRepairShop(settings, map, shop)}',
     ),
     RepairIssueKind.unfinishedPassage => t(
-      '未完成路段：${anchor?.name ?? ""}',
-      'Unfinished passage: ${anchor?.name ?? ""}',
+      '未完成路段：${mallRepairAnchor(settings, map, item.targetId)}',
+      'Unfinished passage: ${mallRepairAnchor(settings, map, item.targetId)}',
     ),
     RepairIssueKind.unpairedLift => t(
-      '升降機未配對：${anchor?.name ?? ""}',
-      'Unpaired lift: ${anchor?.name ?? ""}',
+      '升降機未配對：${mallRepairAnchor(settings, map, item.targetId)}',
+      'Unpaired lift: ${mallRepairAnchor(settings, map, item.targetId)}',
     ),
     _ => t('有待現場核對', 'Needs on-site review'),
   };
@@ -103,17 +125,14 @@ class _MallRepairReviewPanelState extends State<MallRepairReviewPanel> {
     }
   }
 
-  String _anchor(String id) {
-    final node = map.anchorNode(id);
-    if (node == null) return t('未有已錄位置', 'No recorded position');
-    return '${map.floors[node.floorId]!.label} · ${node.name}';
-  }
-
-  String _edge(MallSegment edge) =>
-      '${map.floors[map.nodes[edge.fromId]!.floorId]!.label} · ${map.nodes[edge.fromId]!.name} → ${map.nodes[edge.toId]!.name}';
+  String _anchor(String id) => mallRepairAnchor(widget.settings, map, id);
+  String _edge(MallSegment edge) => _anchor(edge.id);
+  String _shop(String id) => map.shops[id] == null
+      ? ''
+      : mallRepairShop(widget.settings, map, map.shops[id]!);
 
   String _journey(RepairJourney value) {
-    final shop = map.shops[value.shopId]?.name ?? '';
+    final shop = _shop(value.shopId);
     final exit = map.exits[value.destinationId];
     final origin = _anchor(value.originId);
     final destination = exit == null ? shop : _anchor(exit.gateStartId);
@@ -236,8 +255,22 @@ class _MallRepairReviewPanelState extends State<MallRepairReviewPanel> {
           if (report.shopsWithoutReturn.isNotEmpty)
             Text(
               t(
-                '未有已錄回程：${report.shopsWithoutReturn.map((id) => map.shops[id]?.name ?? id).join("、")}',
-                'No recorded return: ${report.shopsWithoutReturn.map((id) => map.shops[id]?.name ?? id).join(", ")}',
+                '未有已錄回程：${report.shopsWithoutReturn.map(_shop).join("、")}',
+                'No recorded return: ${report.shopsWithoutReturn.map(_shop).join(", ")}',
+              ),
+            ),
+          if (report.shopsWithReportedReturn.isNotEmpty)
+            Text(
+              t(
+                '已有實錄回程，店舖變更待核對：${report.shopsWithReportedReturn.map(_shop).join("、")}',
+                'Recorded return, shop change needs review: ${report.shopsWithReportedReturn.map(_shop).join(", ")}',
+              ),
+            ),
+          if (report.shopsWithBlockedReturn.isNotEmpty)
+            Text(
+              t(
+                '已錄回程，但現有封路或待核對路段令回程不可用：${report.shopsWithBlockedReturn.map(_shop).join("、")}',
+                'Return recorded, but closed or reported passages prevent its use: ${report.shopsWithBlockedReturn.map(_shop).join(", ")}',
               ),
             ),
           if (report.sharedSegmentJourneys.isNotEmpty)
@@ -330,7 +363,10 @@ class _MallRepairReviewPanelState extends State<MallRepairReviewPanel> {
                     ))
                       DropdownMenuItem(
                         value: shop.id,
-                        child: Text(shop.name, overflow: TextOverflow.ellipsis),
+                        child: Text(
+                          _shop(shop.id),
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                   ],
                   onChanged: (value) => setState(() => _selectedShop = value),
@@ -367,6 +403,150 @@ class _MallRepairReviewPanelState extends State<MallRepairReviewPanel> {
       ],
     );
   }
+}
+
+/// Compare actual directed plans; a similarly named shop or starting pose
+/// isn't the same saved place. Do not present mere graph size as impact.
+class MallJourneyChanges extends StatefulWidget {
+  const MallJourneyChanges({
+    super.key,
+    required this.before,
+    required this.after,
+    required this.settings,
+  });
+  final MallMap before, after;
+  final AppSettings settings;
+  @override
+  State<MallJourneyChanges> createState() => _MallJourneyChangesState();
+}
+
+class _MallJourneyChangesState extends State<MallJourneyChanges> {
+  List<String>? _results;
+  AppLanguage? _resultsLanguage;
+  String t(String z, String e) => mallText(widget.settings, z, e);
+  List<String> changes() {
+    final a = widget.before, b = widget.after;
+    final allShops = {...a.shops.keys, ...b.shops.keys};
+    final result = <String>[];
+    for (final shop in allShops) {
+      final label = b.shops[shop] != null
+          ? mallRepairShop(widget.settings, b, b.shops[shop]!)
+          : mallRepairShop(widget.settings, a, a.shops[shop]!);
+      void inspect(String from, String to, bool reverse) {
+        MallItinerary? plan(MallMap m) {
+          if (!m.shops.containsKey(shop) ||
+              m.anchorNode(from) == null ||
+              m.segments[from]?.blocked == true) {
+            return null;
+          }
+          if (reverse && !m.returnStarts(shop).contains(from)) return null;
+          final plan = reverse
+              ? m.itineraryToExit(from, to)
+              : m.itinerary(from, shop);
+          return reverse && plan != null && plan.walkingSegments.isEmpty
+              ? null
+              : plan;
+        }
+
+        final old = plan(a), fresh = plan(b);
+        String? signature(MallMap m, MallItinerary? path) => path == null
+            ? null
+            : jsonEncode([
+                for (final l in path.legs)
+                  switch (l) {
+                    MallWalkLeg walk => ['walk', walk.segment.id],
+                    MallLiftLeg lift => ['lift', lift.lift.waitId, lift.exitId],
+                  },
+                if (!reverse && m.shops[shop] != null) m.shops[shop]!.detail,
+                if (!reverse && path.walkingSegments.isNotEmpty)
+                  m.shops[shop]?.entrances[path.walkingSegments.last.id]?.name,
+              ]);
+        if (signature(a, old) == signature(b, fresh)) return;
+        String end(MallMap m, MallItinerary? p) {
+          if (p == null) return t('無可用實錄行程', 'no available recorded journey');
+          if (p.legs.isEmpty) {
+            return t('只在門口核對', 'at the door: verify position');
+          }
+          final steps = <String>[
+            for (final leg in p.legs)
+              switch (leg) {
+                MallWalkLeg walk => mallRepairAnchor(
+                  widget.settings,
+                  m,
+                  walk.segment.id,
+                ),
+                MallLiftLeg lift => t(
+                  '${lift.lift.group} 升降機至 ${m.floors[lift.targetFloorId]!.label}，${mallRepairAnchor(widget.settings, m, lift.exitId)}',
+                  'lift ${lift.lift.group} to ${m.floors[lift.targetFloorId]!.label}, ${mallRepairAnchor(widget.settings, m, lift.exitId)}',
+                ),
+              },
+            if (!reverse && m.shops[shop] != null)
+              mallRepairShop(widget.settings, m, m.shops[shop]!),
+          ];
+          return steps.join(' → ');
+        }
+
+        final map = b.anchorNode(from) != null ? b : a;
+        final origin = mallRepairAnchor(widget.settings, map, from);
+        final destination = reverse
+            ? b.exitName(to) ?? a.exitName(to) ?? t('出口', 'exit')
+            : label;
+        result.add(
+          '${reverse ? t("回程", "Return") : t("去程", "Outbound")} · $label · $origin → $destination. ${t("原", "Before")}: ${end(a, old)}. ${t("新", "After")}: ${end(b, fresh)}.',
+        );
+      }
+
+      for (final origin in {...a.startingApproaches, ...b.startingApproaches}) {
+        inspect(origin, shop, false);
+      }
+      for (final origin in {...a.returnStarts(shop), ...b.returnStarts(shop)}) {
+        for (final exit in {...a.exits.keys, ...b.exits.keys}) {
+          inspect(origin, exit, true);
+        }
+      }
+    }
+    return result;
+  }
+
+  @override
+  void didUpdateWidget(MallJourneyChanges old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.before, widget.before) ||
+        !identical(old.after, widget.after) ||
+        old.settings.language != widget.settings.language) {
+      _results = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => ExpansionTile(
+    title: Text(
+      t(
+        '查看受影響嘅起點、店舖及去回程',
+        'Compare affected starts, shops, outbound and return journeys',
+      ),
+    ),
+    onExpansionChanged: (v) {
+      if (v &&
+          (_results == null || _resultsLanguage != widget.settings.language)) {
+        setState(() {
+          _resultsLanguage = widget.settings.language;
+          _results = changes();
+        });
+      }
+    },
+    children: [
+      if (_results?.isEmpty == true)
+        Text(
+          t(
+            '現有去回程未發現差異，仍需實地核對。',
+            'No differences found in the recorded journeys. Still verify on site.',
+          ),
+        ),
+      for (final line in _results ?? const <String>[])
+        Semantics(container: true, child: Text(line)),
+    ],
+  );
 }
 
 /// Read-only comparison. The existing recorder owns the guarded save.
@@ -413,6 +593,11 @@ class MallRepairComparison extends StatelessWidget {
                 '原版 ${before.segments.length} 段，保留 $retained 段，新增 ${added.length} 段。',
                 'Original ${before.segments.length} passages, retained $retained, added ${added.length}.',
               ),
+            ),
+            MallJourneyChanges(
+              before: before,
+              after: after,
+              settings: settings,
             ),
             if (changed > 0)
               Text(

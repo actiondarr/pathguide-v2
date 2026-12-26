@@ -70,12 +70,104 @@ class MallDestination {
   }
 }
 
+/// A companion's explicit map binding identifies the *mall*, not the person.
+/// GPS can offer a choice; only the normal indoor camera check gives directions.
+class RecordedMallArrival {
+  RecordedMallArrival(
+    MallSavedMap saved,
+    this.gate,
+    this.shops,
+    this._store,
+    this.catalogGeneration,
+  ) : map = saved.map,
+      version = saved.version,
+      revision = saved.revision;
+  final MallMap map;
+  final int version, revision;
+  final MallGate gate;
+  final List<MallDestination> shops;
+  final MallStore _store;
+  final int catalogGeneration;
+  bool get stillCurrent => _store.catalogGeneration == catalogGeneration;
+  Stream<void> get invalidations => _store.catalogChanges;
+  bool sameRevision(RecordedMallArrival other) =>
+      catalogGeneration == other.catalogGeneration &&
+      map.id == other.map.id &&
+      version == other.version &&
+      revision == other.revision &&
+      gate.startId == other.gate.startId &&
+      gate.appleVenueId == other.gate.appleVenueId;
+}
+
+Future<RecordedMallArrival?> matchRecordedMallArrival(
+  MallStore store,
+  Place destination,
+  WalkingRoute route,
+  NavigationRules rules,
+) async {
+  final id = destination.appleVenueId;
+  if (destination.provider != MapProvider.apple ||
+      route.provider != destination.provider ||
+      !MallGate.validVenueId(id) ||
+      !destination.coordinate.valid ||
+      route.polyline.isEmpty ||
+      !route.polyline.last.valid ||
+      destination.id.startsWith('mall/') ||
+      destination.id.startsWith('entrance/') ||
+      destination.id.startsWith('coordinate/')) {
+    return null;
+  }
+  final observedGeneration = store.catalogGeneration;
+  MallSavedMap? matched;
+  List<MallGate> gates = [];
+  // A partially unreadable catalogue is ambiguous. Propagate the exception;
+  // the UI never substitutes a similarly named or nearby venue in that case.
+  for (final mapId in await store.activeIds()) {
+    final saved = await store.readCurrent(mapId);
+    final paired = saved.map.gates.values.where((g) => g.appleVenueId == id);
+    if (paired.isEmpty) continue;
+    if (matched != null) return null;
+    matched = saved;
+    // Even an *unpaired* neighbouring entrance makes the user's entrance
+    // ambiguous. Do not silently discard it because it has no usable path.
+    gates = saved.map.gates.values
+        .where(
+          (g) =>
+              g.coordinate.distanceTo(destination.coordinate) <=
+                  rules.linkedEntranceRadius &&
+              g.coordinate.distanceTo(route.polyline.last) <=
+                  rules.linkedEntranceRadius,
+        )
+        .toList();
+  }
+  if (store.catalogGeneration != observedGeneration) {
+    throw const FormatException('Mall catalog changed during lookup');
+  }
+  if (matched == null || gates.length != 1 || gates.single.appleVenueId != id) {
+    return null;
+  }
+  final gate = gates.single;
+  final shops = matched.map.shops.values
+      .where((s) => matched!.map.itinerary(gate.startId, s.id) != null)
+      .map((s) => MallDestination(matched!, s))
+      .toList();
+  if (shops.isEmpty) return null;
+  return RecordedMallArrival(
+    matched,
+    gate,
+    List.unmodifiable(shops),
+    store,
+    observedGeneration,
+  );
+}
+
 Future<List<MallDestination>> searchMallShops(
   MallStore store,
-  String query,
-) async {
+  String query, {
+  Iterable<String>? mapIds,
+}) async {
   final results = <MallDestination>[];
-  for (final id in await store.activeIds()) {
+  for (final id in mapIds ?? await store.activeIds()) {
     try {
       final saved = await store.readCurrent(id);
       for (final shop in saved.map.search(query)) {

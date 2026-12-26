@@ -45,7 +45,12 @@ class Place {
     required this.name,
     required this.address,
     required this.coordinate,
+    this.appleVenueId,
   });
+
+  /// An Apple Maps identifier, not our older display-name/coordinate row ID.
+  /// Missing on older OS versions, user-pasted coordinates and legacy saves.
+  final String? appleVenueId;
   final MapProvider provider;
   final String id, name, address;
   final Coordinate coordinate;
@@ -54,6 +59,7 @@ class Place {
     id: m['id'] as String,
     name: m['name'] as String,
     address: m['address'] as String? ?? '',
+    appleVenueId: m['appleVenueId'] as String?,
     coordinate: Coordinate.fromMap(m['coordinate'] as Map),
   );
   Map<String, Object> toMap() => {
@@ -61,6 +67,7 @@ class Place {
     'id': id,
     'name': name,
     'address': address,
+    'appleVenueId': ?appleVenueId,
     'coordinate': coordinate.toMap(),
   };
 }

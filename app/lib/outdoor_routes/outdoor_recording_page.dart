@@ -54,11 +54,25 @@ class _OutdoorRecordingPageState
     extends OutdoorRoutePageState<OutdoorRecordingPage>
     with RecordingStorageCheck<OutdoorRecordingPage> {
   @override
-  Future<void> Function()? get injectedStorageCheck => widget.checkStorage;
+  Future<void> Function()? get injectedStorageCheck =>
+      widget.resumeEntry != null
+      ? checkDeviceRecordingStorage
+      : widget.checkStorage;
+  @override
+  String? recordingStorageReason(Object error) => error is OutdoorVersionLimit
+      ? tr(
+          '呢條路線已儲存 ${error.limit} 個版本，已達上限。未開始補錄；所有版本保留。',
+          'This route already has ${error.limit} versions, its limit. Recording has not started. All versions are retained.',
+        )
+      : null;
   @override
   Future<void> checkDeviceRecordingStorage() async {
     final store = await (widget.openStore ?? OutdoorRouteStore.open)();
-    await store.store.checkRecordingStorage();
+    await (widget.checkStorage ?? store.store.checkRecordingStorage)();
+    final entry = widget.resumeEntry, snapshot = widget.resumeSnapshot;
+    if (entry != null && snapshot != null) {
+      await store.checkRevisionRoom(entry, snapshot);
+    }
   }
 
   @override
@@ -146,6 +160,8 @@ class _OutdoorRecordingPageState
   String? _markMessage;
   OutdoorTrack? _track;
   String? _saveError;
+  bool _outcomeUnconfirmed = false;
+  String get _uncertainTitle => tr('儲存結果待核對', 'Save not confirmed');
   bool _noteOpen = false,
       _saving = false,
       _confirmingExit = false,
@@ -190,12 +206,12 @@ class _OutdoorRecordingPageState
     OutdoorRecordingState.recording when _recorder.atStart =>
       RouteNoteAudio.supported
           ? tr(
-              'GPS 定位已確認，錄製中。可按「文字」或「錄音」記低起點地標同面向。',
-              'GPS fix confirmed. Recording. Use Text or Audio to note a starting landmark and which way to face.',
+              'GPS 定位已確認，錄製中。撳「其他路標」，再揀「文字」或「錄音」記低起點地標同面向。',
+              'GPS fix confirmed. Recording. Open Other landmarks, then choose Text or Audio to note a starting landmark and which way to face.',
             )
           : tr(
-              'GPS 定位已確認，錄製中。可按「文字」記低起點地標同面向。',
-              'GPS fix confirmed. Recording. Use Text to note a starting landmark and which way to face.',
+              'GPS 定位已確認，錄製中。撳「其他路標」，再揀「文字」記低起點地標同面向。',
+              'GPS fix confirmed. Recording. Open Other landmarks, then choose Text to note a starting landmark and which way to face.',
             ),
     OutdoorRecordingState.recording => tr(
       'GPS 定位已確認，錄製中。',
@@ -443,7 +459,11 @@ class _OutdoorRecordingPageState
           : track,
     );
     unawaited(setLocating(false));
-    unawaited(say(outdoorTrackLabel(track, english)));
+    unawaited(
+      say(
+        '${outdoorTrackLabel(track, english)} ${tr("路線未儲存。請檢查及命名，再撳儲存。", "Route not saved. Review and name the route, then select Save.")}',
+      ),
+    );
   }
 
   Future<void> _save() async {
@@ -527,12 +547,16 @@ class _OutdoorRecordingPageState
               'Local storage is full. The recording is retained for retry.',
             )
           : tr(
-              '暫時未能保存。錄製仍然保留，可以再試。',
-              'Could not save. The recording is retained for retry.',
+              '未能確認儲存結果。錄製仍喺本頁。可重試同一份記錄，或返回列表核對版本。',
+              'Save result not confirmed. The recording remains here. Retry this recording or reopen the list to check the version.',
             );
       setState(() {
         _saving = false;
         _saveError = message;
+        if (error is! RouteStoreFailure ||
+            error.problem != RouteProblem.capacity) {
+          _outcomeUnconfirmed = true;
+        }
       });
       unawaited(say(message));
     }
@@ -548,13 +572,22 @@ class _OutdoorRecordingPageState
       final choice = await showDialog<int>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: Text(tr('離開並放棄今次錄製？', 'Leave and discard this recording?')),
+          title: Text(
+            _outcomeUnconfirmed
+                ? tr('離開並核對路線列表？', 'Leave and check the route list?')
+                : tr('離開並放棄今次錄製？', 'Leave and discard this recording?'),
+          ),
           scrollable: true,
           content: Text(
-            tr(
-              '今次錄製仍未儲存。先檢查路線，再撳儲存，先可以下次重開。',
-              'This recording is not saved. Review the route, then save it to reopen it later.',
-            ),
+            _outcomeUnconfirmed
+                ? tr(
+                    '未能確認今次儲存有冇完成。離開後請核對列表；已儲存嘅版本唔會被刪除。',
+                    'The save result is unknown. Check the list after leaving. No saved version will be deleted.',
+                  )
+                : tr(
+                    '今次錄製仍未儲存。先檢查路線，再撳儲存，先可以下次重開。',
+                    'This recording is not saved. Review the route, then save it to reopen it later.',
+                  ),
           ),
           actions: [
             TextButton(
@@ -568,7 +601,11 @@ class _OutdoorRecordingPageState
               ),
             FilledButton(
               onPressed: () => Navigator.pop(ctx, 2),
-              child: Text(tr('放棄錄製', 'Discard recording')),
+              child: Text(
+                _outcomeUnconfirmed
+                    ? tr('離開並核對', 'Leave and check')
+                    : tr('放棄錄製', 'Discard recording'),
+              ),
             ),
           ],
         ),
@@ -1084,10 +1121,15 @@ class _OutdoorRecordingPageState
                           Semantics(
                             header: true,
                             child: Text(
-                              MediaQuery.textScalerOf(context).scale(16) > 22
+                              _outcomeUnconfirmed
+                                  ? _uncertainTitle
+                                  : MediaQuery.textScalerOf(context).scale(16) >
+                                        22
                                   ? tr('未儲存', 'Not saved')
                                   : tr('路線未儲存', 'Route not saved'),
-                              semanticsLabel: tr('路線未儲存', 'Route not saved'),
+                              semanticsLabel: _outcomeUnconfirmed
+                                  ? _uncertainTitle
+                                  : tr('路線未儲存', 'Route not saved'),
                               style: Theme.of(context).textTheme.titleMedium,
                             ),
                           ),

@@ -11,6 +11,7 @@ import 'package:pathguide/settings/app_settings.dart';
 import 'package:pathguide/vision/vision_source.dart';
 
 import 'support/h5_runtime_controls.dart';
+import 'support/pump_real_io.dart';
 
 import 'captured_route_store_test.dart' show TestVault;
 import 'mall_page_test.dart' show tapLabel, waitFor, openPositionMenu;
@@ -131,6 +132,12 @@ void main() {
       await openPositionMenu(tester);
       await tapLabel(tester, '地下 · 萬寧 · 向 KFC');
       await tapLabel(tester, '選用這段室內路線');
+      await waitForRealIo(
+        tester,
+        () => plan != null,
+        description:
+            'The verified route plan must return after the real map check',
+      );
       await tester.pumpAndSettle();
       expect(plan?.summary, contains('地下 · 萬寧 · 向 KFC'));
       expect(plan?.shopId, fork.bookShop.id);
@@ -299,11 +306,14 @@ void main() {
           ),
         ),
       );
-      await tapLabel(tester, '核對入口或結束');
+      await tester.tap(find.byTooltip('完成戶外導航'));
+      await tester.pumpAndSettle();
+      expect(find.text('已核對入口，繼續去店舖'), findsNothing);
       await tapLabel(tester, '繼續導航');
       expect(nav.state, NavigationState.nearby);
       expect(gps.awake, isTrue);
-      await tapLabel(tester, '核對入口或結束');
+      await tapLabel(tester, '更多操作');
+      await tapLabel(tester, '我已到商場入口，手動揀路線');
       expect(find.text('已核對入口，繼續去店舖'), findsOneWidget);
       gps.now += const Duration(seconds: 1);
       gps.emit(40);

@@ -74,6 +74,24 @@ class SavedDestination {
   final DateTime savedAt;
   // Google content is resolved afresh using the place ID, never stored here.
   final Place? applePlace;
+  // Display deduplication only. Never used to authorize a mall transfer.
+  bool matchesDestination(MapProvider source, String rowId, String? venue) {
+    if (provider != source) return false;
+    final own = applePlace?.appleVenueId;
+    if (source == MapProvider.apple &&
+        own != null &&
+        own.isNotEmpty &&
+        venue != null &&
+        venue.isNotEmpty) {
+      return own == venue;
+    }
+    return id == rowId;
+  }
+
+  bool matchesPlace(Place p) =>
+      matchesDestination(p.provider, p.id, p.appleVenueId);
+  bool matchesSaved(SavedDestination p) =>
+      matchesDestination(p.provider, p.id, p.applePlace?.appleVenueId);
   factory SavedDestination.fromPlace(Place place, String label) =>
       SavedDestination(
         provider: place.provider,

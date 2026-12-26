@@ -26,6 +26,7 @@ class OutdoorRouteList extends StatefulWidget {
     this.replayBuilder,
     this.directionalReplayBuilder,
     this.startFavoritesImmediately = false,
+    this.onSearchDestination,
     this.favoriteShortcutLimit,
     this.recentShortcutLimit = 0,
     this.onFinished,
@@ -33,7 +34,7 @@ class OutdoorRouteList extends StatefulWidget {
   });
   final AppSettings settings;
   final OutdoorRouteListMode mode;
-  final VoidCallback? onFinished;
+  final VoidCallback? onFinished, onSearchDestination;
   final bool showHeading;
   final Widget Function(RouteSnapshot, bool startImmediately)? replayBuilder;
   final Widget Function(
@@ -228,6 +229,32 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
       ? _store!.store.read(entry.id, version: entry.activeVersion)
       : _store!.read(entry);
 
+  Future<RouteSnapshot> _freshSelection(
+    RouteLibraryEntry entry, {
+    String? manifest,
+  }) async {
+    final latest = await _freshEntry(entry.id);
+    bool matches(RouteLibraryEntry check) =>
+        check.problem == null &&
+        check.revision == entry.revision &&
+        check.name == entry.name &&
+        check.activeVersion == entry.activeVersion &&
+        check.draftVersion == entry.draftVersion &&
+        listEquals(check.versions, entry.versions);
+    if (!matches(latest)) throw StateError('Recording version changed');
+    final result = await _readVisible(latest);
+    if (result.version !=
+            (widget.mode == OutdoorRouteListMode.ready &&
+                    latest.activeVersion != null
+                ? latest.activeVersion
+                : latest.draftVersion ?? latest.activeVersion) ||
+        (manifest != null && result.manifestSha != manifest) ||
+        !matches(await _freshEntry(entry.id))) {
+      throw StateError('Recording changed during read');
+    }
+    return result;
+  }
+
   Future<RouteLibraryEntry> _freshEntry(String id) async =>
       (await _store!.list()).routes.where((item) => item.id == id).single;
 
@@ -242,7 +269,7 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
         latest.draftVersion != entry.draftVersion) {
       throw StateError('Saved route changed');
     }
-    final snapshot = await _readVisible(latest);
+    final snapshot = await _freshSelection(latest);
     final track = snapshot.document.outdoor;
     if (track == null ||
         !((snapshot.published && track.draftReason == null) ||
@@ -354,6 +381,7 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
       _actionError = null;
     });
     var savedRepairCopy = false;
+    var attemptedGapRepair = false;
     var attemptedReverseChange = false;
     var attemptedManualCopy = false;
     var attemptedRestore = false;
@@ -362,14 +390,14 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
     try {
       var snapshot = _shortcuts
           ? await _freshShortcut(entry)
-          : await _readVisible(entry);
+          : await _freshSelection(entry);
       var approvalEntry = entry;
       final track = snapshot.document.outdoor;
       if (!mounted) return;
       if (track == null) throw const FormatException('Not an outdoor route');
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
-          builder: (_) => OutdoorRoutePreviewPage(
+          builder: (previewContext) => OutdoorRoutePreviewPage(
             name: snapshot.displayName,
             track: track,
             english: widget.settings.language == AppLanguage.english,
@@ -402,7 +430,11 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
                   throw StateError('Source changed before historical review');
                 }
                 final previous = await _store!.readHistorical(latest, version);
-                if (!mounted) return false;
+                if (!mounted ||
+                    !previewContext.mounted ||
+                    ModalRoute.of(previewContext)?.isCurrent != true) {
+                  return false;
+                }
                 final selected = await Navigator.push<bool>(
                   context,
                   MaterialPageRoute(
@@ -442,7 +474,9 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
                 // After any write attempt, leave the stale source preview.
                 return selected == true || attemptedHere;
               } catch (_) {
-                if (mounted) {
+                if (mounted &&
+                    previewContext.mounted &&
+                    ModalRoute.of(previewContext)?.isCurrent == true) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       content: Text(
@@ -501,7 +535,10 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
               }
               // Confirm that the exact source visible in preview is still the
               // current selected revision before creating a separate copy.
-              final latest = await _freshEntry(entry.id);
+              final hybrid = track.coveredPassages.isNotEmpty;
+              final latest = hybrid
+                  ? approvalEntry
+                  : await _freshEntry(entry.id);
               if (latest.problem != null ||
                   latest.revision != approvalEntry.revision ||
                   latest.name != approvalEntry.name ||
@@ -509,7 +546,12 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
                   latest.draftVersion != approvalEntry.draftVersion) {
                 throw StateError('Original route changed before copy');
               }
-              final actual = await _readVisible(latest);
+              final actual = hybrid
+                  ? snapshot
+                  : await _freshSelection(
+                      latest,
+                      manifest: snapshot.manifestSha,
+                    );
               if (actual.version != snapshot.version ||
                   actual.manifestSha != snapshot.manifestSha ||
                   actual.displayName != snapshot.displayName) {
@@ -538,7 +580,6 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
                 }
                 prefix += character;
               }
-              final hybrid = original.coveredPassages.isNotEmpty;
               final copy = hybrid
                   ? await _store!.saveRevision(latest, actual, edited)
                   : await _store!.save(manualCopyId!, prefix + suffix, edited);
@@ -595,7 +636,11 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
                     'Original route changed before targeted repair',
                   );
                 }
-                if (!mounted) return;
+                if (!mounted ||
+                    !previewContext.mounted ||
+                    ModalRoute.of(previewContext)?.isCurrent != true) {
+                  return;
+                }
                 final savedId = await Navigator.of(context).push<String>(
                   MaterialPageRoute(
                     builder: (_) => OutdoorGapRepairPage(
@@ -610,6 +655,7 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
                           ? null
                           : actual,
                       openStore: () async => _store!,
+                      onWriteAttempt: () => attemptedGapRepair = true,
                       validateSource: () async {
                         final current = await _freshEntry(entry.id);
                         final saved = await _readVisible(current);
@@ -625,8 +671,33 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
                     ),
                   ),
                 );
+                if (savedId == null &&
+                    attemptedGapRepair &&
+                    mounted &&
+                    previewContext.mounted &&
+                    ModalRoute.of(previewContext)?.isCurrent == true) {
+                  // A protected write can finish even if its acknowledgement is lost.
+                  Navigator.pop(previewContext);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        tr(
+                          '補錄儲存結果未確認。請喺列表核對目前路線。',
+                          'Repair save not confirmed. Check the current route in the list.',
+                        ),
+                      ),
+                    ),
+                  );
+                  return;
+                }
                 if (savedId != null && mounted) {
                   savedRepairCopy = true;
+                  if (savedId == entry.id &&
+                      previewContext.mounted &&
+                      ModalRoute.of(previewContext)?.isCurrent == true) {
+                    // This same-ID save superseded every count and action in the preview.
+                    Navigator.pop(previewContext);
+                  }
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       content: Text(
@@ -674,6 +745,7 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
       if (mounted) {
         if (_shortcuts ||
             savedRepairCopy ||
+            attemptedGapRepair ||
             attemptedReverseChange ||
             attemptedManualCopy ||
             attemptedRestore) {
@@ -687,6 +759,10 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
 
   Future<void> _open(RouteLibraryEntry entry) async {
     if (_busy || _blocked(entry)) return;
+    // Ordinary playback is read-only. Keep the list immediately available
+    // when returning. A detected stale selection or the dynamic shortcut hub
+    // still requires a fresh catalogue before another selection.
+    var reloadOnExit = _shortcuts;
     setState(() {
       _busy = true;
       _actionError = null;
@@ -694,7 +770,7 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
     try {
       var snapshot = _shortcuts
           ? await _freshShortcut(entry)
-          : await _readVisible(entry);
+          : await _freshSelection(entry);
       final outdoor = snapshot.document.outdoor;
       if (!mounted) return;
       if (widget.mode == OutdoorRouteListMode.drafts &&
@@ -706,10 +782,15 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
           builder: (dialog) => AlertDialog(
             title: Text(tr('補錄戶外草稿', 'Continue an outdoor draft')),
             content: Text(
-              tr(
-                '要留喺上次記錄嘅終點，GPS 核對後先可續錄。會另存副本，冇移除舊草稿或補寫之前嘅空缺。',
-                'Return to the last recorded point. GPS must verify it before recording. A copy is saved; the original and any past gaps stay unchanged.',
-              ),
+              outdoor.coveredPassages.isNotEmpty
+                  ? tr(
+                      '返回上次記錄嘅終點，GPS 核對後先可續錄。檢查後會保存在同一路線嘅新版本，保留舊版、相片及缺口。',
+                      'Return to the last recorded point. GPS must verify it before recording. After review, save a new version of this route. Prior versions, photos and gaps are retained.',
+                    )
+                  : tr(
+                      '要留喺上次記錄嘅終點，GPS 核對後先可續錄。會另存副本，冇移除舊草稿或補寫之前嘅空缺。',
+                      'Return to the last recorded point. GPS must verify it before recording. A copy is saved; the original and any past gaps stay unchanged.',
+                    ),
             ),
             actions: [
               TextButton(
@@ -783,7 +864,6 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
         if (direction == OutdoorReplayDirection.reverse) {
           final latest = await _freshReverse(entry, snapshot);
           if (latest == null || !mounted) {
-            if (mounted) await _load();
             throw StateError('Return approval changed');
           }
           snapshot = latest;
@@ -796,6 +876,8 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
           throw StateError('Saved route changed before opening');
         }
         snapshot = latest;
+      } else {
+        snapshot = await _freshSelection(entry, manifest: snapshot.manifestSha);
       }
       if (!mounted) return;
       await Navigator.of(context).push<void>(
@@ -814,9 +896,32 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
                 snapshot: snapshot,
                 coveredStore: _store,
                 direction: direction,
+                refreshForwardSnapshot:
+                    direction == OutdoorReplayDirection.forward
+                    ? () async {
+                        try {
+                          return await _freshSelection(
+                            entry,
+                            manifest: snapshot.manifestSha,
+                          );
+                        } catch (_) {
+                          reloadOnExit = true;
+                          rethrow;
+                        }
+                      }
+                    : null,
                 refreshReverseApproval:
                     direction == OutdoorReplayDirection.reverse
-                    ? () => _freshReverse(entry, snapshot)
+                    ? () async {
+                        try {
+                          final current = await _freshReverse(entry, snapshot);
+                          if (current == null) reloadOnExit = true;
+                          return current;
+                        } catch (_) {
+                          reloadOnExit = true;
+                          rethrow;
+                        }
+                      }
                     : null,
                 startImmediately: startImmediately,
                 onFinished: widget.onFinished,
@@ -824,6 +929,10 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
         ),
       );
     } catch (_) {
+      // A rejected selection must never be retried against the same stale
+      // library row. Refresh once, then tell the user they can check again.
+      reloadOnExit = false;
+      if (mounted) await _load();
       if (mounted) {
         setState(
           () => _actionError = tr(
@@ -834,7 +943,7 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
       }
     } finally {
       if (mounted) {
-        if (_shortcuts) {
+        if (reloadOnExit) {
           await _load();
         } else {
           setState(() => _busy = false);
@@ -953,13 +1062,24 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
           onPressed: _load,
           child: Text(tr('重試讀取戶外路線', 'Retry outdoor routes')),
         ),
-      ] else if (_entries.isEmpty && !_shortcuts)
+      ] else if (_entries.isEmpty && !_shortcuts) ...[
         Text(
           widget.mode == OutdoorRouteListMode.drafts
               ? tr('未有已保存嘅戶外草稿。', 'No saved outdoor drafts.')
+              : widget.mode == OutdoorRouteListMode.ready
+              ? tr(
+                  '未有可重行嘅熟路。同行者可以先錄路。你亦可以搜尋目的地，使用地圖步行導航。',
+                  'No familiar walks ready yet. A companion can record one. You can also search for a destination and use map walking directions.',
+                )
               : tr('未有已保存嘅戶外路線。', 'No saved outdoor routes.'),
-        )
-      else
+        ),
+        if (widget.mode == OutdoorRouteListMode.ready &&
+            widget.onSearchDestination != null)
+          FilledButton(
+            onPressed: widget.onSearchDestination,
+            child: Text(tr('搜尋戶外目的地', 'Search for an outdoor destination')),
+          ),
+      ] else
         for (final section in _sections()) ...[
           if (widget.mode != OutdoorRouteListMode.drafts)
             Semantics(

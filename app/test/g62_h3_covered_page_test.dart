@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
@@ -35,8 +36,16 @@ class DelayedBorrowedVision extends Camera {
 }
 
 void main() {
-  for (final mode in ['normal', 'delayed', 'version-change', 'ax']) {
+  for (final mode in [
+    'normal',
+    'delayed',
+    'queued-expired',
+    'version-change',
+    'ax',
+  ]) {
     final delayedModel = mode == 'delayed';
+    final expiredGps = mode == 'queued-expired';
+    final holdFirstGps = delayedModel || expiredGps;
     final versionChange = mode == 'version-change';
     final ax = mode == 'ax';
     testWidgets(
@@ -245,234 +254,318 @@ void main() {
         t.view.devicePixelRatio = 1;
         t.view.physicalSize = const Size(430, 932);
         addTearDown(t.view.reset);
-        await t.pumpWidget(
-          MaterialApp(
-            theme: await g15CaptureTheme(t),
-            home: OutdoorReplayPage(
-              settings: settings,
-              snapshot: snapshot,
-              coveredStore: store,
-              startImmediately: true,
-              location: location,
-              speaker: speech,
-              clock: () => elapsed(time),
-              wallClock: () => at(time),
-              visionFactory: () {
-                directStarts++;
-                return directStarts == 1
-                    ? direct
-                    : (Camera()
-                        ..ready.complete(
-                          const VisionSourceStatus(ok: true, message: 'ready'),
-                        ));
-              },
-              coveredVisionFactory: delayedModel
-                  ? (feed) => delayed = DelayedBorrowedVision(feed)
-                  : null,
-              preview: const SizedBox(),
+        final releaseFirstGpsView = Completer<void>();
+        try {
+          await t.pumpWidget(
+            MaterialApp(
+              theme: await g15CaptureTheme(t),
+              home: OutdoorReplayPage(
+                settings: settings,
+                snapshot: snapshot,
+                coveredStore: store,
+                startImmediately: true,
+                location: location,
+                speaker: speech,
+                clock: () => elapsed(time),
+                wallClock: () => at(time),
+                visionFactory: () {
+                  directStarts++;
+                  return directStarts == 1
+                      ? direct
+                      : (Camera()
+                          ..ready.complete(
+                            const VisionSourceStatus(
+                              ok: true,
+                              message: 'ready',
+                            ),
+                          ));
+                },
+                coveredVisionFactory: delayedModel
+                    ? (feed) => delayed = DelayedBorrowedVision(feed)
+                    : null,
+                preview: const SizedBox(),
+              ),
             ),
-          ),
-        );
-        await t.pump();
-        await t.pumpAndSettle();
-        Future<void> walk(int sec, int x, {double speed = 1.4}) async {
-          time = sec;
-          location.events.add(fix(sec, x, 0, course: 90, speed: speed));
-          await t.pump();
-        }
-
-        await walk(0, 0, speed: 0);
-        await walk(3, 6);
-        await walk(6, 12);
-        await walk(9, 20);
-        await walk(12, 25);
-        await walk(15, 29);
-        for (var i = 0; i < 500 && !native.calls.contains('start'); i++) {
-          await t.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 5)),
           );
-          await t.pump(const Duration(milliseconds: 20));
-        }
-        expect(direct.disposed, 1);
-        expect(native.calls.where((c) => c == 'start'), hasLength(1));
-        if (mode == 'normal') await captureG15(t, 'h3-01-covered-entry');
-        // No GPS fix can authorize the independently recorded covered gap alone.
-        await walk(18, 60, speed: 0);
-        await walk(20, 60, speed: 0);
-        expect(find.textContaining('已認到出口地標'), findsNothing);
-        Future<void> pollUntil(bool Function() done) async {
-          for (var i = 0; i < 100 && !done(); i++) {
-            await t.pump(const Duration(milliseconds: 200));
+          await t.pump();
+          await t.pumpAndSettle();
+          Future<void> walk(int sec, int x, {double speed = 1.4}) async {
+            time = sec;
+            location.events.add(fix(sec, x, 0, course: 90, speed: speed));
+            await t.pump();
+          }
+
+          await walk(0, 0, speed: 0);
+          await walk(3, 6);
+          await walk(6, 12);
+          await walk(9, 20);
+          await walk(12, 25);
+          await walk(15, 29);
+          for (var i = 0; i < 500 && !native.calls.contains('start'); i++) {
             await t.runAsync(
               () => Future<void>.delayed(const Duration(milliseconds: 5)),
             );
+            await t.pump(const Duration(milliseconds: 20));
           }
-          expect(done(), true);
-        }
-
-        bool liveRegionContains(String text) {
-          final nodes = find.bySemanticsLabel(RegExp(RegExp.escape(text)));
-          for (var i = 0; i < nodes.evaluate().length; i++) {
-            if (t
-                .getSemantics(nodes.at(i))
-                .getSemanticsData()
-                .flagsCollection
-                .isLiveRegion) {
-              return true;
+          expect(direct.disposed, 1);
+          expect(native.calls.where((c) => c == 'start'), hasLength(1));
+          if (mode == 'normal') await captureG15(t, 'h3-01-covered-entry');
+          // No GPS fix can authorize the independently recorded covered gap alone.
+          await walk(18, 60, speed: 0);
+          await walk(20, 60, speed: 0);
+          expect(find.textContaining('已認到出口地標'), findsNothing);
+          Future<void> pollUntil(bool Function() done) async {
+            for (var i = 0; i < 100 && !done(); i++) {
+              await t.pump(const Duration(milliseconds: 200));
+              await t.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 5)),
+              );
             }
+            expect(done(), true);
           }
-          return false;
-        }
 
-        bool delivered(String text) => ax
-            ? liveRegionContains(text)
-            : speech.spoken.any((s) => s.contains(text));
-        int stopCount() =>
-            speech.spoken.where((s) => s.contains('位置或朝向未能核對，請停低')).length;
+          bool liveRegionContains(String text) {
+            final nodes = find.bySemanticsLabel(RegExp(RegExp.escape(text)));
+            for (var i = 0; i < nodes.evaluate().length; i++) {
+              if (t
+                  .getSemantics(nodes.at(i))
+                  .getSemanticsData()
+                  .flagsCollection
+                  .isLiveRegion) {
+                return true;
+              }
+            }
+            return false;
+          }
 
-        await pollUntil(() => delivered('Bridge entry'));
-        if (mode == 'normal') await captureG15(t, 'h3-02-covered-entry-cue');
-        // Still showing the prior anchor is the wrong next pose, not permission
-        // to continue. Repeated wrong observations must not spam/cancel notice.
-        final wrongBefore = sequence;
-        await pollUntil(() => delivered('位置或朝向未能核對，請停低'));
-        await pollUntil(() => sequence >= wrongBefore + 3);
-        if (ax) {
-          expect(liveRegionContains('位置或朝向未能核對，請停低'), true);
-          expect(speech.spoken, isEmpty);
-        } else {
-          expect(stopCount(), 1);
-        }
-        if (versionChange) {
-          final changed = await t.runAsync(() async {
-            final entry = (await store.list()).routes.single;
-            return store.saveRevision(
-              entry,
-              snapshot,
-              track.withManualGapConnection(
-                0,
-                connected: true,
-                confirmedAt: at(100),
-              ),
-            );
-          });
-          expect(changed!.version, 2);
-          expect(changed.manifestSha, isNot(snapshot.manifestSha));
-          final before = sequence;
-          // The actual next matched landmark is a non-exit left-turn anchor.
-          // A fresh pose alone cannot authorize a cue from the now-stale route.
-          stage = 1;
-          steps = 4;
-          time = 21;
-          await pollUntil(
-            () => find.textContaining('路線已改變或未能驗證').evaluate().isNotEmpty,
-          );
-          expect(sequence - before, greaterThanOrEqualTo(2));
-          expect(
-            speech.spoken.any((text) => text.contains('Bridge middle')),
-            false,
-          );
-          await pollUntil(() => delivered('路線已改變或未能驗證'));
-          await pollUntil(() => native.calls.contains('stop'));
-          expect(find.widgetWithText(FilledButton, '繼續重行'), findsOneWidget);
-          expect(
-            t
-                .widget<FilledButton>(find.widgetWithText(FilledButton, '繼續重行'))
-                .onPressed,
-            isNull,
-          );
-          expect(directStarts, 1);
-          await t.pumpWidget(const SizedBox());
-          await t.pumpAndSettle();
-          return;
-        }
-        stage = 1;
-        steps = 4;
-        time = 21;
-        await pollUntil(() => delivered('已認到出口地標。請企定，等手機確認戶外位置同下一步方向。聽到方向提示先再行。'));
+          bool delivered(String text) => ax
+              ? liveRegionContains(text)
+              : speech.spoken.any((s) => s.contains(text));
+          int stopCount() =>
+              speech.spoken.where((s) => s.contains('位置或朝向未能核對，請停低')).length;
 
-        expect(native.calls.where((c) => c == 'start'), hasLength(1));
-        if (mode == 'normal') {
-          await captureG15(t, 'h3-03-covered-exit-wait-gps');
-        }
-        // Rendering consumes real time; obtain another genuine two-frame exit
-        // proof in capture mode rather than allowing an aged screenshot proof.
-        if (mode == 'normal' || ax) {
-          final prior = sequence;
-          // Hold the previously rejected picture after expiry, without
-          // fabricating a pedometer reset. A new stop notice is needed once,
-          // then a fresh two-frame exit can recover.
-          stage = 0;
-          await t.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 2100)),
-          );
-          await t.pump(const Duration(seconds: 1));
+          await pollUntil(() => delivered('Bridge entry'));
+          if (mode == 'normal') await captureG15(t, 'h3-02-covered-entry-cue');
+          // Still showing the prior anchor is the wrong next pose, not permission
+          // to continue. Repeated wrong observations must not spam/cancel notice.
+          final wrongBefore = sequence;
           await pollUntil(() => delivered('位置或朝向未能核對，請停低'));
-          await pollUntil(() => sequence >= prior + 3);
+          await pollUntil(() => sequence >= wrongBefore + 3);
           if (ax) {
             expect(liveRegionContains('位置或朝向未能核對，請停低'), true);
             expect(speech.spoken, isEmpty);
           } else {
-            expect(stopCount(), 2);
+            expect(stopCount(), 1);
           }
-          final exitCount = speech.spoken
-              .where((s) => s.contains('已認到出口地標。請企定，等手機確認戶外位置同下一步方向。聽到方向提示先再行。'))
-              .length;
+          if (versionChange) {
+            final changed = await t.runAsync(() async {
+              final entry = (await store.list()).routes.single;
+              return store.saveRevision(
+                entry,
+                snapshot,
+                track.withManualGapConnection(
+                  0,
+                  connected: true,
+                  confirmedAt: at(100),
+                ),
+              );
+            });
+            expect(changed!.version, 2);
+            expect(changed.manifestSha, isNot(snapshot.manifestSha));
+            final before = sequence;
+            // The actual next matched landmark is a non-exit left-turn anchor.
+            // A fresh pose alone cannot authorize a cue from the now-stale route.
+            stage = 1;
+            steps = 4;
+            time = 21;
+            await pollUntil(
+              () => find.textContaining('路線已改變或未能驗證').evaluate().isNotEmpty,
+            );
+            expect(sequence - before, greaterThanOrEqualTo(2));
+            expect(
+              speech.spoken.any((text) => text.contains('Bridge middle')),
+              false,
+            );
+            await pollUntil(() => delivered('路線已改變或未能驗證'));
+            await pollUntil(() => native.calls.contains('stop'));
+            expect(find.widgetWithText(FilledButton, '繼續重行'), findsOneWidget);
+            expect(
+              t
+                  .widget<FilledButton>(
+                    find.widgetWithText(FilledButton, '繼續重行'),
+                  )
+                  .onPressed,
+              isNull,
+            );
+            expect(directStarts, 1);
+            await t.pumpWidget(const SizedBox());
+            await t.pumpAndSettle();
+            return;
+          }
           stage = 1;
+          steps = 4;
+          time = 21;
+          await pollUntil(
+            () => delivered('已認到出口地標。請企定，等手機確認戶外位置同下一步方向。聽到方向提示先再行。'),
+          );
+
+          expect(native.calls.where((c) => c == 'start'), hasLength(1));
+          if (mode == 'normal') {
+            await captureG15(t, 'h3-03-covered-exit-wait-gps');
+          }
+          // Rendering consumes real time; obtain another genuine two-frame exit
+          // proof in capture mode rather than allowing an aged screenshot proof.
+          if (mode == 'normal' || ax) {
+            final prior = sequence;
+            // Hold the previously rejected picture after expiry, without
+            // fabricating a pedometer reset. A new stop notice is needed once,
+            // then a fresh two-frame exit can recover.
+            stage = 0;
+            await t.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 2100)),
+            );
+            await t.pump(const Duration(seconds: 1));
+            await pollUntil(() => delivered('位置或朝向未能核對，請停低'));
+            await pollUntil(() => sequence >= prior + 3);
+            if (ax) {
+              expect(liveRegionContains('位置或朝向未能核對，請停低'), true);
+              expect(speech.spoken, isEmpty);
+            } else {
+              expect(stopCount(), 2);
+            }
+            final exitCount = speech.spoken
+                .where(
+                  (s) => s.contains('已認到出口地標。請企定，等手機確認戶外位置同下一步方向。聽到方向提示先再行。'),
+                )
+                .length;
+            stage = 1;
+            await pollUntil(
+              () => ax
+                  ? delivered('已認到出口地標。請企定，等手機確認戶外位置同下一步方向。聽到方向提示先再行。')
+                  : speech.spoken
+                            .where(
+                              (s) => s.contains(
+                                '已認到出口地標。請企定，等手機確認戶外位置同下一步方向。聽到方向提示先再行。',
+                              ),
+                            )
+                            .length >
+                        exitCount,
+            );
+          }
+          // Simulate a late reply for the FIRST fix, not a slow second GPS
+          // sample. Both timestamps and the real route/version checks are intact.
+          // A later driver's callback must not consume the second witness first.
+          var heldViewCalls = 0;
+          final firstGpsViewStarted = Completer<void>();
+          if (holdFirstGps) {
+            native.beforeLatest = () async {
+              if (++heldViewCalls == 1) {
+                firstGpsViewStarted.complete();
+                await releaseFirstGpsView.future;
+              }
+            };
+          }
+          await walk(21, 60, speed: 0);
+          if (holdFirstGps) {
+            for (var i = 0; i < 100 && !firstGpsViewStarted.isCompleted; i++) {
+              await t.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 5)),
+              );
+              // Don't advance the heartbeat: the held reply belongs to a GPS fix.
+              await t.pump();
+            }
+            expect(firstGpsViewStarted.isCompleted, true);
+          }
+          await walk(22, 60, speed: 0);
+          if (holdFirstGps) {
+            // Give the newer fix/store callback an opportunity to overtake.
+            // This does not delay its sampled time or extend the exit proof.
+            for (var i = 0; i < 30 && heldViewCalls == 1; i++) {
+              await t.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 5)),
+              );
+              await t.pump();
+            }
+            expect(
+              heldViewCalls,
+              1,
+              reason: 'second GPS validation must not overtake the first',
+            );
+            final speechBeforeRelease = speech.spoken.length;
+            if (expiredGps) time = 24;
+            releaseFirstGpsView.complete();
+            if (expiredGps) {
+              // The wall / monotonic replay clocks moved past both witnesses.
+              // A queued GPS pair is not a fresh replacement visual exit.
+              for (var i = 0; i < 10; i++) {
+                await t.runAsync(
+                  () => Future<void>.delayed(const Duration(milliseconds: 5)),
+                );
+                await t.pump();
+              }
+              expect(find.textContaining('接近下一個已錄路段'), findsNothing);
+              expect(
+                speech.spoken.skip(speechBeforeRelease).where((text) => text.contains('已對上實錄軌跡')),
+                isEmpty,
+              );
+              expect(directStarts, 1);
+              return;
+            }
+          }
+          await pollUntil(
+            () => find.textContaining('接近下一個已錄路段').evaluate().isNotEmpty,
+          );
+          final followingCount = speech.spoken
+              .where((s) => s.contains('已對上實錄軌跡'))
+              .length;
+          await walk(25, 66);
+          await pollUntil(() => native.calls.contains('stop'));
           await pollUntil(
             () => ax
-                ? delivered('已認到出口地標。請企定，等手機確認戶外位置同下一步方向。聽到方向提示先再行。')
-                : speech.spoken
-                          .where((s) => s.contains('已認到出口地標。請企定，等手機確認戶外位置同下一步方向。聽到方向提示先再行。'))
-                          .length >
-                      exitCount,
+                ? delivered('已對上實錄軌跡')
+                : speech.spoken.where((s) => s.contains('已對上實錄軌跡')).length >
+                      followingCount,
           );
+          if (ax) expect(speech.spoken, isEmpty);
+          expect(find.textContaining('到達'), findsNothing);
+          if (delayedModel) {
+            final pending = delayed!;
+            expect(
+              pending.ready.isCompleted,
+              false,
+              reason: 'native route owner was stopped independently of pending model load',
+            );
+            expect(
+              directStarts,
+              1,
+              reason: 'no new direct camera before obsolete borrowed initialization drains',
+            );
+            await pollUntil(() => pending.disposed > 0);
+            expect(native.calls.where((c) => c == 'start'), hasLength(1));
+            pending.ready.complete(
+              const VisionSourceStatus(ok: false, message: 'canceled model'),
+            );
+            await pollUntil(() => directStarts == 2);
+          }
+          if (mode == 'normal') await captureG15(t, 'h3-04-resumed-gps');
+        } finally {
+          // Also run on an assertion failure. Do not detach native mocks
+          // while the old borrowed model still has a pending stopObjects.
+          if (!releaseFirstGpsView.isCompleted) releaseFirstGpsView.complete();
+          await t.pumpWidget(const SizedBox());
+          final pending = delayed;
+          if (pending != null && !pending.ready.isCompleted) {
+            pending.ready.complete(
+              const VisionSourceStatus(ok: false, message: 'teardown'),
+            );
+          }
+          await t.pumpAndSettle();
+          if (pending != null) {
+            expect(pending.disposed, greaterThan(0));
+            expect(native.calls, contains('stopObjects'));
+          }
+          semantics?.dispose();
         }
-        await walk(21, 60, speed: 0);
-        await t.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 20)),
-        );
-        await t.pump();
-        await walk(22, 60, speed: 0);
-        await pollUntil(
-          () => find.textContaining('接近下一個已錄路段').evaluate().isNotEmpty,
-        );
-        final followingCount = speech.spoken
-            .where((s) => s.contains('已對上實錄軌跡'))
-            .length;
-        await walk(25, 66);
-        await pollUntil(() => native.calls.contains('stop'));
-        await pollUntil(
-          () => ax
-              ? delivered('已對上實錄軌跡')
-              : speech.spoken.where((s) => s.contains('已對上實錄軌跡')).length >
-                    followingCount,
-        );
-        if (ax) expect(speech.spoken, isEmpty);
-        expect(find.textContaining('到達'), findsNothing);
-        if (delayedModel) {
-          final pending = delayed!;
-          expect(
-            pending.ready.isCompleted,
-            false,
-            reason: 'native route owner was stopped independently of pending model load',
-          );
-          expect(
-            directStarts,
-            1,
-            reason: 'no new direct camera before obsolete borrowed initialization drains',
-          );
-          await pollUntil(() => pending.disposed > 0);
-          expect(native.calls.where((c) => c == 'start'), hasLength(1));
-          pending.ready.complete(
-            const VisionSourceStatus(ok: false, message: 'canceled model'),
-          );
-          await pollUntil(() => directStarts == 2);
-        }
-        if (mode == 'normal') await captureG15(t, 'h3-04-resumed-gps');
-        await t.pumpWidget(const SizedBox());
-        await t.pumpAndSettle();
-        semantics?.dispose();
       },
       variant: const TargetPlatformVariant({TargetPlatform.iOS}),
     );

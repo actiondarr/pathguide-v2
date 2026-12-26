@@ -79,7 +79,18 @@ class NativeNavigationServices
       throw const NavigationFailure('unsupported', '請在此平台重新搜尋目的地。');
     }
     if (provider == MapProvider.apple && destination.applePlace != null) {
-      return destination.applePlace!;
+      final saved = destination.applePlace!;
+      final venue = saved.appleVenueId;
+      if (venue == null) return saved; // Legacy map favourite: outdoor only.
+      // A saved label/coordinate is not a current map identity. Reuse the
+      // provider’s ordinary search, then require the exact saved identifier.
+      final fresh = (await search(saved.name))
+          .where((p) => p.provider == provider && p.appleVenueId == venue)
+          .toList();
+      if (fresh.length != 1) {
+        throw const NavigationFailure('place_changed', '未能核對收藏地點，請重新搜尋目的地。');
+      }
+      return fresh.single;
     }
     return Place.fromMap(
       (await _invoke<Map>('resolvePlace', {'id': destination.id}))!,

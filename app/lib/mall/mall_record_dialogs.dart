@@ -75,12 +75,14 @@ class MallPointDialog extends StatefulWidget {
     required this.photoLabels,
     required this.nearbySignLabels,
     this.guidedDoorSide = false,
+    this.doorsToReview,
     this.liftExit,
     this.previousWords,
   }) : assert(liftExit == null || kind == MallPointKind.start);
   final AppSettings settings;
   final MallPointKind kind;
   final bool guidedDoorSide;
+  final Map<String, String> Function(String shop, String? node)? doorsToReview;
   final MallPointWords? previousWords;
   final MallLiftExitEvidence? liftExit;
   final List<MallNode> nodes;
@@ -122,6 +124,10 @@ class _MallPointDialogState extends State<MallPointDialog> {
       (MallMap.validLabel(_floorSign) && (_readsFloorSign || _manualAttested));
   static const _new = 'new';
   String _node = _new, _shop = _new;
+  final _reviewedDoors = <String, bool>{};
+  Map<String, String> get _previousDoors => _shop == _new
+      ? {}
+      : widget.doorsToReview?.call(_shop, _node == _new ? null : _node) ?? {};
   MallDirection _facing = MallDirection.straight;
   MallSide? _side;
   bool get _start => widget.kind == MallPointKind.start;
@@ -171,6 +177,11 @@ class _MallPointDialogState extends State<MallPointDialog> {
                   .toSet()
                   .toList(),
               existingShopId: _shop == _new ? null : _shop,
+              reviewedOldDoors: {
+                for (final key in _previousDoors.keys)
+                  if (_reviewedDoors.containsKey(key))
+                    key: _reviewedDoors[key]!,
+              },
             ),
     );
     if (widget.liftExit == null) {
@@ -426,12 +437,55 @@ class _MallPointDialogState extends State<MallPointDialog> {
                         .firstOrNull;
                     setState(() {
                       _shop = id!;
+                      _reviewedDoors.clear();
                       _name.text =
                           shop?.name ?? widget.photoLabels.firstOrNull ?? '';
                       _detail.text = shop?.detail ?? '';
                       _aliases.text = shop?.aliases.join(', ') ?? '';
                     });
                   },
+                ),
+              for (final door in _previousDoors.entries)
+                DropdownButtonFormField<bool>(
+                  key: ValueKey('mall-door-review-${door.key}'),
+                  isExpanded: true,
+                  decoration: InputDecoration(
+                    label: Text(
+                      t(
+                        '核對舊店門：${door.value}',
+                        'Check old shop entrance: ${door.value}',
+                      ),
+                    ),
+                  ),
+                  items: [
+                    DropdownMenuItem(
+                      value: true,
+                      child: Text(
+                        t('已核實仍是這間店入口', 'Verified: still an entrance'),
+                      ),
+                    ),
+                    DropdownMenuItem(
+                      value: false,
+                      child: Text(
+                        t('已核實不再是這間店入口', 'Verified: no longer an entrance'),
+                      ),
+                    ),
+                  ],
+                  onChanged: (v) =>
+                      setState(() => _reviewedDoors[door.key] = v!),
+                  validator: (v) => v == null
+                      ? t(
+                          '請現場核對，或取消保留原資料。',
+                          'Check on site, or cancel and keep the original.',
+                        )
+                      : null,
+                ),
+              if (_previousDoors.isNotEmpty)
+                Text(
+                  t(
+                    '只更改店舖入口連結，保留原路段、相片及舊版。如通道亦已封閉，請在「管理定向路段」核實並封閉。',
+                    'Only shop links change. Original passages, photos and history remain. If a passage itself is closed, verify it in Manage directed passages.',
+                  ),
                 ),
               if (_shop == _new)
                 _PhotoNameOptions(

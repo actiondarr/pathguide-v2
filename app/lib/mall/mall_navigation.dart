@@ -199,6 +199,7 @@ class MallNavigation {
   int _lastSequence = 0;
   Duration? _seekingSince;
   Duration? _lastFrameAt, _lastSeenAt, _anchorCandidateAt;
+  ({String edge, Duration time})? _recoveryEnd;
   Duration? _evidenceAfter, _signSeenAt;
   String? _lastMatchedView;
   int? _anchorSteps;
@@ -335,6 +336,10 @@ class MallNavigation {
       }
       return;
     }
+    if (_recoveryEnd case final witness?
+        when ambiguous || _map.segments[witness.edge]?.endViewId != match) {
+      _recoveryEnd = null;
+    }
     final sign = _matchedSign(frame);
     final anchor = _incomingId ?? startId;
     final anchorView = _map.anchorView(anchor)!;
@@ -398,7 +403,7 @@ class MallNavigation {
           _accept(anchor, frame, side: doorSide, terminal: true);
         }
       } else if (_requiresAnchor) {
-        _confirmAnchor(anchor, frame);
+        _confirmAnchor(anchor, frame, now);
       } else {
         _lastSeenAt = frame.capturedAt;
         _anchorSteps = frame.walkingSteps;
@@ -432,7 +437,7 @@ class MallNavigation {
     if (approaching != null) {
       _seeApproach(edge, frame, differentView: differentView);
     } else {
-      _seeEnd(edge, frame);
+      _seeEnd(edge, frame, now);
     }
   }
 
@@ -633,9 +638,11 @@ class MallNavigation {
     if (!_requiresAnchor) _lastSeenAt = frame.capturedAt;
   }
 
-  void _confirmAnchor(String anchor, MallObservation frame) {
+  void _confirmAnchor(String anchor, MallObservation frame, Duration now) {
     final prior = _anchorCandidateAt;
-    if (prior == null || frame.capturedAt - prior > positionValidity) {
+    // This is a NEW two-frame position decision, not the lifetime of an
+    // already confirmed position. The current observation was bounded above.
+    if (prior == null || now - prior > maximumFrameAge) {
       _anchorCandidateAt = frame.capturedAt;
       return;
     }
@@ -753,7 +760,7 @@ class MallNavigation {
     }
   }
 
-  void _seeEnd(MallSegment edge, MallObservation frame) {
+  void _seeEnd(MallSegment edge, MallObservation frame, Duration now) {
     final approach = _approach;
     if (edge.blocked ||
         approach?.edge.id != edge.id ||
@@ -769,6 +776,19 @@ class MallNavigation {
     if (_terminal(edge.id)) {
       _checkDoorStop(edge, frame);
       return;
+    }
+    if (_requiresAnchor && now - approach!.time > maximumFrameAge) {
+      // A verified WALK may span the existing 8-second approach window.
+      // After position loss, an OLD approach cannot be the first witness
+      // of a new fix. It establishes only passage order/movement. Retain
+      // this fresh end view and require a second fresh match at that end.
+      final prior = _recoveryEnd;
+      _recoveryEnd = (edge: edge.id, time: frame.capturedAt);
+      if (prior == null ||
+          prior.edge != edge.id ||
+          now - prior.time > maximumFrameAge) {
+        return;
+      }
     }
     _accept(edge.id, frame, rerouted: edge.id != _plan?.firstOrNull?.id);
   }
@@ -948,6 +968,7 @@ class MallNavigation {
   }
 
   void _clearApproach() {
+    _recoveryEnd = null;
     _approach = null;
     _midProgress = null;
     _doorCandidate = null;

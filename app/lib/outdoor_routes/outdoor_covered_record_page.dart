@@ -356,6 +356,7 @@ class _OutdoorCoveredRecordPageState extends State<OutdoorCoveredRecordPage>
                 (_name.text.trim().isNotEmpty ||
                     _facing.text.trim().isNotEmpty ||
                     _action != OutdoorCoveredAction.straight ||
+                    _level.text.trim() != _anchors.lastOrNull?.level ||
                     _anchors.isEmpty)
             ? form
             : null,

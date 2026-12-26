@@ -250,7 +250,16 @@ class MallGate {
     this.coordinate, {
     required this.accuracy,
     required this.stepFree,
+    this.appleVenueId,
   });
+
+  /// Optional, explicitly paired Apple Maps place; never inferred by proximity.
+  final String? appleVenueId;
+  static bool validVenueId(String? value) =>
+      value != null &&
+      value.isNotEmpty &&
+      value.length <= 256 &&
+      !RegExp(r'[\s\x00-\x1f\x7f]').hasMatch(value);
   final String startId;
   final Coordinate coordinate;
   final double accuracy;
@@ -260,12 +269,14 @@ class MallGate {
     'coordinate': coordinate.toMap(),
     'accuracy': accuracy,
     'stepFree': stepFree,
+    'appleVenueId': ?appleVenueId,
   };
   factory MallGate.fromMap(Map m) => MallGate(
     m['start'] as String,
     Coordinate.fromMap(m['coordinate'] as Map),
     accuracy: (m['accuracy'] as num).toDouble(),
     stepFree: m['stepFree'] as bool,
+    appleVenueId: m['appleVenueId'] as String?,
   );
 }
 
@@ -438,6 +449,8 @@ class MallMap {
     }
     for (final gate in gates.values) {
       if (!starts.containsKey(gate.startId) ||
+          (gate.appleVenueId != null &&
+              !MallGate.validVenueId(gate.appleVenueId)) ||
           !gate.coordinate.valid ||
           !gate.accuracy.isFinite ||
           gate.accuracy <= 0 ||

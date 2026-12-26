@@ -312,7 +312,14 @@ void main() {
       );
       final dropdown = find.byKey(const ValueKey('mall-report-shop-0'));
       await tapVisible(t, dropdown);
-      await tapVisible(t, find.text('書店').last);
+      final reportedShop = map.search('書店').single;
+      final expectedLabel = [
+        map.floors[reportedShop.floorId]!.label,
+        reportedShop.name,
+        if (reportedShop.detail.isNotEmpty) reportedShop.detail,
+      ].join(' · ');
+      // Require the disambiguating recorded floor and unit in the report list.
+      await tapVisible(t, find.text(expectedLabel).last);
       await tapVisible(t, find.text('Add shop to this review'));
       final button = find.byKey(
         ValueKey(

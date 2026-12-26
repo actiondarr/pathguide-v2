@@ -12,6 +12,7 @@ import '../ui/guide_reading.dart';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show mapEquals;
 
 import '../ui/screen_reader.dart';
 import '../l10n/app_language.dart';
@@ -55,6 +56,8 @@ class MallGuidancePage extends StatefulWidget {
     this.visionFactory,
     this.sharedCamera,
     this.onEntranceVerified,
+    this.arrivalCatalogGeneration,
+    this.onMapInvalidatedExit,
     this.onFinished,
   }) : assert((shopId == null) != (exitId == null)),
        assert(exitId == null || onExitVerified != null),
@@ -78,6 +81,10 @@ class MallGuidancePage extends StatefulWidget {
   final bool automaticStart;
   final MallCamera? sharedCamera;
   final VoidCallback? onEntranceVerified, onFinished;
+  // Only applies until a shop selected at ordinary mall arrival physically
+  // verifies the intended entrance. A preselected shop still uses its map.
+  final int? arrivalCatalogGeneration;
+  final ValueChanged<String>? onMapInvalidatedExit;
   final VisionSource Function(RouteObjectFeed)? visionFactory;
 
   @override
@@ -106,6 +113,13 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   bool _viewBlocked = false;
   bool get _recognize => settings.recognitionForTrip(widget.recognize);
   bool _foreground = true;
+  int _poseEpoch = 0;
+  late final StreamSubscription<void> _mapEvents;
+  StreamSubscription<void>? _entryCatalogEvents;
+  bool get _entryCatalogCurrent => _entered || widget.arrivalCatalogGeneration == null ||
+      widget.arrivalCatalogGeneration == widget.store.catalogGeneration;
+  final _pendingReads = <Completer<bool>, Timer>{};
+  bool _disposed = false, _mapStopNeedsSpeech = false;
   late final SpeechCoordinator _voice = SpeechCoordinator(_IndoorOutput(this));
   late final _vision = RecognitionSession(
     createSource: () {
@@ -255,8 +269,15 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   Future<void> _output(String text) async {
     if (!mounted || !speechAllowed) return;
     _usingTts = !MediaQuery.accessibleNavigationOf(context);
+    if (_invalidRoute && text != _invalidMessage) return;
     if (!_usingTts) _voice.protectScreenReaderCue(text);
-    await super.say(text);
+    final epoch = _poseEpoch;
+    final invalid = _invalidRoute;
+    await super.say(
+      text,
+      isCurrent: () =>
+          mounted && epoch == _poseEpoch && invalid == _invalidRoute,
+    );
   }
 
   late final Map<String, Uint8List> _references;
@@ -280,12 +301,12 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       !_choosingDestination &&
       _foreground;
   AppSettings get settings => widget.settings;
-  bool get _outward => widget.exitId != null;
-  MallExit? get _exit => _saved.map.exits[widget.exitId];
+  bool get _outward => _navigation.isOutward;
+  MallExit? get _exit => _saved.map.exits[_navigation.exitId];
   String get _destinationName => _outward
       ? t(
-          '出口：${_saved.map.exitName(widget.exitId!)!}',
-          'Exit: ${_saved.map.exitName(widget.exitId!)!}',
+          '出口：${_saved.map.exitName(_navigation.exitId!)!}',
+          'Exit: ${_saved.map.exitName(_navigation.exitId!)!}',
         )
       : _saved.map.shops[_navigation.shopId]!.name;
   String get _destinationFloor => _outward
@@ -300,6 +321,17 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _displayCue = _navigation.cue;
+    _mapEvents = widget.store
+        .invalidations(_saved)
+        .listen(
+          (_) => unawaited(_stopForChangedMap()),
+          onError: (Object _) => unawaited(_stopForChangedMap()),
+        );
+    if (widget.arrivalCatalogGeneration != null) {
+      _entryCatalogEvents = widget.store.catalogChanges.listen((_) {
+        if (!_entryCatalogCurrent) unawaited(_stopForChangedMap());
+      });
+    }
     final features = {
       for (final view in _saved.views) view.viewId: view.featureSha,
     };
@@ -344,7 +376,27 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   }
 
   @override
+  void didUpdateWidget(MallGuidancePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.saved.map.id != _saved.map.id ||
+        widget.saved.version != _saved.version ||
+        widget.saved.revision != _saved.revision ||
+        !mapEquals(widget.saved.catalogClosures, _saved.catalogClosures) ||
+        !identical(oldWidget.store, widget.store)) {
+      unawaited(_stopForChangedMap());
+    }
+  }
+
+  @override
   void dispose() {
+    _disposed = true;
+    unawaited(_mapEvents.cancel());
+    unawaited(_entryCatalogEvents?.cancel());
+    for (final item in _pendingReads.entries) {
+      item.value.cancel();
+      if (!item.key.isCompleted) item.key.complete(false);
+    }
+    _pendingReads.clear();
     _feedback.dispose();
     _recoveryFocus.dispose();
     WidgetsBinding.instance.removeObserver(this);
@@ -360,10 +412,10 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   }
 
   Future<void> _start() async {
-    if (_exitTransferring) return;
+    if (_exitTransferring || _invalidRoute || _ending) return;
     _exitNotice = null;
     await _camera.start(_saved.map.id, _saved.version, walking: true);
-    if (!mounted || _ending) return;
+    if (!mounted || _ending || _invalidRoute) return;
     if (!_camera.running) {
       final status = mallCameraStatus(settings, _camera.status);
       if (status != null) await say(status);
@@ -377,6 +429,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   }
 
   void _seekPosition({bool restartCamera = false}) {
+    ++_poseEpoch;
     _initialLocator?.reset();
     _autoNotice = null;
     _navigation.seekPosition(restartCamera: restartCamera, now: _camera.now);
@@ -384,6 +437,10 @@ class _MallGuidancePageState extends State<MallGuidancePage>
 
   void _cameraChanged() {
     if (!mounted) return;
+    if (_invalidRoute) {
+      setState(() {});
+      return;
+    }
     _feedback.cameraState(_diagnosticCameraState);
     if (_wasRunning && !_camera.running && !_ending) {
       _initialLocator?.reset();
@@ -417,12 +474,27 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     if (state == AppLifecycleState.inactive) return;
     _foreground = state == AppLifecycleState.resumed;
     if (!_foreground) {
+      ++_poseEpoch;
+      invalidateSpeech();
       _initialLocator?.reset();
+      _navigation.cameraPaused();
+      _refresh();
       unawaited(_voice.stop());
       _syncVision();
     }
-    if (state == AppLifecycleState.resumed &&
-        mounted &&
+    if (state == AppLifecycleState.resumed && mounted) {
+      unawaited(_checkOnResume());
+    }
+  }
+
+  Future<void> _checkOnResume() async {
+    if (_invalidRoute) {
+      _announceMapStopIfReady();
+      return;
+    }
+    if (!await _verifyPublishedMap()) return;
+    if (mounted &&
+        _foreground &&
         _displayCue.kind == MallCueKind.cameraPaused) {
       focusGuidanceRecovery(_recoveryFocus);
       unawaited(say(_message(_displayCue)));
@@ -462,6 +534,21 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     }
     if (_polling) return;
     _polling = true;
+    final generation = _camera.generation;
+    final epoch = _poseEpoch;
+    bool active() =>
+        mounted &&
+        !_ending &&
+        _foreground &&
+        !_invalidRoute &&
+        !_choosingAnchor &&
+        !_choosingDestination &&
+        !_helpOpen &&
+        !_exitTransferring &&
+        !_viewBlocked &&
+        _camera.running &&
+        generation == _camera.generation &&
+        epoch == _poseEpoch;
     try {
       final result = await _camera.observe(
         _references,
@@ -472,7 +559,17 @@ class _MallGuidancePageState extends State<MallGuidancePage>
             _navigation.requiresStationaryAnchor ||
             _autoSeeking,
       );
-      if (!mounted || _ending || !_camera.running || result == null) return;
+      if (!active()) return;
+      // Check the current store even without an image while a cue can direct
+      // the user, for unavailable storage or writers outside this isolate.
+      if (result == null) {
+        if (_displayCue.direction != null ||
+            _displayCue.kind == MallCueKind.lift ||
+            _displayCue.kind == MallCueKind.arrived) {
+          await _verifyPublishedMap();
+        }
+        return;
+      }
       final previousWarning = _walkingWarning;
       final status = switch (result.walkingStatus) {
         'available' || 'pending' || 'denied' => result.walkingStatus,
@@ -487,45 +584,14 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         return;
       }
       if (_walkingWarning != null) return;
-      if (!_entered &&
-          widget.onEntranceVerified != null &&
-          result.observation.alignedEntranceView ==
-              _saved.map.anchorView(widget.startId)) {
-        final generation = _camera.generation;
-        bool current;
-        try {
-          current = await widget.store.isCurrent(_saved);
-        } catch (_) {
-          current = false;
-        }
-        if (!mounted ||
-            !speechAllowed ||
-            !_camera.running ||
-            generation != _camera.generation) {
-          return;
-        }
-        if (!current) {
-          setState(() => _invalidRoute = true);
-          _navigation.cameraPaused();
-          await _camera.stop();
-          if (mounted) unawaited(say(_invalidMessage));
-          return;
-        }
-      }
-      // The optional route-store await above can outlive the camera view.
+      // All real pose paths, including ordinary observation and recovery,
+      // must use the active map. Recheck the actual frame after this await.
+      if (!await _verifyPublishedMap() || !active()) return;
       if (!await _camera.observationStillCurrent(
             result.frame,
             result.observation.capturedAt,
           ) ||
-          !mounted ||
-          _ending ||
-          !_camera.running) {
-        return;
-      }
-      if (_choosingAnchor ||
-          _choosingDestination ||
-          !_foreground ||
-          _viewBlocked) {
+          !active()) {
         return;
       }
       if (_autoSeeking) {
@@ -534,37 +600,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
           now: _camera.now,
         );
         if (located == null) return;
-        final generation = _camera.generation;
-        final current = await _mapStillCurrent();
-        if (!mounted ||
-            _ending ||
-            !_foreground ||
-            !_autoSeeking ||
-            _camera.generation != generation ||
-            !_camera.running ||
-            _viewBlocked ||
-            _choosingAnchor ||
-            _choosingDestination) {
-          return;
-        }
-        if (!current) {
-          await _stopForChangedMap();
-          return;
-        }
-        if (!await _camera.observationStillCurrent(
-              result.frame,
-              located.second.capturedAt,
-            ) ||
-            !mounted ||
-            _ending ||
-            !_autoSeeking ||
-            !_foreground ||
-            _viewBlocked ||
-            _camera.generation != generation ||
-            _choosingAnchor ||
-            _choosingDestination ||
-            _camera.now - located.first.capturedAt >
-                MallNavigation.maximumFrameAge) {
+        if (_camera.now - located.first.capturedAt >
+            MallNavigation.maximumFrameAge) {
           return;
         }
         // Retain only verified legal routes; position is not the destination.
@@ -593,36 +630,6 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         _entered = true;
         _refresh(force: true);
         return;
-      }
-      if (_navigation.requiresStationaryAnchor) {
-        final generation = _camera.generation;
-        final current = await _mapStillCurrent();
-        if (!mounted ||
-            _ending ||
-            !_foreground ||
-            !_camera.running ||
-            _viewBlocked ||
-            _camera.generation != generation ||
-            _choosingAnchor ||
-            _choosingDestination) {
-          return;
-        }
-        if (!current) {
-          await _stopForChangedMap();
-          return;
-        }
-        if (!await _camera.observationStillCurrent(
-              result.frame,
-              result.observation.capturedAt,
-            ) ||
-            !mounted ||
-            _ending ||
-            !_foreground ||
-            _camera.generation != generation ||
-            _choosingAnchor ||
-            _choosingDestination) {
-          return;
-        }
       }
       final oldShop = _navigation.shopId;
       _navigation.observe(result.observation, now: _camera.now);
@@ -655,23 +662,70 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     }
   }
 
-  Future<bool> _mapStillCurrent() async {
-    try {
-      return await widget.store.isCurrent(_saved);
-    } catch (_) {
-      return false;
+  Future<bool> _mapStillCurrent() {
+    if (!mounted || _disposed || _invalidRoute) return Future.value(false);
+    final result = Completer<bool>();
+    void finish(bool value) {
+      _pendingReads.remove(result)?.cancel();
+      if (!result.isCompleted) {
+        result.complete(value && !_invalidRoute && !_disposed && _entryCatalogCurrent);
+      }
     }
+
+    _pendingReads[result] = Timer(
+      MallNavigation.positionValidity,
+      () => finish(false),
+    );
+    unawaited(
+      Future.sync(() => widget.store.isCurrent(_saved))
+          .then(finish, onError: (Object _) => finish(false)),
+    );
+    return result.future;
+  }
+
+  Future<bool> _verifyPublishedMap() async {
+    if (!mounted || _invalidRoute || _ending) return false;
+    final current = await _mapStillCurrent();
+    if (!mounted || _invalidRoute || _ending) return false;
+    if (current) return true;
+    await _stopForChangedMap();
+    return false;
+  }
+
+  void _announceMapStopIfReady() {
+    if (!mounted || !_mapStopNeedsSpeech || !speechAllowed) return;
+    _mapStopNeedsSpeech = false;
+    unawaited(say(_invalidMessage));
   }
 
   Future<void> _stopForChangedMap() async {
-    if (!mounted) return;
-    setState(() => _invalidRoute = true);
+    if (!mounted || _disposed) return;
+    if (_invalidRoute) {
+      _announceMapStopIfReady();
+      return;
+    }
+    // Set the latch and withdraw every queued cue synchronously BEFORE
+    // waiting for camera/voice teardown. A late good read cannot reopen it.
+    ++_poseEpoch;
+    invalidateSpeech();
+    _invalidRoute = true;
+    _mapStopNeedsSpeech = true;
+    if (_ending) {
+      _arrivalCompletion = false;
+      return;
+    }
+    _arrivalCompletion = false;
+    _guideAnswer = null;
     _initialLocator?.reset();
     _navigation.cameraPaused();
-    unawaited(_voice.stop());
-    _refresh(force: true);
-    await _camera.stop();
-    if (mounted) unawaited(say(_invalidMessage));
+    setState(() => _displayCue = _navigation.cue);
+    ++_guideCueEpoch;
+    final stoppedVoice = _voice.stop();
+    final stoppedVision = _vision.setRunning(false);
+    final stoppedCamera = _camera.stop();
+    await stoppedVoice;
+    _announceMapStopIfReady();
+    await Future.wait([stoppedVision, stoppedCamera]);
   }
 
   Future<String?> _chooseRecordedLocation({
@@ -753,10 +807,10 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       ],
     );
     if (!mounted) return;
-    final current = chosen == null || await _mapStillCurrent();
+    final current = await _mapStillCurrent();
     if (!mounted) return;
     setState(() => _choosingAnchor = false);
-    if (!current) {
+    if (!current || _invalidRoute) {
       await _stopForChangedMap();
       return;
     }
@@ -812,7 +866,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     final current = await _mapStillCurrent();
     if (!mounted) return;
     setState(() => _choosingDestination = false);
-    if (!current) {
+    if (!current || _invalidRoute) {
       await _stopForChangedMap();
       return;
     }
@@ -846,6 +900,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         mounted &&
         _foreground &&
         !_ending &&
+        !_invalidRoute &&
         !_helpOpen &&
         ModalRoute.of(context)?.isCurrent == true;
     if (exit == null ||
@@ -866,20 +921,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         _navigation.exitConfirmed(_camera.now);
     setState(() => _exitTransferring = true);
     try {
-      bool mapCurrent;
-      try {
-        mapCurrent = await widget.store.isCurrent(_saved);
-      } catch (_) {
-        mapCurrent = false;
-      }
-      if (!foregroundRoute()) return;
-      if (!mapCurrent) {
-        setState(() => _invalidRoute = true);
-        _navigation.cameraPaused();
-        _refresh();
-        await _camera.stop();
-        return;
-      }
+      if (!await _verifyPublishedMap() || !foregroundRoute()) return;
       if (!currentBeforeStop() ||
           !await _camera.observationStillCurrent(frame, capturedAt) ||
           !currentBeforeStop()) {
@@ -910,10 +952,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       }
       // The map may have changed while waiting for resource release. Never
       // transfer a stale gate or blocked path, even if camera stop succeeded.
-      if (!await widget.store.isCurrent(_saved)) {
-        if (mounted) setState(() => _invalidRoute = true);
-        return;
-      }
+      if (!await _verifyPublishedMap()) return;
       if (!mounted ||
           !foregroundRoute() ||
           _camera.now - capturedAt > MallNavigation.maximumFrameAge) {
@@ -943,6 +982,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     } finally {
       if (mounted) {
         setState(() => _exitTransferring = false);
+        _announceMapStopIfReady();
         if (_exitNotice != null && foregroundRoute()) {
           focusGuidanceRecovery(_recoveryFocus);
           unawaited(say(_exitNotice!));
@@ -952,8 +992,32 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     }
   }
 
-  void _repeatGuidance() {
+  Future<void> _repeatGuidance() async {
     if (_ending) return;
+    if (_invalidRoute) {
+      _mapStopNeedsSpeech = false;
+      unawaited(say(_invalidMessage));
+      return;
+    }
+    final epoch = _poseEpoch;
+    // A stop/wait message is safe to repeat immediately. A location,
+    // arrival, lift or walking instruction must verify the published map.
+    const actionable = {
+      MallCueKind.located,
+      MallCueKind.recovered,
+      MallCueKind.lift,
+      MallCueKind.arrived,
+      MallCueKind.turn,
+      MallCueKind.prepareTurn,
+      MallCueKind.rerouted,
+    };
+    if (actionable.contains(_displayCue.kind) &&
+        (!await _verifyPublishedMap() ||
+            !mounted ||
+            epoch != _poseEpoch ||
+            !speechAllowed)) {
+      return;
+    }
     String? status;
     if (_camera.running) {
       if (_walkingWarning == null && !_viewBlocked) {
@@ -973,6 +1037,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
 
   void _pauseForHelp() {
     _helpOpen = true;
+    ++_poseEpoch;
+    invalidateSpeech();
     unawaited(_voice.stop());
     _navigation.cameraPaused();
     _refresh();
@@ -1045,8 +1111,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
           'Map changed or unavailable. Directions stopped. Return to the outdoor trip and replan.',
         )
       : t(
-          '路網已改變或無法讀取，已停方向。原目的地保留；請返回室內路線選擇，重新核對路網。',
-          'Map changed or unavailable. Directions stopped. Original destination retained; return to indoor route selection and verify the map.',
+          '路網已改變或無法讀取，方向已停。原目的地係 $_destinationName。請返回商場導航核對；如果未有可用路線，再揀目的地。',
+          'Map changed or unavailable. Directions stopped. Your destination was $_destinationName. Go back to mall navigation to check; choose another destination if no route is available.',
         );
 
   String _message(MallCue cue) {
@@ -1216,6 +1282,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     // conservative overlay; it never writes a map or authorizes a new turn.
     // The stationary recheck in _poll independently verifies the persisted
     // revision and fresh frame before any new route cue can be accepted.
+    ++_poseEpoch;
     _navigation.blockPassage(id, now: _camera.now);
     _refresh(force: true);
   }
@@ -1242,7 +1309,10 @@ class _MallGuidancePageState extends State<MallGuidancePage>
 
   Future<void> _back() async {
     if (_ending || _exitTransferring) return;
-    if (!_outward && _displayCue.kind == MallCueKind.arrived) return _end();
+    if (_invalidRoute ||
+        (!_outward && _displayCue.kind == MallCueKind.arrived)) {
+      return _end();
+    }
     _pauseForHelp();
     final end = await showDialog<bool>(
       context: context,
@@ -1275,6 +1345,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   Future<void> _planReturnFromArrival() async {
     final departureShop = _navigation.shopId;
     if (_outward ||
+        _invalidRoute ||
         departureShop == null ||
         _planningReturn ||
         _ending ||
@@ -1294,6 +1365,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
           ModalRoute.of(context)?.isCurrent != true) {
         return;
       }
+      if (!await _verifyPublishedMap() || !mounted || !_foreground) return;
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
           builder: (_) => MallReturnPage(
@@ -1309,6 +1381,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     } finally {
       if (mounted) {
         setState(() => _planningReturn = false);
+        _announceMapStopIfReady();
         focusGuidanceRecovery(_recoveryFocus);
       }
     }
@@ -1317,6 +1390,13 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   bool _arrivalCompletion = false;
   Future<void> _end() async {
     if (_ending || _planningReturn) return;
+    if (!_invalidRoute &&
+        !_outward &&
+        _displayCue.kind == MallCueKind.arrived &&
+        !await _verifyPublishedMap()) {
+      return;
+    }
+    if (!mounted || _ending) return;
     _arrivalCompletion |= !_outward && _displayCue.kind == MallCueKind.arrived;
     setState(() => _ending = true);
     _syncVision();
@@ -1328,8 +1408,23 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       setState(() => _ending = false);
       return;
     }
+    if (_arrivalCompletion && !await _mapStillCurrent()) {
+      if (!mounted) return;
+      _arrivalCompletion = false;
+      setState(() => _ending = false);
+      await _stopForChangedMap();
+      return;
+    }
+    if (!mounted) return;
+    if (_invalidRoute) {
+      if (_navigation.shopId case final shop?) {
+        widget.onMapInvalidatedExit?.call(shop);
+      }
+      Navigator.of(context).pop();
+      return;
+    }
     Navigator.of(context).pop(_saved);
-    if (_arrivalCompletion) widget.onFinished?.call();
+    if (_arrivalCompletion && !_invalidRoute) widget.onFinished?.call();
   }
 
   Widget _activeCameraStage({

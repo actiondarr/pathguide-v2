@@ -64,8 +64,8 @@ class OutdoorRouteOverview extends StatelessWidget {
               image: true,
               excludeSemantics: true,
               label: tr(
-                '錄製路線圖，${segments.length} 段已錄軌跡，${playable.length} 段可重行，$excluded 段未可重行，${track.marks.length} 個路標，${track.hasGap ? "有未核對缺口" : "沒有已記錄缺口"}。${repaired > 0 ? "$repaired 個缺口有獨立補錄路段，重行仍需重新核對定位。" : ""}${annotated > 0 ? "$annotated 個缺口有實地連通註記，沒有 GPS 路段或錄路方向，下一段仍需定位。" : ""}',
-                'Recorded track map. ${segments.length} segments, ${playable.length} replayable, $excluded not replayable, ${track.marks.length} landmarks. ${track.hasGap ? "Unverified gaps present." : "No recorded gaps."} ${repaired > 0 ? "$repaired separately recorded bridges; replay still checks location." : ""} ${annotated > 0 ? "$annotated manually attested gaps; no GPS path or recorded directions, independently recheck the next section." : ""}',
+                '錄製路線圖，${segments.length} 段已錄軌跡，${playable.length} 段可重行，$excluded 段未可重行，${track.marks.length} 個路標。',
+                'Recorded track map. ${segments.length} segments, ${playable.length} replayable, $excluded not replayable, ${track.marks.length} landmarks.',
               ),
               child: _OverviewMap(track: track, english: english),
             ),
@@ -201,10 +201,31 @@ class OutdoorRouteOverview extends StatelessWidget {
           ),
         ),
         for (final index in track.traversalSegmentIndices)
-          Text(
-            tr(
-              '${bridgeNumbers.containsKey(index) ? "補錄缺口 ${bridgeNumbers[index]}" : "第 ${index + 1} 段"}：${segments[index].length} 個定位點、${outdoorDistance(segments[index]).round()} 米、${track.marks.where((mark) => mark.segment == index).length} 個路標 · ${playable.contains(index) ? "可重行，仍需核對位置" : "未可重行，保留實錄"}',
-              '${bridgeNumbers.containsKey(index) ? "Repair bridge ${bridgeNumbers[index]}" : "Segment ${index + 1}"}: ${segments[index].length} points, ${outdoorDistance(segments[index]).round()} metres, ${track.marks.where((mark) => mark.segment == index).length} landmarks · ${playable.contains(index) ? "Replayable; location still needs checking" : "Not replayable; recording retained"}',
+          Semantics(
+            container: true,
+            child: Text(
+              tr(
+                '${bridgeNumbers.containsKey(index) ? "補錄缺口 ${bridgeNumbers[index]}" : "第 ${index + 1} 段"}：${segments[index].length} 個定位點、${outdoorDistance(segments[index]).round()} 米、${track.marks.where((mark) => mark.segment == index).length} 個路標 · ${playable.contains(index) ? "可重行，仍需核對位置" : "未可重行，保留實錄"}',
+                '${bridgeNumbers.containsKey(index) ? "Repair bridge ${bridgeNumbers[index]}" : "Segment ${index + 1}"}: ${segments[index].length} points, ${outdoorDistance(segments[index]).round()} metres, ${track.marks.where((mark) => mark.segment == index).length} landmarks · ${playable.contains(index) ? "Replayable; location still needs checking" : "Not replayable; recording retained"}',
+              ),
+            ),
+          ),
+        for (var i = 0; i < gaps; i++)
+          Semantics(
+            container: true,
+            child: Text(
+              tr(
+                '缺口 ${i + 1}：第 ${i + 1} 段至第 ${i + 2} 段。${bridgeNumbers.containsValue(i + 1)
+                    ? "已有實錄 GPS 補段，重行仍須核對。"
+                    : track.manualGapConnections.containsKey(i)
+                    ? "只有同行者連通註記，無實錄 GPS 路段或導航指引；下一段需重新定位。"
+                    : "沒有 GPS 補段，下一段需重新核對。"}',
+                'Gap ${i + 1}, between sections ${i + 1} and ${i + 2}. ${bridgeNumbers.containsValue(i + 1)
+                    ? "GPS repair recorded; verify on replay."
+                    : track.manualGapConnections.containsKey(i)
+                    ? "Companion note only; no recorded GPS bridge or navigation cues. Verify position at the next section."
+                    : "No GPS bridge; verify the next section."}',
+              ),
             ),
           ),
         if (track.marks.isNotEmpty)
@@ -230,6 +251,9 @@ class OutdoorRouteOverview extends StatelessWidget {
 
   Widget _coveredRow(BuildContext context, OutdoorCoveredPassage passage) {
     final complete = passage.usableFor(track);
+    final gpsReplaced = track.gapRepairs.any(
+      (join) => join.leftSegment == passage.leftSegment,
+    );
     final direction = passage.reverse
         ? tr('獨立實錄回程', 'Separately recorded return')
         : tr('原錄方向', 'Original recorded direction');
@@ -242,7 +266,12 @@ class OutdoorRouteOverview extends StatelessWidget {
         key: ValueKey('outdoor-covered-preview-${passage.id}'),
         title: Text('$boundary · $direction'),
         subtitle: Text(
-          complete
+          gpsReplaced
+              ? tr(
+                  '已實錄 GPS 補段，保留原有相機地標。重行仍須定位。',
+                  'GPS repair recorded. Original camera landmarks retained. Replay still checks position.',
+                )
+              : complete
               ? tr(
                   '已備入口及出口證據 · 重行須獨立核對',
                   'Entry and exit evidence recorded · independently verify during replay',
@@ -310,8 +339,8 @@ class OutdoorRouteOverview extends StatelessWidget {
             Text(
               noted
                   ? tr(
-                      '已親身核對連通（無 GPS 路段；仍需定位）',
-                      'Physically walked (no GPS path; relocalize)',
+                      '實地連通註記（沒有 GPS 路段或錄路方向；下一段需重新定位）',
+                      'Walked continuity note (no GPS path or recorded guidance; relocalize at the next section)',
                     )
                   : tr('未有實地連通註記', 'No physical continuity note'),
               style: TextStyle(
@@ -562,8 +591,8 @@ class _OutdoorRoutePreviewPageState extends State<OutdoorRoutePreviewPage> {
         if (_manualDirty)
           Text(
             tr(
-              '以上回程數字屬原版本，未儲存註記唔代表新版本已核對回程。',
-              'Return count belongs to the original version, not an approval for unsaved changes.',
+              '以上係原版本嘅回程數字，唔代表新版本已核對回程。',
+              'Return count belongs to the original version. It is not an approval for a new version.',
             ),
           ),
       ],
@@ -651,7 +680,7 @@ class _OutdoorRoutePreviewPageState extends State<OutdoorRoutePreviewPage> {
               ),
             if (_manualError != null)
               Semantics(liveRegion: true, child: Text(_manualError!)),
-            if (_manualDirty)
+            if (_manualDirty && _manualError == null)
               Text(
                 _hybrid
                     ? tr(

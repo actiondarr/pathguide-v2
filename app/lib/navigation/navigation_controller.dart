@@ -94,6 +94,19 @@ class NavigationController extends ChangeNotifier {
   NavigationSession? session;
   RouteProgress? progress;
   LocationFix? fix;
+  LocationFix? _previousWalkingFix, _lastWalkingFix;
+
+  /// Accepted fixes from this continuous walking session only. The UI rechecks
+  /// both their age and the specific recorded gate before offering a transfer.
+  List<LocationFix> get entranceFixes => [
+    ?_previousWalkingFix,
+    ?_lastWalkingFix,
+  ];
+  void _resetEntranceFixes() {
+    _previousWalkingFix = null;
+    _lastWalkingFix = null;
+  }
+
   String? announcement;
   int announcementId = 0, _generation = 0;
   bool _disposed = false, _background = false, _started = false;
@@ -137,7 +150,14 @@ class NavigationController extends ChangeNotifier {
     }
     final current = fix;
     if (current == null || !current.usable(clock(), rules)) {
-      return appText('定位暫時不足，請到較開揚位置。', language);
+      return language == AppLanguage.english
+          ? 'There is no reliable current position. Directions are paused. Wait for a new fix, or use Help.'
+          : '未有可靠嘅目前位置，方向已暫停。請等新定位，或者使用求助。';
+    }
+    if (state == NavigationState.locationPoor) {
+      return language == AppLanguage.english
+          ? 'GPS uncertainty is about ${current.accuracy.round()} metres, not the distance to your destination. Directions are paused until new positions match your route. You can also use Help.'
+          : '定位誤差約 ${current.accuracy.round()} 米，唔係距離目的地。方向已暫停。新定位符合路線後會繼續，你亦可以使用求助。';
     }
     return navigationAccuracyText(current.accuracy.round(), language);
   }
@@ -173,6 +193,7 @@ class NavigationController extends ChangeNotifier {
   void _setDestination(Place? place) {
     if (!identical(destination, place)) _clearFamiliar();
     destination = place;
+    _resetEntranceFixes();
     route = null;
     routeCandidates = const [];
     _mustMatchPreview = false;
@@ -361,6 +382,7 @@ class NavigationController extends ChangeNotifier {
   }
 
   void _useRoute(WalkingRoute selected, Place place) {
+    _resetEntranceFixes();
     route = selected;
     progress = RouteProgress(
       selected,
@@ -463,9 +485,7 @@ class NavigationController extends ChangeNotifier {
         if (place.id.startsWith('mall/') || place.id.startsWith('entrance/')) {
           return;
         }
-        recent.removeWhere(
-          (p) => p.provider == place.provider && p.id == place.id,
-        );
+        recent.removeWhere((p) => p.matchesPlace(place));
         recent.insert(
           0,
           SavedDestination.fromPlace(
@@ -516,6 +536,7 @@ class NavigationController extends ChangeNotifier {
           return;
         }
         if (fix != null && !fix!.usable(clock(), rules)) {
+          _resetEntranceFixes();
           progress?.resetEvidence();
         }
         fix = value;
@@ -526,6 +547,7 @@ class NavigationController extends ChangeNotifier {
         if (_valid(generation)) {
           _familiar?.unavailable(permission: false);
           fix = null;
+          _resetEntranceFixes();
           state = NavigationState.locationPoor;
           _error(e);
           progress?.resetEvidence();
@@ -560,6 +582,7 @@ class NavigationController extends ChangeNotifier {
   }
 
   void _poor({bool resetEvidence = true}) {
+    _resetEntranceFixes();
     if (resetEvidence) progress?.resetEvidence();
     if (state != NavigationState.locationPoor) {
       state = NavigationState.locationPoor;
@@ -589,6 +612,8 @@ class NavigationController extends ChangeNotifier {
       _poor(resetEvidence: false);
       return;
     }
+    _previousWalkingFix = _lastWalkingFix;
+    _lastWalkingFix = value;
     final wasNearby = state == NavigationState.nearby;
     final recovering = state == NavigationState.locationPoor;
     state = update.nearby ? NavigationState.nearby : NavigationState.navigating;
@@ -671,6 +696,7 @@ class NavigationController extends ChangeNotifier {
   }
 
   Future<void> pause({bool background = false}) async {
+    _resetEntranceFixes();
     ++_generation;
     _background = background;
     _calculationGeneration = null;
@@ -728,17 +754,25 @@ class NavigationController extends ChangeNotifier {
   Future<void> favorite(String label) async {
     final place = destination;
     if (place == null || label.trim().isEmpty) return;
-    favorites.removeWhere(
-      (p) => p.provider == place.provider && p.id == place.id,
-    );
-    favorites.add(SavedDestination.fromPlace(place, label.trim()));
-    await _persist();
-    _changed();
+    await _saveFavorites([
+      ...favorites.where((p) => !p.matchesPlace(place)),
+      SavedDestination.fromPlace(place, label.trim()),
+    ]);
   }
 
-  Future<void> removeFavorite(SavedDestination p) async {
-    favorites.remove(p);
-    await _persist();
+  Future<void> removeFavorite(SavedDestination p) =>
+      _saveFavorites(favorites.where((v) => !v.matchesSaved(p)).toList());
+
+  Future<void> _saveFavorites(List<SavedDestination> next) async {
+    try {
+      await store.save(next, recent);
+      if (!_disposed) favorites = next;
+    } catch (_) {
+      if (!_disposed) {
+        message = '地點未能儲存，請重試。';
+        _say(message);
+      }
+    }
     _changed();
   }
 

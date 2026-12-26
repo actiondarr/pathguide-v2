@@ -232,7 +232,7 @@ void main() {
         hasLength(2),
       );
       expect(
-        find.bySemanticsLabel(RegExp('實地連通註記.*沒有 GPS 路段')),
+        find.bySemanticsLabel(RegExp('實地連通註記.*沒有 GPS 路段.*錄路方向.*下一段需重新定位')),
         findsOneWidget,
       );
       await captureG15(t, 'g61-fresh-gap-reviewed');

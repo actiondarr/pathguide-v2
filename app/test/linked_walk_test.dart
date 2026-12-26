@@ -28,6 +28,7 @@ import 'route_camera_fixture.dart';
 import 'support/mall_fixture.dart';
 
 import 'support/g15_capture.dart';
+import 'support/pump_real_io.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -456,7 +457,7 @@ void main() {
             scenario == 'closure' ||
             scenario == 'manual gate cancel') {
           if (scenario == 'closure') {
-            await t.runAsync(() async {
+            await realIoWhilePumping(t, () async {
               final current = await store.readCurrent(d.id);
               await store.setPassageStatus(
                 current,
@@ -509,9 +510,12 @@ void main() {
             await tapLabel(t, '更多操作');
             await tapLabel(t, '避開路段，只限今次');
             expect(spoken.last, contains('方向提示已暫停'));
-            final reopened = await t.runAsync(() => store.readCurrent(d.id));
+            final reopened = await realIoWhilePumping(
+              t,
+              () => store.readCurrent(d.id),
+            );
             expect(
-              reopened!.map.segments.values.any((edge) => edge.blocked),
+              reopened.map.segments.values.any((edge) => edge.blocked),
               isFalse,
             );
             await t.pumpWidget(const SizedBox());
@@ -554,6 +558,11 @@ void main() {
           expect(find.text('暫停室內導航'), findsNothing);
           expect(finishedTrips, 0);
           await tapLabel(t, '完成導航');
+          await waitForRealIo(
+            t,
+            () => finishedTrips == 1,
+            description: 'Authenticated map checks and completion must succeed',
+          );
           await t.pumpAndSettle();
           expect(finishedTrips, 1);
           expect(find.byType(MallGuidancePage), findsNothing);

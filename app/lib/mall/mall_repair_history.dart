@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 
 import '../route_memory/route_package.dart';
 import '../settings/app_settings.dart';
+import 'mall_map.dart';
 import 'mall_recording.dart';
+import 'mall_repair_review.dart';
 import 'mall_store.dart';
 import 'mall_topology_page.dart';
 import 'mall_widgets.dart';
@@ -19,11 +21,13 @@ class MallHistoryPanel extends StatefulWidget {
     required this.settings,
     required this.store,
     required this.onChanged,
+    this.onMutationLock,
   });
 
   final MallSavedMap current;
   final AppSettings settings;
   final MallStore store;
+  final ValueChanged<bool>? onMutationLock;
   final FutureOr<void> Function(MallSavedMap) onChanged;
 
   @override
@@ -95,7 +99,11 @@ class _MallHistoryPanelState extends State<MallHistoryPanel> {
     });
     try {
       final old = await widget.store.readHistorical(current, version);
-      if (!mounted || !_valid(generation)) return;
+      if (!mounted ||
+          !_valid(generation) ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
           builder: (_) => MallTopologyPage(
@@ -122,12 +130,15 @@ class _MallHistoryPanelState extends State<MallHistoryPanel> {
   Future<void> _restore(MallHistoricalMap target) async {
     if (_busy ||
         _uncertain ||
-        target.unrepresentableClosures(widget.current).isNotEmpty) {
+        (target.unrepresentableClosures(widget.current).isNotEmpty ||
+            target.retiredDoorConflicts.isNotEmpty ||
+            target.doorHistoryIncomplete)) {
       return;
     }
     final generation = _generation;
     final current = widget.current;
     setState(() => _busy = true);
+    widget.onMutationLock?.call(true);
     try {
       final accepted = await showDialog<bool>(
         context: context,
@@ -135,10 +146,11 @@ class _MallHistoryPanelState extends State<MallHistoryPanel> {
           title: Text(
             t('回退到版本 ${target.version}？', 'Restore version ${target.version}?'),
           ),
+          scrollable: true,
           content: Text(
             t(
-              '版本 ${current.version} 同所有原有記錄會保留。現時封閉嘅路段唔會重新開放。舊記錄可能同現場唔同；請同行者核對後先使用。',
-              'Version ${current.version} and all original recordings will remain. Currently closed passages will not reopen. Old recordings may differ from the site; a companion must check before use.',
+              '版本 ${current.version} 同所有原有記錄會保留。現時封閉嘅路段唔會重新開放。依舊路網開嘅未發布草稿將不能直接續錄。原草稿及相片會保留，可留作唯讀核對副本，再從目前路網重新錄。舊記錄須現場核對。',
+              'Version ${current.version} and all original recordings will remain. Currently closed passages will not reopen. Unpublished drafts based on the current revision cannot resume after a restore. Keep the original photos and draft as a review copy, then record against the selected map. Verify the old recording on site.',
             ),
           ),
           actions: [
@@ -169,7 +181,16 @@ class _MallHistoryPanelState extends State<MallHistoryPanel> {
       );
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(message)));
+      widget.onMutationLock?.call(false);
       await widget.onChanged(restored);
+    } on MallRollbackRetiredDoorConflict {
+      if (!_valid(generation)) return;
+      setState(
+        () => _status = t(
+          '舊版本會復用已核實不再使用嘅店門。未有回退；已保留舊記錄供查閱。',
+          'The old version would reinstate a retired shop entrance. Restore was blocked. History remains available.',
+        ),
+      );
     } on MallRollbackClosureConflict {
       if (!_valid(generation)) return;
       setState(
@@ -197,14 +218,32 @@ class _MallHistoryPanelState extends State<MallHistoryPanel> {
               );
       });
     } finally {
-      if (_valid(generation)) setState(() => _busy = false);
+      if (_valid(generation)) {
+        setState(() => _busy = false);
+        widget.onMutationLock?.call(_uncertain);
+      }
     }
+  }
+
+  MallMap _restoredMap(MallMap old) {
+    var projected = old;
+    for (final s in widget.current.map.segments.values.where(
+      (s) => s.blocked,
+    )) {
+      if (projected.segments.containsKey(s.id)) {
+        projected = projected.withPassageStatus(s.id, blocked: true);
+      }
+    }
+    return projected;
   }
 
   @override
   Widget build(BuildContext context) {
     final selected = _selected;
     final missing = selected?.unrepresentableClosures(widget.current) ?? {};
+    final retired = selected == null
+        ? const <String>{}
+        : selected.retiredDoorConflicts;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -275,6 +314,28 @@ class _MallHistoryPanelState extends State<MallHistoryPanel> {
                   'Version ${selected.version} reviewed. A restore will retain current closures.',
                 ),
               ),
+              if (selected.doorHistoryIncomplete)
+                Text(
+                  t(
+                    '部分較新版本未能讀取。未能核對舊店門，不能回退。原記錄仍可查閱。',
+                    'Some newer history is unavailable. The earlier shop entrance cannot be verified. Restore is blocked; the recording is still available for review.',
+                  ),
+                ),
+              if (retired.isNotEmpty)
+                Text(
+                  t(
+                    '舊版本會重新啟用已核實不再用嘅店門，唔可以回退。',
+                    'The old version would reinstate a retired shop entrance. Restore is blocked.',
+                  ),
+                ),
+              if (missing.isEmpty &&
+                  retired.isEmpty &&
+                  !selected.doorHistoryIncomplete)
+                MallJourneyChanges(
+                  before: widget.current.map,
+                  after: _restoredMap(selected.map),
+                  settings: widget.settings,
+                ),
               if (missing.isNotEmpty)
                 Semantics(
                   liveRegion: true,
@@ -287,7 +348,12 @@ class _MallHistoryPanelState extends State<MallHistoryPanel> {
                 ),
               FilledButton(
                 key: ValueKey('mall-history-restore-${selected.version}'),
-                onPressed: _busy || _uncertain || missing.isNotEmpty
+                onPressed:
+                    _busy ||
+                        _uncertain ||
+                        missing.isNotEmpty ||
+                        retired.isNotEmpty ||
+                        selected.doorHistoryIncomplete
                     ? null
                     : () => _restore(selected),
                 child: Text(

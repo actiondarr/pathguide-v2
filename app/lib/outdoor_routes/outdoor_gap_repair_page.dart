@@ -28,6 +28,7 @@ class OutdoorGapRepairPage extends OutdoorRoutePage {
     this.sourceEntry,
     this.sourceSnapshot,
     this.validateSource,
+    this.onWriteAttempt,
     this.storageCheck,
   });
 
@@ -38,6 +39,7 @@ class OutdoorGapRepairPage extends OutdoorRoutePage {
   final RouteSnapshot? sourceSnapshot;
   final Future<OutdoorRouteStore> Function()? openStore;
   final Future<bool> Function()? validateSource;
+  final VoidCallback? onWriteAttempt;
   final Future<void> Function()? storageCheck;
 
   @override
@@ -51,7 +53,10 @@ class _OutdoorGapRepairPageState
   OutdoorTrack? _copy;
   final _id = OutdoorRouteStore.newId();
   final _name = TextEditingController();
-  bool _active = false, _saving = false, _confirming = false;
+  bool _active = false,
+      _saving = false,
+      _confirming = false,
+      _outcomeUnconfirmed = false;
   String? _error;
 
   @override
@@ -70,11 +75,25 @@ class _OutdoorGapRepairPageState
   }
 
   @override
-  Future<void> Function()? get injectedStorageCheck => widget.storageCheck;
+  Future<void> Function()? get injectedStorageCheck =>
+      widget.sourceEntry != null
+      ? checkDeviceRecordingStorage
+      : widget.storageCheck;
+  @override
+  String? recordingStorageReason(Object error) => error is OutdoorVersionLimit
+      ? tr(
+          '呢條路線已儲存 ${error.limit} 個版本，已達上限。未開始補錄；所有版本保留。',
+          'This route already has ${error.limit} versions, its limit. Recording has not started. All versions are retained.',
+        )
+      : null;
   @override
   Future<void> checkDeviceRecordingStorage() async {
     final store = await (widget.openStore ?? OutdoorRouteStore.open)();
-    await store.store.checkRecordingStorage();
+    await (widget.storageCheck ?? store.store.checkRecordingStorage)();
+    final entry = widget.sourceEntry, snapshot = widget.sourceSnapshot;
+    if (entry != null && snapshot != null) {
+      await store.checkRevisionRoom(entry, snapshot);
+    }
   }
 
   @override
@@ -228,6 +247,7 @@ class _OutdoorGapRepairPageState
         return;
       }
       final entry = widget.sourceEntry, source = widget.sourceSnapshot;
+      widget.onWriteAttempt?.call();
       final snapshot = entry != null && source != null
           ? await store.saveRevision(entry, source, repaired, name: name)
           : await store.save(_id, name, repaired);
@@ -237,9 +257,10 @@ class _OutdoorGapRepairPageState
       if (mounted) {
         setState(() {
           _saving = false;
+          _outcomeUnconfirmed = true;
           _error = tr(
-            '未能保存，補錄暫留供重試。原路線未改。',
-            'Could not save the copy. Evidence is retained for retry; original unchanged.',
+            '未能確認儲存結果。今次補錄仍喺本頁。重試同一份記錄，或返列表核對目前版本。',
+            'Save result not confirmed. Evidence remains here. Retry the same recording, or check the current version in the list.',
           );
         });
       }
@@ -253,9 +274,18 @@ class _OutdoorGapRepairPageState
       final discard = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: Text(tr('離開並放棄今次補錄？', 'Leave and discard this repair?')),
+          title: Text(
+            _outcomeUnconfirmed
+                ? tr('離開並核對版本？', 'Leave and check the version?')
+                : tr('離開並放棄今次補錄？', 'Leave and discard this repair?'),
+          ),
           content: Text(
-            tr('已保存嘅原路線保持不變。', 'The saved source route stays unchanged.'),
+            _outcomeUnconfirmed
+                ? tr(
+                    '儲存結果未能確認。離開後請在列表核對版本；舊記錄唔會被刪除。',
+                    'The save result is unknown. Check the version in the list after leaving. Prior records will not be deleted.',
+                  )
+                : tr('已保存嘅原路線保持不變。', 'The saved source route stays unchanged.'),
           ),
           actions: [
             TextButton(
@@ -264,7 +294,11 @@ class _OutdoorGapRepairPageState
             ),
             FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              child: Text(tr('放棄補錄', 'Discard repair')),
+              child: Text(
+                _outcomeUnconfirmed
+                    ? tr('離開並核對', 'Leave and check')
+                    : tr('放棄補錄', 'Discard repair'),
+              ),
             ),
           ],
         ),
@@ -351,18 +385,29 @@ class _OutdoorGapRepairPageState
                       Semantics(
                         header: true,
                         child: Text(
-                          tr('檢查新舊路線（未儲存）', 'Compare recordings (not saved)'),
+                          _outcomeUnconfirmed
+                              ? tr(
+                                  '檢查新舊路線（儲存結果待核對）',
+                                  'Compare recordings (save not confirmed)',
+                                )
+                              : tr(
+                                  '檢查新舊路線（未儲存）',
+                                  'Compare recordings (not saved)',
+                                ),
                         ),
                       ),
                       Text(
                         tr(
-                          '原路線：${widget.original.gapRepairs.length} 段已補錄；今次新錄：${_copy!.gapRepairs.length - widget.original.gapRepairs.length} 段。核對兩端、方向及圖示；新錄路線未可以導航。',
-                          'Original: ${widget.original.gapRepairs.length} recorded repairs; added: ${_copy!.gapRepairs.length - widget.original.gapRepairs.length}. Check both ends, direction and preview. The new recording is not available for navigation yet.',
+                          '原路線：${widget.original.gapRepairs.length} 段已補錄；今次新錄：${_copy!.gapRepairs.length - widget.original.gapRepairs.length} 段。請核對兩端、方向及圖示；此頁只供覆核。',
+                          'Original: ${widget.original.gapRepairs.length} recorded repairs; added: ${_copy!.gapRepairs.length - widget.original.gapRepairs.length}. Check both ends, direction and preview. This page is for review only.',
                         ),
                       ),
                       ExpansionTile(
                         title: Text(
-                          tr('查看原路線（不變）', 'View unchanged original route'),
+                          tr(
+                            '查看今次補錄前嘅路線',
+                            'View original recording before repair',
+                          ),
                         ),
                         children: [
                           OutdoorRouteOverview(

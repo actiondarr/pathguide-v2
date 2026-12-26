@@ -449,7 +449,9 @@ void main() {
       expect(find.textContaining('起點一個軌跡點'), findsOneWidget);
       await t.enterText(find.byType(TextField), '原地驗收');
       await tap('儲存路線');
-      expect(find.textContaining('錄製仍然保留'), findsOneWidget);
+      expect(find.textContaining('未能確認儲存結果。錄製仍喺本頁。'), findsOneWidget);
+      expect(announcements.last, contains('未能確認儲存結果'));
+      expect(announcements.last, contains('錄製仍喺本頁'));
       expect(find.text('原地驗收'), findsOneWidget);
       await tap('重試儲存');
       expect(store.writes, 2);

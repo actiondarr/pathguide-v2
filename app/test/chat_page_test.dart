@@ -51,6 +51,7 @@ Future<void> pumpChat(
   final captureTheme = await g15CaptureTheme(t);
   await t.pumpWidget(
     MaterialApp(
+      debugShowCheckedModeBanner: false,
       theme: captureTheme ?? buildAppTheme(),
       home: ChatPage(
         settings: AppSettings.memory(language: language),
@@ -83,6 +84,36 @@ class _HeldSpeaker extends MenuTestSpeaker {
 }
 
 void main() {
+  for (final english in [false, true]) {
+    testWidgets(
+      'Build66 initial read hint English=$english without any request',
+      (t) async {
+        final reader = FakeMenuReader();
+        var sends = 0;
+        await pumpChat(
+          t,
+          reader: reader,
+          language: english ? AppLanguage.english : AppLanguage.chinese,
+          backend: (messages, photo, current) async {
+            sends++;
+            return 'not requested';
+          },
+        );
+        final status = t
+            .widget<Text>(find.byKey(const ValueKey('chat-status')))
+            .data!;
+        expect(status, contains(english ? 'read text offline' : '離線讀字'));
+        expect(sends, 0);
+        expect(find.byKey(const ValueKey('chat-local-read')), findsNothing);
+        expect(find.byKey(const ValueKey('chat-input')), findsOneWidget);
+        await captureG15(
+          t,
+          'build66-initial-local-reading-${english ? "en" : "zh"}',
+        );
+      },
+    );
+  }
+
   testWidgets('real home entry opens conversation without native capture', (
     t,
   ) async {

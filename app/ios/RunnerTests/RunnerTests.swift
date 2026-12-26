@@ -1931,6 +1931,14 @@ class RunnerTests: XCTestCase {
   }
 
   func testDualRouteFeedUsesExistingLeaseAndReportsActualCapabilities() throws {
+    try exerciseSharedFeed(width: 8, height: 6)
+  }
+
+  func testSharedRouteObjectsOnFullSizeSyntheticCameraFrame() throws {
+    try exerciseSharedFeed(width: 1280, height: 720)
+  }
+
+  private func exerciseSharedFeed(width: Int, height: Int) throws {
     let folder = Bundle.main.bundleURL.appendingPathComponent("Frameworks/App.framework/flutter_assets/assets/models")
     let ids = [6,11,7,8,9,24,1,49,26,18]
     let driver = RouteTestDriver()
@@ -1942,7 +1950,7 @@ class RunnerTests: XCTestCase {
     let started = expectation(description: "walking already active")
     plugin.handle(FlutterMethodCall(methodName: "start", arguments: args)) { _ in started.fulfill() }
     wait(for: [started], timeout: 3)
-    let pixels = try gradientBuffer(width: 8, height: 6, fullRange: true)
+    let pixels = try gradientBuffer(width: width, height: height, fullRange: true)
     // Simulate a continuous preview (including during model initialization).
     func emitFrame() {
       let capture = captureTime()
@@ -1950,7 +1958,55 @@ class RunnerTests: XCTestCase {
     }
     emitFrame()
     let timer = Timer.scheduledTimer(withTimeInterval: 0.10, repeats: true) { _ in emitFrame() }
-    defer { timer.invalidate() }
+    defer { timer.invalidate(); plugin.objectTimingProbe = nil }
+    let fullSize = width == 1280
+    // Same camera owner and real JPEG + Vision FeaturePrint both before and
+    // during inference. A result here is evidence of processing, NOT place
+    // recognition or safe navigation. Do not persist the synthetic images.
+    let landmarkQueue = DispatchQueue(label: "hk.pathguide.test.landmark-comparison")
+    func captureLandmark(_ phase: String, _ done: XCTestExpectation) {
+      let start = ProcessInfo.processInfo.systemUptime
+      plugin.handle(FlutterMethodCall(methodName: "captureKeyframe", arguments: self.routeArgs(request: phase))) { value in
+        guard let reply = value as? [String: Any], reply["status"] as? String == "captured",
+              let image = (reply["jpeg"] as? FlutterStandardTypedData)?.data,
+              let w = reply["width"] as? Int, let h = reply["height"] as? Int,
+              let header = reply["header"] as? [String: Any], let captured = header["capturedHostSeconds"] as? Double else {
+          XCTFail("same route camera did not return a fresh landmark JPEG (\(phase))"); done.fulfill(); return
+        }
+        let jpegMs = (ProcessInfo.processInfo.systemUptime - start) * 1000
+        landmarkQueue.async {
+          do {
+            let feature = try RouteLandmarkAnalyzer.analyze(jpeg: image, width: w, height: h, includeText: false)
+            XCTAssertFalse(feature.feature.isEmpty)
+            let age = (ProcessInfo.processInfo.systemUptime - captured) * 1000
+            print("B66_LANDMARK phase=\(phase) jpegMs=\(jpegMs) captureToFeatureMs=\(age)")
+            XCTAssertGreaterThanOrEqual(age, 0)
+            XCTAssertLessThanOrEqual(age, 2000, "Do not turn an expired landmark into success")
+          } catch { XCTFail("real Vision feature unavailable: \(error)") }
+          done.fulfill()
+        }
+      }
+    }
+    var during: XCTestExpectation?
+    if fullSize {
+      let alone = expectation(description: "landmark on the leased camera without objects")
+      captureLandmark("without-objects", alone)
+      wait(for: [alone], timeout: 3)
+      during = expectation(description: "landmark on the same lease during real inference")
+    }
+    var requestedConcurrent = false
+    plugin.objectTimingProbe = { message in
+      print("B66_SHARED_FEED \(width)x\(height) \(message)")
+      if fullSize && message.hasPrefix("start seq=") {
+        // Inference continues on its own queue. Do not suspend or fake it.
+        DispatchQueue.main.async {
+          if !requestedConcurrent, let during {
+            requestedConcurrent = true
+            captureLandmark("during-objects", during)
+          }
+        }
+      }
+    }
     args["model"] = folder.appendingPathComponent("detector.tflite").path
     args["classIds"] = ids; args["threshold"] = 0.3; args["objectId"] = "pilot"
     args["dualTrialPaths"] = Dictionary(uniqueKeysWithValues: [IOSObjectModelContract.primary, .auxiliary].map {
@@ -1966,19 +2022,32 @@ class RunnerTests: XCTestCase {
     }
     wait(for: [loaded], timeout: 10)
     let event = expectation(description: "actual shared feed result")
-    var gotResult = false
+    let secondGroup = fullSize ? expectation(description: "fresh auxiliary capability or fresh explicit fallback") : nil
+    let primaryIDs = Set(IOSObjectModelContract.primary.ids)
+    let auxiliaryIDs = Set(IOSObjectModelContract.auxiliary.ids)
+    var gotResult = false, gotSecondGroup = false
     _ = plugin.onListen(withArguments: nil) { value in
-      guard !gotResult, let result = value as? [String: Any], result["status"] as? String == "objects",
+      guard let result = value as? [String: Any], result["status"] as? String == "objects",
             let mode = result["modelMode"] as? String,
             let observed = result["observedClassIds"] as? [Int], !observed.isEmpty else { return }
       // A slow simulator may safely degrade; never report stale/partial groups
       // as full dual coverage. Either result must belong to the one lease.
       XCTAssertTrue(mode == "dual_trial" ? [80,18,98].contains(observed.count) : mode == "mixed10_fallback" && observed.count == 10)
+      let idsObserved = Set(observed)
+      let supported = mode == "dual_trial"
+        ? [primaryIDs, auxiliaryIDs, primaryIDs.union(auxiliaryIDs)].contains(idsObserved)
+        : mode == "mixed10_fallback" && idsObserved == Set(ids)
+      XCTAssertTrue(supported, "Count alone is not evidence of the advertised groups")
       XCTAssertNil(result["jpeg"])
-      gotResult = true
-      event.fulfill()
+      print("B66_OBSERVED \(width)x\(height) mode=\(mode) seq=\(result["sequence"] ?? -1) ids=\(idsObserved.sorted())")
+      if !gotResult { gotResult = true; event.fulfill() }
+      if !gotSecondGroup, let secondGroup,
+         idsObserved.isSuperset(of: auxiliaryIDs) || mode == "mixed10_fallback" {
+        gotSecondGroup = true
+        secondGroup.fulfill()
+      }
     }
-    wait(for: [event], timeout: 10)
+    wait(for: [event] + [during, secondGroup].compactMap { $0 }, timeout: 10)
     timer.invalidate()
     XCTAssertEqual(driver.starts, 1)
     XCTAssertEqual(driver.stops, 0)
@@ -2128,7 +2197,7 @@ class RunnerTests: XCTestCase {
     for row in 0..<height {
       for col in 0..<width {
         y[row * CVPixelBufferGetBytesPerRowOfPlane(buffer, 0) + col] =
-          UInt8((fullRange ? 0 : 16) + row * 20 + col * 10)
+          UInt8(truncatingIfNeeded: (fullRange ? 0 : 16) + row * 20 + col * 10)
       }
     }
     let uv = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(buffer, 1))
