@@ -275,6 +275,20 @@ class MallNavigation {
     }
     _lastSequence = frame.sequence;
     _lastFrameAt = frame.capturedAt;
+    // The existing two-frame checks use maximumFrameAge for spacing. A
+    // spaced pair is not sufficient if inference or a later version check
+    // makes the FIRST witness stale by the actual decision time. The current
+    // frame already passed the guard above. Discard only outdated first
+    // witnesses so this frame may form a NEW pair. Keep all existing matching,
+    // stationary, direction, floor, step and evidence-generation checks.
+    bool expiredWitness(MallObservation? candidate) =>
+        candidate != null &&
+        (candidate.capturedAt > now ||
+            now - candidate.capturedAt > maximumFrameAge);
+    if (expiredWitness(_entryCandidate)) _entryCandidate = null;
+    if (expiredWitness(_stationaryCandidate)) _stationaryCandidate = null;
+    if (expiredWitness(_exitCandidate)) _exitCandidate = null;
+    if (expiredWitness(_doorCandidate)) _doorCandidate = null;
     if (referenceIds.any((id) {
       final distance = frame.distances[id];
       return distance == null || !distance.isFinite || distance < 0;
