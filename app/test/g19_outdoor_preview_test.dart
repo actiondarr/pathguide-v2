@@ -235,7 +235,13 @@ void main() {
       } else {
         await t.ensureVisible(optionalRepair);
       }
-      await t.tap(optionalRepair);
+      await t.pumpAndSettle();
+      if (optionalRepair.hitTestable().evaluate().isEmpty) {
+        await t.drag(find.byType(Scrollable).first, const Offset(0, -180));
+        await t.pumpAndSettle();
+      }
+      expect(optionalRepair.hitTestable(), findsOneWidget);
+      await t.tap(optionalRepair.hitTestable());
       await t.pumpAndSettle();
       final repair = find.text('補錄缺口 1（另存副本）');
       if (repair.evaluate().isEmpty) {

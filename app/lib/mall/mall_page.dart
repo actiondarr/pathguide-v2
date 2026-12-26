@@ -7,6 +7,7 @@ import '../ui/guide_start_action.dart';
 import '../ui/saved_route_actions.dart';
 
 import '../route_memory/route_package.dart';
+import '../route_memory/route_repair_analysis.dart';
 import '../settings/app_settings.dart';
 import 'mall_guidance_page.dart';
 import 'mall_draft_journal.dart';
@@ -15,6 +16,8 @@ import 'mall_map.dart';
 import 'mall_record_page.dart';
 import 'mall_return_page.dart';
 import 'mall_recording.dart';
+import 'mall_repair_review.dart';
+import 'mall_repair_history.dart';
 import 'mall_store.dart';
 import 'mall_topology_page.dart';
 import 'mall_widgets.dart';
@@ -390,6 +393,16 @@ class _MallPageState extends State<MallPage> {
       }
       if (!mounted) return;
       final resumed = session;
+      MallMap? baseline;
+      if (entry.baseVersion > 0) {
+        final source = await store.readCurrent(entry.mapId);
+        if (source.version != entry.baseVersion ||
+            source.revision != entry.baseRevision) {
+          throw StateError('Draft source revision changed');
+        }
+        baseline = source.map;
+      }
+      if (!mounted) return;
       await Navigator.of(context).push<MallSavedMap>(
         MaterialPageRoute(
           builder: (_) => MallRecordPage(
@@ -398,6 +411,7 @@ class _MallPageState extends State<MallPage> {
             store: store,
             previewBuilder: widget.previewBuilder,
             guidedSession: resumed,
+            repairBaseline: baseline,
           ),
         ),
       );
@@ -763,8 +777,27 @@ class _MallPageState extends State<MallPage> {
       if (!mounted) return;
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
-          builder: (_) =>
-              MallTopologyPage(map: saved.map, settings: widget.settings),
+          builder: (previewContext) => MallTopologyPage(
+            map: saved.map,
+            settings: widget.settings,
+            onRepairTarget: widget.management && !widget.planning
+                ? (item) async {
+                    final updated = await _recordTargeted(
+                      previewContext,
+                      widget.settings,
+                      store,
+                      widget.previewBuilder,
+                      saved: saved,
+                      item: item,
+                      openJournal: _journalOpener,
+                    );
+                    if (updated != null && previewContext.mounted) {
+                      Navigator.pop(previewContext);
+                      if (mounted) _refreshLibrary();
+                    }
+                  }
+                : null,
+          ),
         ),
       );
     } catch (_) {
@@ -1124,6 +1157,46 @@ class _MallManagementDetailsState extends State<_MallManagementDetails> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            MallRepairReviewPanel(
+              key: ValueKey(
+                'mall-repair-details-${saved.version}-${saved.revision}',
+              ),
+              map: map,
+              settings: widget.settings,
+              onRepairTarget: _opening
+                  ? null
+                  : (item) async {
+                      setState(() => _opening = true);
+                      try {
+                        final updated = await _recordTargeted(
+                          context,
+                          widget.settings,
+                          widget.store,
+                          widget.previewBuilder,
+                          saved: saved,
+                          item: item,
+                          openJournal: widget.openJournal,
+                        );
+                        if (mounted && updated != null) {
+                          setState(() => saved = updated);
+                        }
+                      } finally {
+                        if (mounted) setState(() => _opening = false);
+                      }
+                    },
+            ),
+            if (!_opening)
+              MallHistoryPanel(
+                key: ValueKey(
+                  'mall-repair-history-${saved.version}-${saved.revision}',
+                ),
+                current: saved,
+                settings: widget.settings,
+                store: widget.store,
+                onChanged: (updated) {
+                  if (mounted) setState(() => saved = updated);
+                },
+              ),
             if (_drafts) ...[
               Semantics(
                 header: true,
@@ -1190,6 +1263,138 @@ class _MallManagementDetailsState extends State<_MallManagementDetails> {
   }
 }
 
+/// Starts only the existing recording workflow, with a suggested floor label.
+/// The companion must still verify actual position, facing and evidence. A
+/// report or prior route cannot reopen a closed passage or publish a new edge.
+Future<MallSavedMap?> _recordTargeted(
+  BuildContext context,
+  AppSettings settings,
+  MallStore store,
+  WidgetBuilder? previewBuilder, {
+  required MallSavedMap saved,
+  required RouteRepairItem item,
+  Future<MallDraftJournal> Function()? openJournal,
+}) async {
+  String t(String zh, String en) => mallText(settings, zh, en);
+  try {
+    final actual = await store.readCurrent(saved.map.id);
+    if (actual.version != saved.version ||
+        actual.revision != saved.revision ||
+        actual.map.name != saved.map.name ||
+        jsonEncode(actual.map.toMap()) != jsonEncode(saved.map.toMap()) ||
+        !await store.isCurrent(actual)) {
+      throw StateError('The selected map changed');
+    }
+    if (!context.mounted) return null;
+    final map = actual.map;
+    final report = RouteRepairAnalysis.mall(
+      map,
+      reportedSegmentIds: item.kind == RepairIssueKind.reportedSegment
+          ? {item.targetId}
+          : const {},
+      reportedShopIds: item.kind == RepairIssueKind.reportedShop
+          ? {item.targetId}
+          : const {},
+    );
+    final selected = report.items
+        .where((entry) => entry.id == item.id)
+        .firstOrNull;
+    if (selected == null) throw StateError('Selected repair is unavailable');
+    final floor = mallRepairFloor(map, selected);
+    final title = mallRepairTitle(settings, map, selected);
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(t('補錄指定項目', 'Record a selected repair')),
+        scrollable: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title),
+            if (floor != null)
+              Text(
+                t(
+                  '建議樓層：${map.floors[floor]?.label ?? ""}（只供填表）',
+                  'Suggested floor: ${map.floors[floor]?.label ?? ""} (form only)',
+                ),
+              ),
+            Text(
+              t(
+                '請同行者先到現場核對位置、面向及出入口，再錄有問題嘅路段。',
+                'The companion must independently verify the location, facing and entrances, then record the affected passage.',
+              ),
+            ),
+            Text(
+              t(
+                '已錄資料會保留。如果原路段包含一組沿途地標，要完整重錄該組或另錄獨立路段；唔可以猜測中間定位。',
+                'Existing data stays. If a passage contains an ordered set of landmarks, re-record the entire set or record an independent passage; never guess its intermediate location.',
+              ),
+            ),
+            if (selected.kind == RepairIssueKind.blockedSegment ||
+                selected.kind == RepairIssueKind.reportedSegment)
+              Text(
+                t(
+                  '新錄路段唔會自動重開封閉路段。請用現有路段管理功能實地核實狀態。',
+                  'A new recording never automatically reopens a closed passage. Use existing passage management to verify its status on site.',
+                ),
+              ),
+            if (selected.kind == RepairIssueKind.reportedShop)
+              Text(
+                t(
+                  '若店舖改咗位置，須錄實際新入口及命名；舊門口唔代表新入口。',
+                  'For a moved shop, record and name its actual new entrance; the old doorway does not prove the new one.',
+                ),
+              ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(t('返回核對', 'Return to review')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(t('繼續補錄', 'Continue to recording')),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true || !context.mounted) return null;
+    // Guard the time spent reading and confirming.
+    if (!await store.isCurrent(actual)) {
+      throw StateError('Map changed while confirming');
+    }
+    final journal = openJournal == null ? null : await openJournal();
+    if (!context.mounted) return null;
+    return await _record(
+      context,
+      settings,
+      store,
+      previewBuilder,
+      existing: actual,
+      journal: journal,
+      suggestedFloorId: floor,
+      repairDescription: title,
+      repairBaseline: map,
+    );
+  } catch (_) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            t(
+              '原路網已改動或暫時未能核對。請返列表重新開啟路網；未開始補錄。',
+              'Source changed or could not be verified. Reopen the map; recording did not start.',
+            ),
+          ),
+        ),
+      );
+    }
+    return null;
+  }
+}
+
 Future<MallSavedMap?> _record(
   BuildContext context,
   AppSettings settings,
@@ -1198,6 +1403,9 @@ Future<MallSavedMap?> _record(
   MallSavedMap? existing,
   Iterable<String> existingNames = const [],
   MallDraftJournal? journal,
+  String? suggestedFloorId,
+  String? repairDescription,
+  MallMap? repairBaseline,
 }) async {
   final draft = await showDialog<MallRecording>(
     context: context,
@@ -1206,12 +1414,96 @@ Future<MallSavedMap?> _record(
       existing: existing,
       existingNames: existingNames,
       guided: journal != null,
+      suggestedFloorId: suggestedFloorId,
+      repairDescription: repairDescription,
     ),
   );
   if (!context.mounted || draft == null) return null;
-  final session = journal == null
-      ? null
-      : await MallGuidedSession.begin(draft, store, journal);
+  if (repairBaseline != null &&
+      existing != null &&
+      !await store.isCurrent(existing)) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            mallText(
+              settings,
+              '原路網已改動；請重新開啟檢查，未開始補錄。',
+              'The source changed. Reopen review; repair did not start.',
+            ),
+          ),
+        ),
+      );
+    }
+    return null;
+  }
+  MallGuidedSession? session;
+  if (journal != null) {
+    final draftId = MallRecording.newId();
+    // If initial protected journal creation fails, retain validated form data
+    // in the same draft while the user can retry. No camera has started.
+    while (context.mounted) {
+      try {
+        session = await MallGuidedSession.begin(
+          draft,
+          store,
+          journal,
+          draftId: draftId,
+        );
+        break;
+      } catch (_) {
+        if (!context.mounted) return null;
+        final retry = await showDialog<bool>(
+          context: context,
+          barrierDismissible: false,
+          builder: (dialogContext) => AlertDialog(
+            title: Text(
+              mallText(settings, '未能儲存錄路草稿', 'Could not save recording draft'),
+            ),
+            content: Text(
+              mallText(
+                settings,
+                '商場同樓層名稱仍保留喺今次設定。未開始錄製，原路網不變。可重試儲存；離開則放棄今次未儲存設定。',
+                'Mall and floor names remain in this setup. Recording has not started, and the original map is unchanged. Retry saving, or leave and discard this unsaved setup.',
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: Text(
+                  mallText(settings, '離開未儲存設定', 'Leave unsaved setup'),
+                ),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: Text(mallText(settings, '重試儲存草稿', 'Retry saving draft')),
+              ),
+            ],
+          ),
+        );
+        if (retry != true) return null;
+      }
+    }
+  }
+  if (!context.mounted) return null;
+  if (repairBaseline != null &&
+      existing != null &&
+      !await store.isCurrent(existing)) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            mallText(
+              settings,
+              '原路網已改動；請重新開啟檢查，未開始補錄。',
+              'The source changed. Reopen review; repair did not start.',
+            ),
+          ),
+        ),
+      );
+    }
+    return null;
+  }
   if (!context.mounted) return null;
   return Navigator.of(context).push<MallSavedMap>(
     MaterialPageRoute(
@@ -1222,6 +1514,8 @@ Future<MallSavedMap?> _record(
         previewBuilder: previewBuilder,
         guidedSession: session,
         startImmediately: session != null,
+        repairBaseline: repairBaseline,
+        repairDescription: repairDescription,
       ),
     ),
   );
@@ -1233,8 +1527,11 @@ class _MallSetupDialog extends StatefulWidget {
     required this.existingNames,
     this.existing,
     this.guided = false,
+    this.suggestedFloorId,
+    this.repairDescription,
   });
   final AppSettings settings;
+  final String? suggestedFloorId, repairDescription;
   final MallSavedMap? existing;
   final Iterable<String> existingNames;
   final bool guided;
@@ -1246,7 +1543,10 @@ class _MallSetupDialog extends StatefulWidget {
 class _MallSetupDialogState extends State<_MallSetupDialog> {
   final _form = GlobalKey<FormState>();
   final _name = TextEditingController(), _floor = TextEditingController();
-  late String? _floorId = widget.existing?.map.floors.keys.first;
+  late String? _floorId =
+      widget.existing?.map.floors.containsKey(widget.suggestedFloorId) == true
+      ? widget.suggestedFloorId
+      : widget.existing?.map.floors.keys.first;
   String t(String zh, String en) => mallText(widget.settings, zh, en);
 
   @override
@@ -1282,11 +1582,13 @@ class _MallSetupDialogState extends State<_MallSetupDialog> {
         controller: controller,
         decoration: InputDecoration(
           labelText: label,
-          suffixIcon: controller != _floor ? null : MallLabelSuggestions(
-            label: t('揀常見樓層名稱', 'Choose a common floor label'),
-            options: [t('地下', 'G/F'), 'L1', 'L2', 'L3'],
-            onPick: (v) => controller.text = v,
-          ),
+          suffixIcon: controller != _floor
+              ? null
+              : MallLabelSuggestions(
+                  label: t('揀常見樓層名稱', 'Choose a common floor label'),
+                  options: [t('地下', 'G/F'), 'L1', 'L2', 'L3'],
+                  onPick: (v) => controller.text = v,
+                ),
         ),
         maxLength: 120,
         validator: (value) {
@@ -1316,6 +1618,8 @@ class _MallSetupDialogState extends State<_MallSetupDialog> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (widget.repairDescription != null)
+              Text(widget.repairDescription!),
             if (map == null)
               _label(_name, t('商場名稱', 'Mall name'))
             else ...[
@@ -1337,7 +1641,12 @@ class _MallSetupDialogState extends State<_MallSetupDialog> {
               ),
             ],
             if (_floorId == null) _label(_floor, t('樓層名稱', 'Floor name')),
-            Text(t('請對照現場樓層牌。揀名稱唔代表已定位。', 'Check the floor sign here. Choosing a label does not locate you.')),
+            Text(
+              t(
+                '請對照現場樓層牌。揀名稱唔代表已定位。',
+                'Check the floor sign here. Choosing a label does not locate you.',
+              ),
+            ),
           ],
         ),
       ),
@@ -1640,7 +1949,12 @@ class _MallSearchPageState extends State<_MallSearchPage> {
         ? t('未有已核實開放路線。', 'No verified open route.')
         : [
             if (walkingCount > 0)
-              t('已錄製 $walkingCount 個可用起點', walkingCount == 1 ? '1 recorded starting point' : '$walkingCount recorded starting points'),
+              t(
+                '已錄製 $walkingCount 個可用起點',
+                walkingCount == 1
+                    ? '1 recorded starting point'
+                    : '$walkingCount recorded starting points',
+              ),
             if (hasDoorCheck)
               t('可核對店門', 'Shop entrance verification available'),
           ].join(' · ');
@@ -2078,6 +2392,43 @@ class _MallSearchPageState extends State<_MallSearchPage> {
             if (results.isEmpty)
               Text(t('搵唔到符合嘅已錄店舖。', 'No recorded shops match.')),
             for (final result in results) _result(result),
+            if (!widget.planning && widget.management)
+              MallRepairReviewPanel(
+                key: ValueKey(
+                  'mall-repair-search-${_saved.version}-${_saved.revision}',
+                ),
+                map: _map,
+                settings: widget.settings,
+                onRepairTarget: _guidedExtending
+                    ? null
+                    : (item) async {
+                        setState(() => _guidedExtending = true);
+                        try {
+                          final updated = await _recordTargeted(
+                            context,
+                            widget.settings,
+                            widget.store,
+                            widget.previewBuilder,
+                            saved: _saved,
+                            item: item,
+                            openJournal: widget.openJournal,
+                          );
+                          if (mounted) _update(updated);
+                        } finally {
+                          if (mounted) setState(() => _guidedExtending = false);
+                        }
+                      },
+              ),
+            if (!widget.planning && widget.management && !_guidedExtending)
+              MallHistoryPanel(
+                key: ValueKey(
+                  'mall-repair-history-${_saved.version}-${_saved.revision}',
+                ),
+                current: _saved,
+                settings: widget.settings,
+                store: widget.store,
+                onChanged: (updated) => _update(updated),
+              ),
             if (!widget.planning &&
                 widget.management &&
                 widget.openJournal != null)
@@ -2139,7 +2490,7 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                   for (final segment in _map.segments.values)
                     ListTile(
                       title: Text(
-                        '\${_map.nodes[segment.fromId]!.name} → \${_map.nodes[segment.toId]!.name}',
+                        '${_map.nodes[segment.fromId]!.name} → ${_map.nodes[segment.toId]!.name}',
                       ),
                       subtitle: Text(
                         segment.blocked

@@ -5,11 +5,13 @@ import 'package:flutter/material.dart';
 
 import '../navigation/navigation_models.dart';
 import '../route_memory/route_audio_note_dialog.dart';
+import '../route_memory/recording_storage_check.dart';
 import '../route_memory/route_package.dart';
 import '../ui/app_theme.dart';
 import 'outdoor_recorder.dart';
 import 'outdoor_covered_record_page.dart';
 import 'outdoor_covered_passage.dart';
+import 'outdoor_covered_form.dart';
 import 'outdoor_recording_map.dart';
 import '../ui/screen_reader.dart';
 import 'outdoor_route_page_state.dart';
@@ -26,6 +28,7 @@ class OutdoorRecordingPage extends OutdoorRoutePage {
     super.clock,
     super.wallClock,
     this.openStore,
+    this.checkStorage,
     this.resumeDraft,
     this.resumeName,
     this.resumeEntry,
@@ -34,6 +37,7 @@ class OutdoorRecordingPage extends OutdoorRoutePage {
     this.coveredHeading,
   });
 
+  final Future<void> Function()? checkStorage;
   final Future<OutdoorRouteStore> Function()? openStore;
   final OutdoorTrack? resumeDraft;
   final String? resumeName;
@@ -47,7 +51,23 @@ class OutdoorRecordingPage extends OutdoorRoutePage {
 }
 
 class _OutdoorRecordingPageState
-    extends OutdoorRoutePageState<OutdoorRecordingPage> {
+    extends OutdoorRoutePageState<OutdoorRecordingPage>
+    with RecordingStorageCheck<OutdoorRecordingPage> {
+  @override
+  Future<void> Function()? get injectedStorageCheck => widget.checkStorage;
+  @override
+  Future<void> checkDeviceRecordingStorage() async {
+    final store = await (widget.openStore ?? OutdoorRouteStore.open)();
+    await store.store.checkRecordingStorage();
+  }
+
+  @override
+  String storageText(String zh, String en) => tr(zh, en);
+  @override
+  void recordingStorageReady() {
+    if (foreground && widget.resumeDraft == null) _start();
+  }
+
   late final _recorder = widget.resumeDraft == null
       ? OutdoorRecorder()
       : OutdoorRecorder.fromDraft(widget.resumeDraft!);
@@ -55,6 +75,8 @@ class _OutdoorRecordingPageState
       widget.resumeSnapshot?.document.id ?? OutdoorRouteStore.newId();
   final _coveredViews = <CapturedRouteView>[];
   final _coveredMedia = <String, Uint8List>{};
+  late OutdoorCoveredForm? _unverifiedCoveredForm =
+      widget.resumeDraft?.coveredFormDraft;
   bool _openingCovered = false;
   bool get _canStartCovered =>
       !_openingCovered &&
@@ -88,6 +110,7 @@ class _OutdoorRecordingPageState
             routeVersion: (widget.resumeSnapshot?.version ?? 0) + 1,
             leftSegment: _recorder.coveredLeftSegment,
             entryWitnesses: _recorder.entryWitnesses,
+            unverifiedForm: _unverifiedCoveredForm,
             maximumAnchors:
                 (RouteMediaBounds.viewsPerRoute - _coveredViews.length).clamp(
                   0,
@@ -105,6 +128,7 @@ class _OutdoorRecordingPageState
         setState(() {
           _recorder.endCovered(result?.passage);
           if (result != null) {
+            _unverifiedCoveredForm = result.form;
             _coveredViews.addAll(result.views);
             _coveredMedia.addAll(result.media);
           }
@@ -140,9 +164,7 @@ class _OutdoorRecordingPageState
       }
       _name.text = widget.resumeSnapshot == null ? prefix + suffix : name;
     }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && foreground && widget.resumeDraft == null) _start();
-    });
+    beginStorageCheck();
   }
 
   void _start() {
@@ -264,11 +286,13 @@ class _OutdoorRecordingPageState
   void onLocationError(bool permission) =>
       _change(() => _recorder.unavailable(permission: permission));
   @override
-  void onPulse() => _change(() => _recorder.tick(now));
+  void onPulse() {
+    if (canRecord) _change(() => _recorder.tick(now));
+  }
 
   @override
   void onForegroundChanged(bool enabled) {
-    if (_track != null || _exiting) return;
+    if (!canRecord || _track != null || _exiting) return;
     if (_openingCovered) {
       if (!enabled) _recorder.background();
       return;
@@ -407,7 +431,17 @@ class _OutdoorRecordingPageState
   void _finish() {
     if (_track != null) return;
     final track = _recorder.finish(now);
-    setState(() => _track = track);
+    // Only an explicitly saved, resumable draft can store unverified words.
+    // A normal or partially replayable route must not carry this form.
+    final form = _unverifiedCoveredForm;
+    setState(
+      () => _track =
+          form != null &&
+              !track.replayable &&
+              OutdoorRecorder.canResumeDraft(track)
+          ? track.withUnverifiedForm(form)
+          : track,
+    );
     unawaited(setLocating(false));
     unawaited(say(outdoorTrackLabel(track, english)));
   }
@@ -506,19 +540,34 @@ class _OutdoorRecordingPageState
 
   Future<void> _back() async {
     if (_saving || _exiting || _confirmingExit) return;
-    if (_recorder.pointCount != 0 || _track != null) {
+    if (_recorder.pointCount != 0 ||
+        _track != null ||
+        _unverifiedCoveredForm != null ||
+        _coveredViews.isNotEmpty) {
       _confirmingExit = true;
-      final discard = await showDialog<bool>(
+      final choice = await showDialog<int>(
         context: context,
         builder: (ctx) => AlertDialog(
           title: Text(tr('離開並放棄今次錄製？', 'Leave and discard this recording?')),
+          scrollable: true,
+          content: Text(
+            tr(
+              '今次錄製仍未儲存。先檢查路線，再撳儲存，先可以下次重開。',
+              'This recording is not saved. Review the route, then save it to reopen it later.',
+            ),
+          ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
+              onPressed: () => Navigator.pop(ctx, 0),
               child: Text(tr('返回錄製', 'Keep recording')),
             ),
+            if (_track == null)
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, 1),
+                child: Text(tr('檢查並儲存', 'Review and save')),
+              ),
             FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
+              onPressed: () => Navigator.pop(ctx, 2),
               child: Text(tr('放棄錄製', 'Discard recording')),
             ),
           ],
@@ -526,7 +575,8 @@ class _OutdoorRecordingPageState
       );
       if (!mounted) return;
       _confirmingExit = false;
-      if (discard != true) return;
+      if (choice == 1) _finish();
+      if (choice != 2) return;
     }
     _exiting = true;
     await setLocating(false);
@@ -1018,7 +1068,9 @@ class _OutdoorRecordingPageState
         ),
       ),
       body: SafeArea(
-        child: _track == null
+        child: !canRecord
+            ? storageCheckBody()
+            : _track == null
             ? _recordingBody()
             : Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1039,6 +1091,21 @@ class _OutdoorRecordingPageState
                               style: Theme.of(context).textTheme.titleMedium,
                             ),
                           ),
+                          if (_unverifiedCoveredForm != null)
+                            Semantics(
+                              liveRegion: true,
+                              child: Text(
+                                _track!.coveredFormDraft != null
+                                    ? tr(
+                                        '儲存草稿會保留未核對的有蓋地標輸入。下次必須現場核對及拍攝。',
+                                        'Saving this draft keeps your unverified covered entries. Check them on site and capture next time.',
+                                      )
+                                    : tr(
+                                        '未核對的有蓋輸入不會寫入此路線，也不會用作方向。',
+                                        'Unverified covered entries are not saved in this route or used for directions.',
+                                      ),
+                              ),
+                            ),
                           const SizedBox(height: 12),
                           TextField(
                             key: _nameFieldKey,

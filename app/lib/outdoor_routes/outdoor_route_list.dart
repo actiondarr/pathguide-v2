@@ -356,6 +356,7 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
     var savedRepairCopy = false;
     var attemptedReverseChange = false;
     var attemptedManualCopy = false;
+    var attemptedRestore = false;
     String? manualCopyId;
     var repairing = false;
     try {
@@ -372,8 +373,92 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
             name: snapshot.displayName,
             track: track,
             english: widget.settings.language == AppLanguage.english,
-            reverseVerifiedSegments:
-                snapshot.reverseApproval?.verifiedSegments.toSet() ?? const {},
+            reverseVerifiedSegments: snapshot.canReplayReverse
+                ? snapshot.reverseApproval!.verifiedSegments.toSet()
+                : const {},
+            currentVersion: snapshot.version,
+            historyVersions:
+                entry.versions
+                    .where((version) => version != snapshot.version)
+                    .toList()
+                  ..sort((a, b) => b.compareTo(a)),
+            onViewHistory: (version) async {
+              if (!mounted || repairing) return false;
+              var attemptedHere = false;
+              repairing = true;
+              try {
+                final latest = await _freshEntry(entry.id);
+                final actual = await _readVisible(latest);
+                if (latest.problem != null ||
+                    latest.revision != approvalEntry.revision ||
+                    latest.name != approvalEntry.name ||
+                    latest.activeVersion != approvalEntry.activeVersion ||
+                    latest.draftVersion != approvalEntry.draftVersion ||
+                    actual.version != snapshot.version ||
+                    actual.manifestSha != snapshot.manifestSha ||
+                    actual.displayName != snapshot.displayName ||
+                    actual.document.outdoor == null ||
+                    version == actual.version) {
+                  throw StateError('Source changed before historical review');
+                }
+                final previous = await _store!.readHistorical(latest, version);
+                if (!mounted) return false;
+                final selected = await Navigator.push<bool>(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => OutdoorRecordingHistoryPage(
+                      version: previous.version,
+                      name: previous.displayName,
+                      track: previous.document.outdoor!,
+                      english: widget.settings.language == AppLanguage.english,
+                      onRestore:
+                          OutdoorRouteStore.canRestore(previous) &&
+                              actual.version ==
+                                  (latest.draftVersion ?? latest.activeVersion)
+                          ? () async {
+                              attemptedRestore = attemptedHere = true;
+                              await _store!.restoreVersion(
+                                latest,
+                                actual,
+                                previous,
+                              );
+                            }
+                          : null,
+                    ),
+                  ),
+                );
+                if (selected == true && mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        tr(
+                          '已選用第 $version 版，所有版本保留。未開始導航；回程須重新核對。',
+                          'Version $version selected. History retained. Navigation not started; return review required.',
+                        ),
+                      ),
+                    ),
+                  );
+                }
+                // After any write attempt, leave the stale source preview.
+                return selected == true || attemptedHere;
+              } catch (_) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        tr(
+                          '未能核對呢個版本。請返列表重新開啟。',
+                          'Could not verify this version. Return to the list and reopen.',
+                        ),
+                      ),
+                    ),
+                  );
+                }
+                return attemptedHere;
+              } finally {
+                repairing = false;
+              }
+            },
             onVerifyReverse: track.replayable
                 ? (indices) async {
                     attemptedReverseChange = true;
@@ -490,20 +575,53 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
               }
               repairing = true;
               try {
+                // Revalidate the exact displayed source even for a separate GPS copy.
+                final latest = await _freshEntry(entry.id);
+                final actual = await _readVisible(latest);
+                if (latest.problem != null ||
+                    latest.revision != approvalEntry.revision ||
+                    latest.name != approvalEntry.name ||
+                    latest.activeVersion != approvalEntry.activeVersion ||
+                    latest.draftVersion != approvalEntry.draftVersion ||
+                    actual.version != snapshot.version ||
+                    actual.manifestSha != snapshot.manifestSha ||
+                    actual.displayName != snapshot.displayName ||
+                    actual.document.outdoor == null ||
+                    !OutdoorGapRepairSession.canRepair(
+                      actual.document.outdoor!,
+                      left,
+                    )) {
+                  throw StateError(
+                    'Original route changed before targeted repair',
+                  );
+                }
+                if (!mounted) return;
                 final savedId = await Navigator.of(context).push<String>(
                   MaterialPageRoute(
                     builder: (_) => OutdoorGapRepairPage(
                       settings: widget.settings,
-                      original: track,
+                      original: actual.document.outdoor!,
                       leftSegment: left,
-                      sourceName: snapshot.displayName,
+                      sourceName: actual.displayName,
                       sourceEntry: track.coveredPassages.isEmpty
                           ? null
-                          : approvalEntry,
+                          : latest,
                       sourceSnapshot: track.coveredPassages.isEmpty
                           ? null
-                          : snapshot,
+                          : actual,
                       openStore: () async => _store!,
+                      validateSource: () async {
+                        final current = await _freshEntry(entry.id);
+                        final saved = await _readVisible(current);
+                        return current.problem == null &&
+                            current.revision == latest.revision &&
+                            current.name == latest.name &&
+                            current.activeVersion == latest.activeVersion &&
+                            current.draftVersion == latest.draftVersion &&
+                            saved.version == actual.version &&
+                            saved.manifestSha == actual.manifestSha &&
+                            saved.displayName == actual.displayName;
+                      },
                     ),
                   ),
                 );
@@ -521,6 +639,19 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
                                 '已另存補錄副本，原路線不變。返回列表可查看。',
                                 'Repair copy saved; the original is unchanged. Return to the list to view it.',
                               ),
+                      ),
+                    ),
+                  );
+                }
+              } catch (_) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        tr(
+                          '原路線已改動或暫時未能核對。請返列表重新開啟預覽；未開始補錄。',
+                          'Source changed or could not be verified. Reopen the preview; repair did not start.',
+                        ),
                       ),
                     ),
                   );
@@ -544,7 +675,8 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
         if (_shortcuts ||
             savedRepairCopy ||
             attemptedReverseChange ||
-            attemptedManualCopy) {
+            attemptedManualCopy ||
+            attemptedRestore) {
           await _load();
         } else {
           setState(() => _busy = false);

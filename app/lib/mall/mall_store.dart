@@ -8,6 +8,23 @@ import '../route_memory/route_package.dart';
 import 'mall_map.dart';
 import 'mall_recording.dart';
 
+/// A verified historical recording, deliberately not a MallSavedMap.
+/// It cannot be supplied as today's navigation map.
+class MallHistoricalMap {
+  const MallHistoricalMap._(this.map, this.version);
+  final MallMap map;
+  final int version;
+
+  Set<String> unrepresentableClosures(MallSavedMap current) => {
+    for (final passage in current.map.segments.values)
+      if (passage.blocked && !map.segments.containsKey(passage.id)) passage.id,
+  };
+}
+
+class MallRollbackClosureConflict extends RouteStoreFailure {
+  const MallRollbackClosureConflict() : super(RouteProblem.conflict);
+}
+
 class MallStore {
   MallStore._(this._store);
   final EncryptedRouteStore _store;
@@ -26,6 +43,8 @@ class MallStore {
   );
 
   Future<List<RouteLibraryEntry>> list() async => (await _store.list()).routes;
+
+  Future<void> checkRecordingStorage() => _store.checkRecordingStorage();
 
   Future<List<String>> activeIds() => _store.activeMallIds();
 
@@ -64,6 +83,86 @@ class MallStore {
       snapshot.document.views,
       state.media,
     );
+  }
+
+  /// Only published, compatible and authenticated versions are eligible.
+  Future<List<int>> historicalVersions(MallSavedMap current) async {
+    final row = (await list())
+        .where((row) => row.id == current.map.id)
+        .firstOrNull;
+    if (row == null ||
+        row.activeVersion != current.version ||
+        row.revision != current.revision) {
+      throw const RouteStoreFailure(RouteProblem.conflict);
+    }
+    return List.unmodifiable(row.rollbackVersions.reversed);
+  }
+
+  Future<MallHistoricalMap> readHistorical(
+    MallSavedMap current,
+    int version,
+  ) async {
+    if (version <= 0 || version == current.version) {
+      throw const RouteStoreFailure(RouteProblem.invalid);
+    }
+    // EncryptedRouteStore.read authenticates the manifest and every original
+    // media blob, including the ones omitted from this read-only projection.
+    final snapshot = await _store.read(current.map.id, version: version);
+    final map = snapshot.document.mall;
+    if (!snapshot.published || !snapshot.document.compatible || map == null) {
+      throw const RouteStoreFailure(RouteProblem.incompatible);
+    }
+    return MallHistoricalMap._(map, snapshot.version);
+  }
+
+  /// A restore selects an existing authenticated recording; it never creates
+  /// a new one. Current closures cannot be lost, even when the older graph
+  /// cannot represent them. The underlying store repeats that check with the
+  /// catalog revision guard inside its lock.
+  Future<MallSavedMap> rollback(MallSavedMap current, int version) async {
+    final latest = await readCurrent(current.map.id);
+    if (latest.version != current.version ||
+        latest.revision != current.revision) {
+      throw const RouteStoreFailure(RouteProblem.conflict);
+    }
+    final target = await readHistorical(latest, version);
+    if (target.unrepresentableClosures(latest).isNotEmpty) {
+      throw const MallRollbackClosureConflict();
+    }
+    final expectedClosed = {
+      for (final passage in latest.map.segments.values)
+        if (passage.blocked) passage.id,
+      for (final passage in target.map.segments.values)
+        if (passage.blocked) passage.id,
+    };
+    try {
+      await _store.rollback(
+        latest.map.id,
+        version,
+        expectedRevision: latest.revision,
+      );
+    } on RouteStoreFailure catch (error) {
+      if (error.problem != RouteProblem.outcomeUnknown) rethrow;
+    }
+    // A lost acknowledgement is not a successful restore unless the exact
+    // requested version, next revision and conservative closure set are
+    // independently read from the authenticated persisted current map.
+    try {
+      final restored = await readCurrent(latest.map.id);
+      if (restored.version == version &&
+          restored.revision == latest.revision + 1 &&
+          restored.map.segments.keys.toSet().length ==
+              target.map.segments.length &&
+          restored.map.segments.keys.every(target.map.segments.containsKey) &&
+          restored.map.segments.values.every(
+            (passage) => passage.blocked == expectedClosed.contains(passage.id),
+          )) {
+        return restored;
+      }
+    } catch (_) {
+      // Neither a read failure nor a different revision establishes success.
+    }
+    throw const RouteStoreFailure(RouteProblem.outcomeUnknown);
   }
 
   Future<MallSavedMap> saveRecording(MallRecording draft) async {

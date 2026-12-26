@@ -3,7 +3,9 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../settings/app_settings.dart';
+import '../route_memory/route_repair_analysis.dart';
 import 'mall_map.dart';
+import 'mall_repair_review.dart';
 import 'mall_widgets.dart';
 
 /// Read-only projection of the actual recorded graph. Node placement is simply
@@ -16,11 +18,17 @@ class MallTopologyPage extends StatelessWidget {
     required this.settings,
     this.unsaved = false,
     this.canSave = false,
+    this.beforeMap,
+    this.onRepairTarget,
+    this.historicalVersion,
   }) : assert(unsaved || !canSave);
 
   final MallMap map;
   final AppSettings settings;
   final bool unsaved;
+  final MallMap? beforeMap;
+  final int? historicalVersion;
+  final Future<void> Function(RouteRepairItem)? onRepairTarget;
 
   /// The recording owner may offer a save request from an unsaved, fully
   /// reviewed projection. This page never writes data; the owner must
@@ -236,7 +244,9 @@ class MallTopologyPage extends StatelessWidget {
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
       title: Text(
-        unsaved
+        historicalVersion != null
+            ? t('舊版本路網', 'Historical topology')
+            : unsaved
             ? t('檢查路線（未儲存）', 'Review route (not saved)')
             : t('路網示意圖', 'Recorded topology'),
       ),
@@ -253,6 +263,16 @@ class MallTopologyPage extends StatelessWidget {
               style: Theme.of(context).textTheme.headlineSmall,
             ),
           ),
+          if (historicalVersion != null)
+            Semantics(
+              header: true,
+              child: Text(
+                t(
+                  '版本 $historicalVersion 只供查看舊記錄，唔代表目前可行或已核對現場。當前封閉狀態另行保留。',
+                  'Version $historicalVersion is historical only, not current proof of access or position. Current closures are retained separately.',
+                ),
+              ),
+            ),
           if (unsaved)
             Semantics(
               header: true,
@@ -274,6 +294,28 @@ class MallTopologyPage extends StatelessWidget {
               'Only recorded locations and connections are shown. This is a schematic, not a physical floor plan or evidence of distance, bearing or traversability. Unrecorded turns are not implied.',
             ),
           ),
+          if (beforeMap != null && beforeMap!.id == map.id) ...[
+            MallRepairComparison(
+              before: beforeMap!,
+              after: map,
+              settings: settings,
+            ),
+            OutlinedButton(
+              onPressed: () => Navigator.of(context).push<void>(
+                MaterialPageRoute(
+                  builder: (_) =>
+                      MallTopologyPage(map: beforeMap!, settings: settings),
+                ),
+              ),
+              child: Text(t('查看原路網示意圖', 'View original recorded topology')),
+            ),
+          ],
+          if (!unsaved && onRepairTarget != null)
+            MallRepairReviewPanel(
+              map: map,
+              settings: settings,
+              onRepairTarget: onRepairTarget,
+            ),
           if (map.lifts.isNotEmpty) ...[
             const SizedBox(height: 16),
             _heading(t('跨樓層升降機連接', 'Cross-floor lift links')),

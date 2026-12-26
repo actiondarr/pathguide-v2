@@ -570,6 +570,37 @@ class EncryptedRouteStore {
             entry['revision'] == revision;
       });
 
+  /// A bounded scratch transaction, under the very same lock, vault and
+  /// file policy as the real save. No route, version or catalog is created.
+  /// Passing says storage works now, not that a long recording will fit later.
+  Future<void> checkRecordingStorage() => _locked((key) async {
+    final persisted = await _vault.read();
+    if (persisted == null || persisted.length != 32) {
+      throw const RouteStoreFailure(RouteProblem.keyUnavailable);
+    }
+    await _catalog(key);
+    final id = newRouteToken(), aad = 'record-preflight/$id';
+    final data = utf8.encode('PathGuide storage check');
+    final envelope = await _sealBytes(data, key, aad);
+    await _budget(envelope.length);
+    // The iOS file policy accepts a 32-hex temporary filename. Never
+    // rename it to catalog.enc or create a route version merely to probe.
+    final pending = File('${directory.path}/$id.tmp');
+    if (await pending.exists()) {
+      throw const RouteStoreFailure(RouteProblem.busy);
+    }
+    try {
+      await _files.write(pending, envelope);
+      await _step('recordingPreflightRead');
+      final check = await _unsealBytes(pending, SecretKey(persisted), aad);
+      if (utf8.decode(check) != 'PathGuide storage check') {
+        throw const RouteStoreFailure(RouteProblem.io);
+      }
+    } finally {
+      if (await pending.exists()) await pending.delete();
+    }
+  });
+
   Future<RouteLibraryListing> list() => _locked((key) async {
     final cat = await _catalog(key);
     final routes = <RouteLibraryEntry>[];
@@ -1140,9 +1171,95 @@ class EncryptedRouteStore {
       if (!snapshot.published || !snapshot.document.compatible) {
         throw const RouteStoreFailure(RouteProblem.incompatible);
       }
+      if (_mall) {
+        // Closures are current operational safety information, not just
+        // historical graph geometry. A rollback must never silently reopen
+        // a passage that was closed after the target version was recorded.
+        final target = snapshot.document.mall;
+        final activeVersion = e['active'];
+        if (target == null || activeVersion is! int) {
+          throw const RouteStoreFailure(RouteProblem.incompatible);
+        }
+        final current = (await _read(id, activeVersion, e, key)).document.mall;
+        if (current == null) {
+          throw const RouteStoreFailure(RouteProblem.incompatible);
+        }
+        final overrides = Map<String, bool>.from(
+          e['mallPassageStatus'] as Map? ?? {},
+        );
+        if (overrides.keys.any((seg) => !current.segments.containsKey(seg))) {
+          throw const RouteStoreFailure(RouteProblem.corrupt);
+        }
+        final closed = {
+          for (final edge in current.segments.values)
+            if (overrides[edge.id] ?? edge.blocked) edge.id,
+        };
+        // Existing schema keeps closure overrides for the selected graph.
+        // A historical graph missing any current closure cannot safely
+        // represent that state. Refuse the restore without changing either
+        // history or active version instead of dropping the closure.
+        if (closed.any((seg) => !target.segments.containsKey(seg))) {
+          throw const RouteStoreFailure(RouteProblem.conflict);
+        }
+        // Keep both target historically blocked edges and current closures.
+        // No false override can reopen a closed target; only the existing
+        // deliberate on-site reopening transaction can do so afterwards.
+        e['mallPassageStatus'] = {
+          for (final seg in closed)
+            if (!target.segments[seg]!.blocked) seg: true,
+        };
+        cat['schema'] = 2;
+      }
       e['active'] = version;
       e['revision'] = expectedRevision + 1;
       await _commit(cat, key, token: token);
+    });
+  }
+
+  /// Restore a previously recorded outdoor route, without fabricating a
+  /// complete path from a partial document or reviving any return approval.
+  /// Unavailable/unpublished non-replayable content remains history only.
+  Future<RouteSnapshot> restoreOutdoorRecording(
+    String id,
+    int version, {
+    required int expectedRevision,
+  }) {
+    final token = capture(id);
+    return _locked((key) async {
+      _guard(token);
+      final cat = await _catalog(key);
+      final row = cat['routes'][id] as Map?;
+      if (row == null) throw const RouteStoreFailure(RouteProblem.notFound);
+      if (row['revision'] != expectedRevision) {
+        throw const RouteStoreFailure(RouteProblem.conflict);
+      }
+      final source = await _read(id, version, row, key);
+      final track = source.document.outdoor;
+      if (track == null ||
+          !source.document.compatible ||
+          !track.replayable ||
+          (!source.published && !track.partiallyReplayable)) {
+        throw const RouteStoreFailure(RouteProblem.incompatible);
+      }
+      // Authenticated references and complete original media were validated
+      // by _read. Partial stays a draft pointer (still explicitly replayable).
+      if (source.published) {
+        row['active'] = version;
+        row['draft'] = null;
+      } else {
+        row['active'] = null;
+        row['draft'] = version;
+      }
+      (row['versions']['$version'] as Map).remove('reverseApproval');
+      row['revision'] = expectedRevision + 1;
+      await _commit(cat, key, token: token);
+      return RouteSnapshot(
+        source.document,
+        version,
+        source.published,
+        source.manifestSha,
+        catalogName: source.displayName,
+      );
     });
   }
 

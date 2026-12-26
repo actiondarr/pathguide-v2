@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../navigation/platform_navigation.dart';
 import '../navigation/navigation_models.dart';
 import '../route_memory/route_observation_source.dart';
+import '../route_memory/recording_storage_check.dart';
 import '../route_memory/route_package.dart';
 import '../settings/app_settings.dart';
 import '../ui/guide_design.dart';
@@ -29,6 +30,9 @@ class MallRecordPage extends StatefulWidget {
     this.previewBuilder,
     this.guidedSession,
     this.startImmediately = false,
+    this.checkStorage,
+    this.repairBaseline,
+    this.repairDescription,
   });
 
   final AppSettings settings;
@@ -36,13 +40,24 @@ class MallRecordPage extends StatefulWidget {
   final MallStore store;
   final WidgetBuilder? previewBuilder;
   final MallGuidedSession? guidedSession;
+  final MallMap? repairBaseline;
+  final String? repairDescription;
   final bool startImmediately;
+  final Future<void> Function()? checkStorage;
 
   @override
   State<MallRecordPage> createState() => _MallRecordPageState();
 }
 
-class _MallRecordPageState extends State<MallRecordPage> {
+class _MallRecordPageState extends State<MallRecordPage>
+    with RecordingStorageCheck<MallRecordPage> {
+  @override
+  Future<void> Function()? get injectedStorageCheck => widget.checkStorage;
+  @override
+  Future<void> checkDeviceRecordingStorage() =>
+      widget.store.checkRecordingStorage();
+  @override
+  String storageText(String zh, String en) => t(zh, en);
   late final _camera = MallCamera()..addListener(_changed);
   bool _busy = false, _reviewing = false, _wasRunning = false;
   bool _checkpointBlocked = false, _publicationUnconfirmed = false;
@@ -298,27 +313,30 @@ class _MallRecordPageState extends State<MallRecordPage> {
   @override
   void initState() {
     super.initState();
+    beginStorageCheck();
+  }
+
+  @override
+  void recordingStorageReady() {
     if (widget.startImmediately && _guidedMode) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted ||
-            ModalRoute.of(context)?.isCurrent != true ||
-            !_camera.supported ||
-            _pendingLift != null ||
-            (WidgetsBinding.instance.lifecycleState != null &&
-                WidgetsBinding.instance.lifecycleState !=
-                    AppLifecycleState.resumed)) {
-          return;
-        }
-        unawaited(
-          _act(
-            () => _camera.start(
-              draft.id,
-              draft.baseRevision + 1,
-              monitorHealth: true,
-            ),
+      if (!mounted ||
+          ModalRoute.of(context)?.isCurrent != true ||
+          !_camera.supported ||
+          _pendingLift != null ||
+          (WidgetsBinding.instance.lifecycleState != null &&
+              WidgetsBinding.instance.lifecycleState !=
+                  AppLifecycleState.resumed)) {
+        return;
+      }
+      unawaited(
+        _act(
+          () => _camera.start(
+            draft.id,
+            draft.baseRevision + 1,
+            monitorHealth: true,
           ),
-        );
-      });
+        ),
+      );
     }
   }
 
@@ -420,8 +438,13 @@ class _MallRecordPageState extends State<MallRecordPage> {
     }
   }
 
+  (String, String?, MallDirection?, MallPointKind)? _retryWordsFor;
+  MallPointWords? _retryWords;
+
   Future<void> _point(MallPointKind kind) async {
     if (_busy || !_camera.running) return;
+    final scope = (draft.floor.id, draft.incomingId, draft.direction, kind);
+    final generation = _camera.generation;
     MallCapture? captured;
     await _act(() async {
       final image = await _takePhoto(text: true);
@@ -450,6 +473,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
         shops: draft.floorShops.toList(),
         photoLabels: image.recognizedLabels,
         guidedDoorSide: _guidedMode,
+        previousWords: _retryWordsFor == scope ? _retryWords : null,
         nearbySignLabels: kind == MallPointKind.door
             ? draft.currentPassageSignLabels.toSet().toList()
             : const [],
@@ -473,10 +497,20 @@ class _MallRecordPageState extends State<MallRecordPage> {
           );
         }
       } else {
-        if (!_camera.running || !draft.hasApproach) {
+        if (!_camera.running ||
+            _camera.generation != generation ||
+            !draft.hasApproach ||
+            (draft.floor.id, draft.incomingId, draft.direction, kind) !=
+                scope) {
+          _retryWordsFor = scope;
+          _retryWords = (
+            name: values.name,
+            detail: values.door?.detail ?? '',
+            aliases: values.door?.aliases.join(', ') ?? '',
+          );
           _notice = t(
-            '相機已中斷。請由已錄位置繼續，再拍呢段。',
-            'Camera interrupted. Continue from a recorded position and capture this passage again.',
+            '相機已中斷。今次未記低終點。返回同一起點重拍這段，可再用已輸入的文字。',
+            'Camera interrupted. The endpoint was not recorded. Return to the same start and recapture this passage to reuse your text.',
           );
           return;
         }
@@ -489,6 +523,8 @@ class _MallRecordPageState extends State<MallRecordPage> {
         _smartCompleted = _smartCompleted || _smartSelectionPending;
         _smartSelectionPending = false;
         _recordedDoor = values.door;
+        _retryWords = null;
+        _retryWordsFor = null;
       }
       await _checkpoint();
     });
@@ -1999,7 +2035,11 @@ class _MallRecordPageState extends State<MallRecordPage> {
           Semantics(
             header: true,
             child: Text(
-              t('智能錄路 · 路線未儲存', 'Guided recording · Route not saved'),
+              t('草稿已儲存 · 路網未發布', 'Draft saved · Map not published'),
+              semanticsLabel: t(
+                '上次確認的草稿已保留。未經檢查和儲存，不能用於導航。',
+                'The last confirmed draft is kept. Review and save the map before using it for navigation.',
+              ),
             ),
           ),
         if (cameraStatus != null)
@@ -2087,6 +2127,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
         builder: (_) => MallTopologyPage(
           map: map,
           settings: settings,
+          beforeMap: widget.repairBaseline,
           unsaved: true,
           canSave: direct,
         ),
@@ -2555,6 +2596,23 @@ class _MallRecordPageState extends State<MallRecordPage> {
       builder: (context, body) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (widget.repairDescription case final label?)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              child: Semantics(
+                container: true,
+                header: true,
+                child: Text(
+                  t('今次補錄：$label', 'Recording to repair: $label'),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  semanticsLabel: t(
+                    '今次只補錄 $label。仍須核對現場位置及面向。',
+                    'Recording only $label. Verify the actual position and facing.',
+                  ),
+                ),
+              ),
+            ),
           SizedBox(
             height: 4,
             child: _busy ? const LinearProgressIndicator() : null,
@@ -2766,7 +2824,7 @@ class _MallRecordPageState extends State<MallRecordPage> {
             ),
         ],
       ),
-      body: SafeArea(child: _body()),
+      body: SafeArea(child: canRecord ? _body() : storageCheckBody()),
     ),
   );
 }

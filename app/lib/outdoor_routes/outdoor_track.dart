@@ -5,6 +5,7 @@ import '../route_memory/route_media.dart';
 import '../route_memory/route_package.dart' show RoutePoint;
 import 'outdoor_gap_repair.dart' show OutdoorGapJoin;
 import 'outdoor_covered_passage.dart';
+import 'outdoor_covered_form.dart';
 
 const outdoorFixAge = Duration(seconds: 5);
 const outdoorRecordingLoss = Duration(seconds: 20);
@@ -225,6 +226,7 @@ class OutdoorTrack {
     Iterable<OutdoorGapJoin> gapRepairs = const [],
     Map<int, DateTime> manualGapConnections = const {},
     Iterable<OutdoorCoveredPassage> coveredPassages = const [],
+    this.coveredFormDraft,
   }) : gapRepairs = List.unmodifiable(gapRepairs),
        manualGapConnections = Map.unmodifiable(manualGapConnections),
        coveredPassages = List.unmodifiable(coveredPassages),
@@ -256,6 +258,20 @@ class OutdoorTrack {
   /// section, reverse approval or verified traversal join is created.
   final Map<int, DateTime> manualGapConnections;
   final List<OutdoorCoveredPassage> coveredPassages;
+  final OutdoorCoveredForm? coveredFormDraft;
+
+  OutdoorTrack withUnverifiedForm(OutdoorCoveredForm form) => OutdoorTrack(
+    segments: segments,
+    marks: marks,
+    speeds: speeds,
+    elapsed: elapsed,
+    hasGap: hasGap,
+    atCapacity: atCapacity,
+    gapRepairs: gapRepairs,
+    manualGapConnections: manualGapConnections,
+    coveredPassages: coveredPassages,
+    coveredFormDraft: form,
+  );
 
   bool canAnnotateGap(int left) =>
       hasGap &&
@@ -290,6 +306,7 @@ class OutdoorTrack {
       atCapacity: atCapacity,
       gapRepairs: gapRepairs,
       manualGapConnections: updated,
+      coveredFormDraft: coveredFormDraft,
       coveredPassages: coveredPassages,
     );
   }
@@ -413,6 +430,9 @@ class OutdoorTrack {
       gapRepairs: ((data['gapRepairs'] as List?) ?? const []).map(
         (r) => OutdoorGapJoin.fromMap(r as Map),
       ),
+      coveredFormDraft: data['coveredFormDraft'] == null
+          ? null
+          : OutdoorCoveredForm.fromMap(data['coveredFormDraft'] as Map),
       coveredPassages: ((data['coveredPassages'] as List?) ?? const []).map(
         (p) => OutdoorCoveredPassage.fromMap(p as Map),
       ),
@@ -443,6 +463,7 @@ class OutdoorTrack {
     'atCapacity': atCapacity,
     if (gapRepairs.isNotEmpty)
       'gapRepairs': gapRepairs.map((r) => r.toMap()).toList(),
+    if (coveredFormDraft != null) 'coveredFormDraft': coveredFormDraft!.toMap(),
     if (coveredPassages.isNotEmpty)
       'coveredPassages': coveredPassages.map((p) => p.toMap()).toList(),
     if (manualGapConnections.isNotEmpty)
@@ -456,7 +477,11 @@ class OutdoorTrack {
   };
 
   void validate() {
-    if (pointCount > maxPoints ||
+    if ((coveredFormDraft != null &&
+            (coveredFormDraft!.empty ||
+                !coveredFormDraft!.valid ||
+                replayable)) ||
+        pointCount > maxPoints ||
         marks.length > maxMarks ||
         speeds.length > maxSpeeds ||
         elapsed.isNegative ||

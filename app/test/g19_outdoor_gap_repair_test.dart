@@ -315,7 +315,16 @@ void main() {
       expect(location.stops, greaterThanOrEqualTo(1));
       expect(store.writes, 0);
       final save = find.text('確認並另存副本');
-      await tester.scrollUntilVisible(save, 250);
+      if (save.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(
+          save,
+          250,
+          scrollable: find.byType(Scrollable).first,
+        );
+      }
+      await tester.ensureVisible(save);
+      await tester.pumpAndSettle();
+      expect(save.hitTestable(), findsOneWidget);
       await tester.tap(save);
       await tester.pumpAndSettle();
       // Deliberate first fixture write failure; the review remains for retry.

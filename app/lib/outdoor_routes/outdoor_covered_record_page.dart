@@ -10,11 +10,18 @@ import '../route_memory/route_observation_source.dart';
 import '../route_memory/route_token.dart';
 import '../settings/app_settings.dart';
 import 'outdoor_covered_passage.dart';
+import 'outdoor_covered_form.dart';
 import 'outdoor_track.dart';
 
 class OutdoorCoveredRecordingResult {
-  const OutdoorCoveredRecordingResult(this.passage, this.views, this.media);
+  const OutdoorCoveredRecordingResult(
+    this.passage,
+    this.views,
+    this.media, [
+    this.form,
+  ]);
   final OutdoorCoveredPassage? passage;
+  final OutdoorCoveredForm? form;
   final List<CapturedRouteView> views;
   final Map<String, Uint8List> media;
 }
@@ -33,6 +40,7 @@ class OutdoorCoveredRecordPage extends StatefulWidget {
     required this.entryWitnesses,
     required this.maximumAnchors,
     this.reverse = false,
+    this.unverifiedForm,
     this.previewBuilder,
     this.heading,
     this.existingImages = const {},
@@ -42,6 +50,7 @@ class OutdoorCoveredRecordPage extends StatefulWidget {
   final String routeId;
   final int routeVersion, leftSegment, maximumAnchors;
   final bool reverse;
+  final OutdoorCoveredForm? unverifiedForm;
   final List<OutdoorPoint> Function(DateTime) entryWitnesses;
   final WidgetBuilder? previewBuilder;
   final Future<CoveredHeading?> Function()? heading;
@@ -69,6 +78,7 @@ class _OutdoorCoveredRecordPageState extends State<OutdoorCoveredRecordPage>
       _confirmed = false,
       _leaving = false;
   int _epoch = 0;
+  bool _wasRunning = false;
   String? _error;
   OutdoorCoveredAction _action = OutdoorCoveredAction.straight;
   String t(String zh, String en) => mallText(widget.settings, zh, en);
@@ -78,6 +88,13 @@ class _OutdoorCoveredRecordPageState extends State<OutdoorCoveredRecordPage>
   @override
   void initState() {
     super.initState();
+    final old = widget.unverifiedForm;
+    if (old != null) {
+      _name.text = old.name;
+      _level.text = old.level;
+      _facing.text = old.facing;
+      _action = old.action;
+    }
     WidgetsBinding.instance.addObserver(this);
     _camera.addListener(_cameraChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _start());
@@ -95,6 +112,10 @@ class _OutdoorCoveredRecordPageState extends State<OutdoorCoveredRecordPage>
 
   void _cameraChanged() {
     if (!mounted || _leaving) return;
+    if (_wasRunning != _camera.running) {
+      _wasRunning = _camera.running;
+      _confirmed = false;
+    }
     if (_anchors.isNotEmpty &&
         !_camera.running &&
         ![
@@ -114,6 +135,7 @@ class _OutdoorCoveredRecordPageState extends State<OutdoorCoveredRecordPage>
         state == AppLifecycleState.detached) {
       ++_epoch;
       _interrupted = true;
+      _confirmed = false;
       unawaited(
         _navigation
             .invokeMethod<void>('cancelStartHeading')
@@ -316,12 +338,27 @@ class _OutdoorCoveredRecordPageState extends State<OutdoorCoveredRecordPage>
             reverse: widget.reverse,
             interrupted: _interrupted || !_exitCaptured,
           );
+    final form = OutdoorCoveredForm(
+      _name.text.trim(),
+      _level.text.trim(),
+      _facing.text.trim(),
+      _action,
+    );
     Navigator.pop(
       context,
       OutdoorCoveredRecordingResult(
         passage,
         List.unmodifiable(_views),
         Map.unmodifiable(_media),
+        !_exitCaptured &&
+                !form.empty &&
+                form.valid &&
+                (_name.text.trim().isNotEmpty ||
+                    _facing.text.trim().isNotEmpty ||
+                    _action != OutdoorCoveredAction.straight ||
+                    _anchors.isEmpty)
+            ? form
+            : null,
       ),
     );
   }
@@ -390,6 +427,9 @@ class _OutdoorCoveredRecordPageState extends State<OutdoorCoveredRecordPage>
         !_exitCaptured;
     return PopScope(
       canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && !_leaving && !_busy) unawaited(_finish());
+      },
       child: Scaffold(
         appBar: AppBar(
           title: Text(t('有蓋路段錄製', 'Covered passage recording')),
@@ -402,6 +442,16 @@ class _OutdoorCoveredRecordPageState extends State<OutdoorCoveredRecordPage>
                 padding: const EdgeInsets.all(12),
                 children: [
                   _steps(),
+                  if (widget.unverifiedForm != null && _anchors.isEmpty)
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        t(
+                          '已帶回上次未核對的輸入，未有建立地標。請在現場重新核對，再拍攝。',
+                          'Previous entries restored as text only. No landmark was created. Check the actual location before capturing.',
+                        ),
+                      ),
+                    ),
                   Text(
                     t(
                       '同行者請核對實際層級、固定地標及朝向；唔好依賴 GPS 推斷橋上橋下。',

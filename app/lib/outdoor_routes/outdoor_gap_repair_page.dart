@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../navigation/navigation_models.dart';
 import '../route_memory/route_package.dart';
+import '../route_memory/recording_storage_check.dart';
 import 'outdoor_gap_repair.dart';
 import 'outdoor_route_overview.dart';
 import 'outdoor_route_page_state.dart';
@@ -26,6 +27,8 @@ class OutdoorGapRepairPage extends OutdoorRoutePage {
     this.openStore,
     this.sourceEntry,
     this.sourceSnapshot,
+    this.validateSource,
+    this.storageCheck,
   });
 
   final OutdoorTrack original;
@@ -34,13 +37,16 @@ class OutdoorGapRepairPage extends OutdoorRoutePage {
   final RouteLibraryEntry? sourceEntry;
   final RouteSnapshot? sourceSnapshot;
   final Future<OutdoorRouteStore> Function()? openStore;
+  final Future<bool> Function()? validateSource;
+  final Future<void> Function()? storageCheck;
 
   @override
   State<OutdoorGapRepairPage> createState() => _OutdoorGapRepairPageState();
 }
 
 class _OutdoorGapRepairPageState
-    extends OutdoorRoutePageState<OutdoorGapRepairPage> {
+    extends OutdoorRoutePageState<OutdoorGapRepairPage>
+    with RecordingStorageCheck<OutdoorGapRepairPage> {
   OutdoorGapRepairSession? _session;
   OutdoorTrack? _copy;
   final _id = OutdoorRouteStore.newId();
@@ -51,6 +57,7 @@ class _OutdoorGapRepairPageState
   @override
   void initState() {
     super.initState();
+    beginStorageCheck();
     final suffix = tr('（補錄）', ' (repair)');
     var prefix = '';
     for (final character in widget.sourceName.characters) {
@@ -61,6 +68,19 @@ class _OutdoorGapRepairPageState
         ? prefix + suffix
         : widget.sourceName;
   }
+
+  @override
+  Future<void> Function()? get injectedStorageCheck => widget.storageCheck;
+  @override
+  Future<void> checkDeviceRecordingStorage() async {
+    final store = await (widget.openStore ?? OutdoorRouteStore.open)();
+    await store.store.checkRecordingStorage();
+  }
+
+  @override
+  void recordingStorageReady() {}
+  @override
+  String storageText(String zh, String en) => tr(zh, en);
 
   String get _status => switch (_session?.phase) {
     OutdoorGapRepairPhase.waitingStart => tr(
@@ -98,6 +118,7 @@ class _OutdoorGapRepairPageState
   void _start() {
     if (_active ||
         _saving ||
+        !canRecord ||
         !foreground ||
         !OutdoorGapRepairSession.canRepair(
           widget.original,
@@ -192,6 +213,20 @@ class _OutdoorGapRepairPageState
     });
     try {
       final store = await (widget.openStore ?? OutdoorRouteStore.open)();
+      if (widget.sourceSnapshot == null &&
+          widget.validateSource != null &&
+          !await widget.validateSource!()) {
+        if (mounted) {
+          setState(() {
+            _saving = false;
+            _error = tr(
+              '原路線已改動，無法核對今次儲存。請返列表核對；錄製內容仍在今頁。',
+              'Source changed. The save cannot be verified. Check the list; recording remains on this page.',
+            );
+          });
+        }
+        return;
+      }
       final entry = widget.sourceEntry, source = widget.sourceSnapshot;
       final snapshot = entry != null && source != null
           ? await store.saveRevision(entry, source, repaired, name: name)
@@ -262,77 +297,105 @@ class _OutdoorGapRepairPageState
           ),
         ),
         body: SafeArea(
-          child: ListView(
-            padding: const EdgeInsets.all(20),
-            children: [
-              Text(
-                widget.sourceName,
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-              Text(
-                tr(
-                  '原路段 $left 至 ${left + 1} 嘅缺口',
-                  'Gap between original segments $left and ${left + 1}',
+          child: !canRecord
+              ? storageCheckBody()
+              : ListView(
+                  padding: const EdgeInsets.all(20),
+                  children: [
+                    Text(
+                      widget.sourceName,
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                    Text(
+                      tr(
+                        '原路段 $left 至 ${left + 1} 嘅缺口',
+                        'Gap between original segments $left and ${left + 1}',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      tr(
+                        '只供同行者自選補錄。未錄段不會提供導航指引；不要依賴地圖紅色缺口標記穿越障礙或道路。',
+                        'Optional companion recording. No recorded directions are provided across an unrecorded gap. Do not use gap map markers as instructions to cross obstacles or roads.',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Semantics(liveRegion: true, child: Text(_status)),
+                    if (!canRepair)
+                      Text(
+                        tr(
+                          '缺口太短或原有定位不足，暫不允許自動或人工接合；可以另錄獨立路線。',
+                          'Boundary evidence is insufficient or the gap is short. No joining is allowed; record a separate route instead.',
+                        ),
+                      ),
+                    if (_copy == null && _error != null)
+                      Semantics(liveRegion: true, child: Text(_error!)),
+                    if (!_active && _copy == null && canRepair)
+                      FilledButton(
+                        onPressed: foreground ? _start : null,
+                        child: Text(
+                          tr('開始核對並補錄', 'Start verification and recording'),
+                        ),
+                      ),
+                    if (_active)
+                      OutlinedButton(
+                        onPressed: _interrupt,
+                        child: Text(tr('停止今次補錄', 'Stop this repair recording')),
+                      ),
+                    if (_copy == null)
+                      OutdoorRouteOverview(
+                        track: widget.original,
+                        english: english,
+                      )
+                    else ...[
+                      Semantics(
+                        header: true,
+                        child: Text(
+                          tr('檢查新舊路線（未儲存）', 'Compare recordings (not saved)'),
+                        ),
+                      ),
+                      Text(
+                        tr(
+                          '原路線：${widget.original.gapRepairs.length} 段已補錄；今次新錄：${_copy!.gapRepairs.length - widget.original.gapRepairs.length} 段。核對兩端、方向及圖示；新錄路線未可以導航。',
+                          'Original: ${widget.original.gapRepairs.length} recorded repairs; added: ${_copy!.gapRepairs.length - widget.original.gapRepairs.length}. Check both ends, direction and preview. The new recording is not available for navigation yet.',
+                        ),
+                      ),
+                      ExpansionTile(
+                        title: Text(
+                          tr('查看原路線（不變）', 'View unchanged original route'),
+                        ),
+                        children: [
+                          OutdoorRouteOverview(
+                            track: widget.original,
+                            english: english,
+                          ),
+                        ],
+                      ),
+                      OutdoorRouteOverview(track: _copy!, english: english),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _name,
+                        maxLength: 120,
+                        enabled: !_saving && widget.sourceSnapshot == null,
+                        decoration: InputDecoration(
+                          labelText: widget.sourceSnapshot != null
+                              ? tr('原路線名稱', 'Original route name')
+                              : tr('另存路線副本名稱', 'Route copy name'),
+                        ),
+                      ),
+                      if (_error != null)
+                        Semantics(liveRegion: true, child: Text(_error!)),
+                      FilledButton(
+                        onPressed: _saving ? null : _save,
+                        child: Text(
+                          widget.sourceSnapshot != null
+                              ? tr('確認並保存新版本', 'Confirm and save new version')
+                              : tr('確認並另存副本', 'Confirm and save a copy'),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                tr(
-                  '只供同行者自選補錄。未錄段不會提供導航指引；不要依賴地圖紅色缺口標記穿越障礙或道路。',
-                  'Optional companion recording. No recorded directions are provided across an unrecorded gap. Do not use gap map markers as instructions to cross obstacles or roads.',
-                ),
-              ),
-              const SizedBox(height: 8),
-              Semantics(liveRegion: true, child: Text(_status)),
-              if (!canRepair)
-                Text(
-                  tr(
-                    '缺口太短或原有定位不足，暫不允許自動或人工接合；可以另錄獨立路線。',
-                    'Boundary evidence is insufficient or the gap is short. No joining is allowed; record a separate route instead.',
-                  ),
-                ),
-              if (_copy == null && _error != null)
-                Semantics(liveRegion: true, child: Text(_error!)),
-              if (!_active && _copy == null && canRepair)
-                FilledButton(
-                  onPressed: foreground ? _start : null,
-                  child: Text(
-                    tr('開始核對並補錄', 'Start verification and recording'),
-                  ),
-                ),
-              if (_active)
-                OutlinedButton(
-                  onPressed: _interrupt,
-                  child: Text(tr('停止今次補錄', 'Stop this repair recording')),
-                ),
-              if (_copy == null)
-                OutdoorRouteOverview(track: widget.original, english: english)
-              else ...[
-                OutdoorRouteOverview(track: _copy!, english: english),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _name,
-                  maxLength: 120,
-                  enabled: !_saving && widget.sourceSnapshot == null,
-                  decoration: InputDecoration(
-                    labelText: widget.sourceSnapshot != null
-                        ? tr('原路線名稱', 'Original route name')
-                        : tr('另存路線副本名稱', 'Route copy name'),
-                  ),
-                ),
-                if (_error != null)
-                  Semantics(liveRegion: true, child: Text(_error!)),
-                FilledButton(
-                  onPressed: _saving ? null : _save,
-                  child: Text(
-                    widget.sourceSnapshot != null
-                        ? tr('確認並保存新版本', 'Confirm and save new version')
-                        : tr('確認並另存副本', 'Confirm and save a copy'),
-                  ),
-                ),
-              ],
-            ],
-          ),
         ),
       ),
     );

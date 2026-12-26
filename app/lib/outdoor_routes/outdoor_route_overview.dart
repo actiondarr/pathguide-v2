@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../navigation/navigation_models.dart';
+import '../route_memory/route_repair_analysis.dart';
 import '../ui/app_theme.dart';
 import 'outdoor_covered_passage.dart';
 import 'outdoor_gap_repair.dart';
@@ -417,6 +418,9 @@ class OutdoorRoutePreviewPage extends StatefulWidget {
     this.reverseVerifiedSegments = const {},
     this.onVerifyReverse,
     this.onSaveManualConnections,
+    this.currentVersion,
+    this.historyVersions = const [],
+    this.onViewHistory,
   });
   final String name;
   final OutdoorTrack track;
@@ -425,6 +429,9 @@ class OutdoorRoutePreviewPage extends StatefulWidget {
   final Set<int> reverseVerifiedSegments;
   final Future<Set<int>> Function(Set<int>)? onVerifyReverse;
   final Future<void> Function(OutdoorTrack)? onSaveManualConnections;
+  final int? currentVersion;
+  final List<int> historyVersions;
+  final Future<bool> Function(int version)? onViewHistory;
 
   @override
   State<OutdoorRoutePreviewPage> createState() =>
@@ -436,6 +443,11 @@ class _OutdoorRoutePreviewPageState extends State<OutdoorRoutePreviewPage> {
   String get name => widget.name;
   bool get english => widget.english;
   bool _savingManual = false, _manualAttempted = false;
+  late Set<int> _verifiedReverse = widget.reverseVerifiedSegments;
+  RouteRepairReport get _repairReport => RouteRepairAnalysis.outdoor(
+    track,
+    reverseVerifiedSegments: _verifiedReverse,
+  );
   bool get _hybrid => track.coveredPassages.isNotEmpty;
   String? _manualError;
   bool get _manualDirty =>
@@ -472,6 +484,90 @@ class _OutdoorRoutePreviewPageState extends State<OutdoorRoutePreviewPage> {
         });
       }
     }
+  }
+
+  List<int> _repairTargets() {
+    final recommended = _repairReport.items
+        .map((item) => item.repairLeftSegment)
+        .nonNulls;
+    return <int>{
+      ...recommended,
+      // Keep explicit optional GPS repairs, including hybrid routes.
+      for (var left = 0; left < track.originalSegmentCount - 1; left++)
+        if (OutdoorGapRepairSession.canRepair(track, left)) left,
+    }.where((left) => OutdoorGapRepairSession.canRepair(track, left)).toList();
+  }
+
+  String _repairIssue(RouteRepairItem item) {
+    final index = int.tryParse(item.targetId);
+    final number = index == null ? '' : ' ${index + 1}';
+    return switch (item.kind) {
+      RepairIssueKind.gpsGap => tr('GPS 缺口$number', 'GPS gap$number'),
+      RepairIssueKind.manualGap => tr(
+        '只有手動接駁註記$number（未有 GPS）',
+        'Continuity note only$number (no GPS)',
+      ),
+      RepairIssueKind.shortSection => tr(
+        '路段$number 未足夠重行',
+        'Section$number not ready for replay',
+      ),
+      RepairIssueKind.incompleteCovered => tr(
+        '有蓋段未有完整相機證據',
+        'Covered section lacks complete camera evidence',
+      ),
+      RepairIssueKind.unavailableTrack => tr(
+        '未有可重行路線',
+        'Route not ready for replay',
+      ),
+      _ => tr('有待現場核對', 'Needs on-site review'),
+    };
+  }
+
+  Widget _repairSummary() {
+    final report = _repairReport;
+    final usable = track.traversalSegmentIndices
+        .where(report.forwardSections.contains)
+        .firstOrNull;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Semantics(header: true, child: Text(tr('錄路檢查', 'Recording check'))),
+        Text(
+          tr(
+            '去程：${report.forwardSections.length} 段有錄路證據；回程：${report.returnSections.length} 段已核對。',
+            'Outbound: ${report.forwardSections.length} recorded sections; return: ${report.returnSections.length} verified sections.',
+          ),
+        ),
+        if (usable != null)
+          Text(
+            tr(
+              '首個可重行實錄路段 ${(outdoorDistance(track.segments[usable])).round()} 米。實際起點及定位仍須核對。',
+              'First replayable recorded section ${(outdoorDistance(track.segments[usable])).round()} m. The actual start and position still require verification.',
+            ),
+          ),
+        if (report.items.isNotEmpty)
+          Text(
+            tr(
+              '${report.items.length} 項待核對／補錄。不會因缺口而禁止其餘合資格路段。',
+              '${report.items.length} review/repair items. A gap does not disable other eligible recorded sections.',
+            ),
+          ),
+        if (track.coveredPassages.isNotEmpty)
+          Text(
+            tr(
+              '有蓋相機沿途證據唔計入 GPS 路段數；重行時必須獨立核對。',
+              'Covered camera evidence is separate from GPS section counts and requires independent verification during replay.',
+            ),
+          ),
+        if (_manualDirty)
+          Text(
+            tr(
+              '以上回程數字屬原版本，未儲存註記唔代表新版本已核對回程。',
+              'Return count belongs to the original version, not an approval for unsaved changes.',
+            ),
+          ),
+      ],
+    );
   }
 
   @override
@@ -518,7 +614,41 @@ class _OutdoorRoutePreviewPageState extends State<OutdoorRoutePreviewPage> {
             Text(name, style: Theme.of(context).textTheme.titleLarge),
             const SizedBox(height: 8),
             Text(outdoorTrackLabel(track, english)),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
+            _repairSummary(),
+            const SizedBox(height: 4),
+            if (widget.historyVersions.isNotEmpty &&
+                widget.onViewHistory != null)
+              ExpansionTile(
+                key: const ValueKey('outdoor-history'),
+                tilePadding: EdgeInsets.zero,
+                title: Text(tr('路線版本紀錄', 'Recording version history')),
+                children: [
+                  Text(
+                    tr(
+                      '而家查看第 ${widget.currentVersion} 版。舊版只供核對；唔會直接開始導航。',
+                      'Viewing version ${widget.currentVersion}. History is for review only, not immediate navigation.',
+                    ),
+                  ),
+                  for (final version in widget.historyVersions)
+                    OutlinedButton(
+                      key: ValueKey('outdoor-history-version-$version'),
+                      onPressed: _manualDirty || _savingManual
+                          ? null
+                          : () async {
+                              final restored = await widget.onViewHistory!(
+                                version,
+                              );
+                              if (restored && context.mounted) {
+                                Navigator.pop(context);
+                              }
+                            },
+                      child: Text(
+                        tr('查看第 $version 版', 'Review version $version'),
+                      ),
+                    ),
+                ],
+              ),
             if (_manualError != null)
               Semantics(liveRegion: true, child: Text(_manualError!)),
             if (_manualDirty)
@@ -558,8 +688,12 @@ class _OutdoorRoutePreviewPageState extends State<OutdoorRoutePreviewPage> {
               _ReverseApprovalPanel(
                 track: widget.track,
                 english: english,
-                initial: widget.reverseVerifiedSegments,
-                save: widget.onVerifyReverse!,
+                initial: _verifiedReverse,
+                save: (indices) async {
+                  final confirmed = await widget.onVerifyReverse!(indices);
+                  if (mounted) setState(() => _verifiedReverse = confirmed);
+                  return confirmed;
+                },
               ),
             if (track.partiallyReplayable) ...[
               const SizedBox(height: 12),
@@ -574,9 +708,7 @@ class _OutdoorRoutePreviewPageState extends State<OutdoorRoutePreviewPage> {
               ),
             ],
             if (widget.onRepairGap != null &&
-                Iterable<int>.generate(
-                  math.max(0, track.originalSegmentCount - 1),
-                ).any((left) => OutdoorGapRepairSession.canRepair(track, left)))
+                (_repairReport.items.isNotEmpty || _repairTargets().isNotEmpty))
               ExpansionTile(
                 tilePadding: EdgeInsets.zero,
                 title: Text(
@@ -588,29 +720,175 @@ class _OutdoorRoutePreviewPageState extends State<OutdoorRoutePreviewPage> {
                         ? 'Return to the recorded point before the gap. Record the missing section and verify both ends. The original route is unchanged.'
                         : '返回缺口前嘅已錄點，重新錄製缺段並核對兩端。原有路線不變。',
                   ),
-                  for (
-                    var left = 0;
-                    left < track.originalSegmentCount - 1;
-                    left++
-                  )
-                    if (OutdoorGapRepairSession.canRepair(track, left))
-                      OutlinedButton(
-                        onPressed: _manualDirty || _savingManual
-                            ? null
-                            : () => widget.onRepairGap!(left),
-                        child: Text(
-                          _hybrid
-                              ? tr(
-                                  '補錄缺口 ${left + 1}（保存新版本）',
-                                  'Repair gap ${left + 1} · save new version',
-                                )
-                              : (english
-                                    ? 'Repair gap ${left + 1} · save a copy'
-                                    : '補錄缺口 ${left + 1}（另存副本）'),
-                        ),
+                  for (final item in _repairReport.items)
+                    ListTile(
+                      key: ValueKey('outdoor-repair-issue-${item.id}'),
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(_repairIssue(item)),
+                      subtitle: Text(
+                        item.repairLeftSegment != null
+                            ? tr(
+                                '可到兩端核對並補錄。',
+                                'Both recorded ends can be independently checked and recorded.',
+                              )
+                            : tr(
+                                '須由同行者現場核對；唔會猜測位置、方向或接駁。',
+                                'Check on site. No location, direction or connection is inferred.',
+                              ),
                       ),
+                    ),
+                  for (final left in _repairTargets())
+                    OutlinedButton(
+                      onPressed: _manualDirty || _savingManual
+                          ? null
+                          : () => widget.onRepairGap!(left),
+                      child: Text(
+                        _hybrid
+                            ? tr(
+                                '補錄缺口 ${left + 1}（保存新版本）',
+                                'Repair gap ${left + 1} · save new version',
+                              )
+                            : (english
+                                  ? 'Repair gap ${left + 1} · save a copy'
+                                  : '補錄缺口 ${left + 1}（另存副本）'),
+                      ),
+                    ),
                 ],
               ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+/// A historical recording is opened only through the current preview.
+/// It has no navigation, annotation, repair, or reverse-approval controls.
+class OutdoorRecordingHistoryPage extends StatefulWidget {
+  const OutdoorRecordingHistoryPage({
+    super.key,
+    required this.version,
+    required this.name,
+    required this.track,
+    required this.english,
+    this.onRestore,
+  });
+
+  final int version;
+  final String name;
+  final OutdoorTrack track;
+  final bool english;
+  final Future<void> Function()? onRestore;
+
+  @override
+  State<OutdoorRecordingHistoryPage> createState() =>
+      _OutdoorRecordingHistoryPageState();
+}
+
+class _OutdoorRecordingHistoryPageState
+    extends State<OutdoorRecordingHistoryPage> {
+  bool _busy = false, _error = false;
+
+  String tr(String zh, String en) => widget.english ? en : zh;
+
+  Future<void> _confirm() async {
+    if (_busy || widget.onRestore == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text(
+          tr(
+            '確認使用第 ${widget.version} 版？',
+            'Restore version ${widget.version}?',
+          ),
+        ),
+        content: Text(
+          tr(
+            '請先核對路況。呢個操作只會選用舊版實錄，所有版本都會保留。回程須重新核對。若舊版有缺口，缺口仍然存在。唔會開始導航。',
+            'Check current conditions first. This selects the historical recording and retains all versions. Return directions need a new review. Any gaps remain. Navigation will not start.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            key: const ValueKey('outdoor-history-cancel'),
+            onPressed: () => Navigator.pop(dialog, false),
+            child: Text(tr('取消', 'Cancel')),
+          ),
+          FilledButton(
+            key: const ValueKey('outdoor-history-confirm'),
+            onPressed: () => Navigator.pop(dialog, true),
+            child: Text(tr('確認使用呢個版本', 'Confirm restore')),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    setState(() {
+      _busy = true;
+      _error = false;
+    });
+    try {
+      await widget.onRestore!();
+      if (mounted) Navigator.pop(context, true);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = true;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_busy,
+    child: Scaffold(
+      appBar: AppBar(title: Text(tr('舊版路線紀錄', 'Historical recording'))),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(20),
+          children: [
+            Semantics(
+              header: true,
+              child: Text(
+                tr(
+                  '${widget.name} · 第 ${widget.version} 版',
+                  '${widget.name} · Version ${widget.version}',
+                ),
+              ),
+            ),
+            Text(
+              tr(
+                '舊版只供核對，唔係現行導航版本。',
+                'Historical review only. Not the selected navigation version.',
+              ),
+            ),
+            Text(outdoorTrackLabel(widget.track, widget.english)),
+            if (_error)
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  tr(
+                    '未能確認版本回退結果。請返路線列表重新開啟核對；未開始導航。',
+                    'Could not confirm restore. Return to the list and reopen to check; navigation has not started.',
+                  ),
+                ),
+              ),
+            if (widget.onRestore != null)
+              FilledButton(
+                key: const ValueKey('outdoor-history-restore'),
+                onPressed: _busy || _error ? null : _confirm,
+                child: Text(tr('使用呢個版本', 'Restore this version')),
+              )
+            else
+              Text(
+                tr(
+                  '呢個版本只可查閱，暫時唔可以切換使用。',
+                  'This version is read-only and cannot be selected here.',
+                ),
+              ),
+            OutdoorRouteOverview(track: widget.track, english: widget.english),
           ],
         ),
       ),

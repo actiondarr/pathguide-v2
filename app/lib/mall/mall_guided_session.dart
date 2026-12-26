@@ -45,8 +45,9 @@ class MallGuidedSession {
   static Future<MallGuidedSession> begin(
     MallRecording recording,
     MallStore store,
-    MallDraftJournal journal,
-  ) async {
+    MallDraftJournal journal, {
+    String? draftId,
+  }) async {
     await _checkBase(
       store,
       recording.id,
@@ -56,7 +57,7 @@ class MallGuidedSession {
     );
     final entry = await journal.save(
       recording.journalSnapshot(),
-      draftId: MallRecording.newId(),
+      draftId: draftId ?? MallRecording.newId(),
       expectedDraftRevision: 0,
     );
     return MallGuidedSession._(recording, store, journal, entry);

@@ -23,6 +23,9 @@ typedef MallPointEntry = ({
   MallDoorDetails? door,
 });
 
+// Text only. Does not retain selected physical node, side, identity, floor or orientation.
+typedef MallPointWords = ({String name, String detail, String aliases});
+
 typedef MallLiftExitEntry = ({
   MallPointEntry point,
   String sign,
@@ -73,10 +76,12 @@ class MallPointDialog extends StatefulWidget {
     required this.nearbySignLabels,
     this.guidedDoorSide = false,
     this.liftExit,
+    this.previousWords,
   }) : assert(liftExit == null || kind == MallPointKind.start);
   final AppSettings settings;
   final MallPointKind kind;
   final bool guidedDoorSide;
+  final MallPointWords? previousWords;
   final MallLiftExitEvidence? liftExit;
   final List<MallNode> nodes;
   final List<MallShop> shops;
@@ -87,7 +92,9 @@ class MallPointDialog extends StatefulWidget {
 
 class _MallPointDialogState extends State<MallPointDialog> {
   final _form = GlobalKey<FormState>();
-  late final _name = TextEditingController(text: _suggestName());
+  late final _name = TextEditingController(
+    text: widget.previousWords?.name ?? _suggestName(),
+  );
   // A floor sign identifies a floor, not the exit landmark. Never turn it
   // into the name of the physical exit. Every suggestion stays editable;
   // actual pairing still requires the fresh photo and fixed sign below.
@@ -100,8 +107,12 @@ class _MallPointDialogState extends State<MallPointDialog> {
     return names.length == 1 ? names.single : null;
   }
 
-  final _detail = TextEditingController();
-  final _aliases = TextEditingController();
+  late final _detail = TextEditingController(
+    text: widget.previousWords?.detail,
+  );
+  late final _aliases = TextEditingController(
+    text: widget.previousWords?.aliases,
+  );
   late String _floorSign = widget.liftExit?.initialSign.trim() ?? '';
   bool _manualAttested = false;
   bool get _readsFloorSign =>
@@ -465,6 +476,16 @@ class _MallPointDialogState extends State<MallPointDialog> {
                       : null,
                 ),
             ],
+            if (widget.previousWords != null)
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  t(
+                    '已帶回上次輸入的文字。請按今次新相片重新核對位置。',
+                    'Previous text restored. Check the actual location against the new photo.',
+                  ),
+                ),
+              ),
             if (exit != null) ..._liftFields(exit),
           ],
         ),
