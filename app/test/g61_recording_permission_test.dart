@@ -71,7 +71,7 @@ void main() {
           await h.wait(find.text('店名'));
           await h.press(named ? '採用店名' : '稍後覆核');
           await h.press('直行');
-          await h.press('拍攝接近相片');
+          await h.press('拍攝到達前嘅畫面');
           h.ocr = ['測試店'];
           await h.press('拍攝目的地店門');
           await h.enter('目的地名稱', '測試店');

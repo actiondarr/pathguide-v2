@@ -204,6 +204,10 @@ String outdoorTrackLabel(OutdoorTrack track, bool english) =>
     ? (english
           ? 'Recorded GPS sections and covered landmarks retained. GPS gaps remain; any visual continuation requires independent verification.'
           : '已保留 GPS 路段及有蓋地標。GPS 缺口仍在，相機地標接續須獨立核對。')
+    : track.partiallyReplayable && track.manualGapConnections.isNotEmpty
+    ? (english
+          ? 'Recorded sections available. A companion walked one or more connections in the outbound direction only. Those notes give no GPS directions.'
+          : '已錄路段可用。同行者只確認過去程接駁。步行註記唔提供 GPS 方向。')
     : track.partiallyReplayable
     ? (english
           ? 'Recorded sections available. Gaps have no recorded directions; repair is optional.'

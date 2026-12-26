@@ -351,25 +351,50 @@ class _MallPageState extends State<MallPage> {
         );
         if (!mounted) return;
         if (published == null) {
-          final keep = await showDialog<bool>(context: context, builder: (dialog) =>
-            AlertDialog(scrollable:true, title: Text(t('呢份草稿係舊路網', 'Draft belongs to an earlier map')),
-              content: Text(t('草稿與目前路網不符，不能續錄或導航。可以保留原相片和記錄作唯讀副本，再從目前路網重新錄製。唔會自動合併。','This draft no longer matches the current map. It cannot be resumed or used for navigation. Keep the original photos and recording as a review-only copy, then record against the current map. Nothing is merged.')),
+          final keep = await showDialog<bool>(
+            context: context,
+            builder: (dialog) => AlertDialog(
+              scrollable: true,
+              title: Text(t('呢份草稿係舊路網', 'Draft belongs to an earlier map')),
+              content: Text(
+                t(
+                  '草稿與目前路網不符，不能續錄或導航。可以保留原相片和記錄作唯讀副本，再從目前路網重新錄製。唔會自動合併。',
+                  'This draft no longer matches the current map. It cannot be resumed or used for navigation. Keep the original photos and recording as a review-only copy, then record against the current map. Nothing is merged.',
+                ),
+              ),
               actions: [
-                TextButton(onPressed:()=>Navigator.pop(dialog,false), child:Text(t('保留現狀','Keep as is'))),
-                FilledButton(onPressed:()=>Navigator.pop(dialog,true), child:Text(t('保留唯讀副本，騰出草稿位置','Keep review copy and free draft slot'))),
-              ]));
+                TextButton(
+                  onPressed: () => Navigator.pop(dialog, false),
+                  child: Text(t('保留現狀', 'Keep as is')),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(dialog, true),
+                  child: Text(
+                    t('保留唯讀副本，騰出草稿位置', 'Keep review copy and free draft slot'),
+                  ),
+                ),
+              ],
+            ),
+          );
           if (keep == true) {
             try {
               await journal.keepForReview(entry);
             } on RouteStoreFailure catch (failure) {
               if (failure.problem != RouteProblem.capacity) rethrow;
               if (mounted) {
-                _notice = t('已達唯讀副本上限。原草稿與所有副本仍保留，未開始新錄製。',
-                'Review-copy limit reached. The original draft and all review copies are kept; no new recording started.');
+                _notice = t(
+                  '已達唯讀副本上限。原草稿與所有副本仍保留，未開始新錄製。',
+                  'Review-copy limit reached. The original draft and all review copies are kept; no new recording started.',
+                );
               }
               return;
             }
-            if (mounted) _notice = t('原草稿已保留作唯讀核對。可由目前路網重新補錄。','Original draft retained for review. Start a new recording from the current map.');
+            if (mounted) {
+              _notice = t(
+                '原草稿已保留作唯讀核對。可由目前路網重新補錄。',
+                'Original draft retained for review. Start a new recording from the current map.',
+              );
+            }
             return;
           }
           _notice = t(
@@ -510,25 +535,57 @@ class _MallPageState extends State<MallPage> {
     }
   }
 
-  Future<void> _inspectReviewCopy(MallDraftJournal journal,MallDraftEntry e) async {
+  Future<void> _inspectReviewCopy(
+    MallDraftJournal journal,
+    MallDraftEntry e,
+  ) async {
     if (_opening) return;
-    setState(()=>_opening=true);
+    setState(() => _opening = true);
     try {
       final copy = (await journal.readReviewCopy(e)).snapshot;
       if (!mounted) return;
-      await showDialog<void>(context:context,builder:(dialog)=>AlertDialog(scrollable:true,
-        title:Text(t('唯讀核對：${copy.name}','Review only: ${copy.name}')),
-        content: Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
-          Text(t('原第 ${copy.baseVersion} 版。樓層：${copy.floor.label}。草稿及 ${copy.views.length} 張已錄參照保留，未套用至目前路網。','Based on version ${copy.baseVersion}. Floor: ${copy.floor.label}. Draft and ${copy.views.length} recorded references retained, not applied to the current map.')),
-          if (copy.map case final map?) ...[
-            for(final shop in map.shops.values) Text(mallRepairShop(widget.settings,map,shop)),
-            for(final edge in map.segments.values) Text(mallRepairAnchor(widget.settings,map,edge.id)),
+      await showDialog<void>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          scrollable: true,
+          title: Text(t('唯讀核對：${copy.name}', 'Review only: ${copy.name}')),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                t(
+                  '原第 ${copy.baseVersion} 版。樓層：${copy.floor.label}。草稿及 ${copy.views.length} 張已錄參照保留，未套用至目前路網。',
+                  'Based on version ${copy.baseVersion}. Floor: ${copy.floor.label}. Draft and ${copy.views.length} recorded references retained, not applied to the current map.',
+                ),
+              ),
+              if (copy.map case final map?) ...[
+                for (final shop in map.shops.values)
+                  Text(mallRepairShop(widget.settings, map, shop)),
+                for (final edge in map.segments.values)
+                  Text(mallRepairAnchor(widget.settings, map, edge.id)),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: Text(t('返回', 'Back')),
+            ),
           ],
-        ]), actions:[TextButton(onPressed:()=>Navigator.pop(dialog),child:Text(t('返回','Back')))]));
+        ),
+      );
     } catch (_) {
-      if(mounted) setState(()=>_notice=t('唯讀副本未能核對。原記錄保留。','Could not verify the review copy. Its recording is retained.'));
+      if (mounted) {
+        setState(
+          () => _notice = t(
+            '唯讀副本未能核對。原記錄保留。',
+            'Could not verify the review copy. Its recording is retained.',
+          ),
+        );
+      }
     } finally {
-      if(mounted) setState(()=>_opening=false);
+      if (mounted) setState(() => _opening = false);
     }
   }
 
@@ -558,34 +615,41 @@ class _MallPageState extends State<MallPage> {
           ),
           for (final d in drafts)
             if (d.isArchived)
-              ListTile(leading:const Icon(Icons.history),
-                title:Text(t('唯讀草稿副本：${d.name}','Review-only draft: ${d.name}')),
-                subtitle:Text(t('唔會用嚟導航或發布。','Never used for navigation or publication.')),
-                onTap: _opening ? null : () => _inspectReviewCopy(journal,d))
-            else ListTile(
-              leading: const Icon(Icons.edit_location_alt_outlined),
-              title: Text(
-                t('繼續智能錄路草稿：${d.name}', 'Resume guided recording: ${d.name}'),
-              ),
-              subtitle: Text(
-                t(
-                  '未發布 · 需重新核對現場位置',
-                  'Unpublished · Verify physical position again',
+              ListTile(
+                leading: const Icon(Icons.history),
+                title: Text(
+                  t('唯讀草稿副本：${d.name}', 'Review-only draft: ${d.name}'),
                 ),
-              ),
-              trailing: IconButton(
-                tooltip: t(
-                  '放棄呢份錄路草稿：${d.name}',
-                  'Discard recording draft: ${d.name}',
+                subtitle: Text(
+                  t('唔會用嚟導航或發布。', 'Never used for navigation or publication.'),
                 ),
-                icon: const Icon(Icons.delete_outline),
-                onPressed: _opening
-                    ? null
-                    : () => _discardGuidedDraft(journal, d),
+                onTap: _opening ? null : () => _inspectReviewCopy(journal, d),
+              )
+            else
+              ListTile(
+                leading: const Icon(Icons.edit_location_alt_outlined),
+                title: Text(
+                  t('繼續智能錄路草稿：${d.name}', 'Resume guided recording: ${d.name}'),
+                ),
+                subtitle: Text(
+                  t(
+                    '未發布 · 需重新核對現場位置',
+                    'Unpublished · Verify physical position again',
+                  ),
+                ),
+                trailing: IconButton(
+                  tooltip: t(
+                    '放棄呢份錄路草稿：${d.name}',
+                    'Discard recording draft: ${d.name}',
+                  ),
+                  icon: const Icon(Icons.delete_outline),
+                  onPressed: _opening
+                      ? null
+                      : () => _discardGuidedDraft(journal, d),
+                ),
+                enabled: !_opening,
+                onTap: _opening ? null : () => _resumeGuided(store, journal, d),
               ),
-              enabled: !_opening,
-              onTap: _opening ? null : () => _resumeGuided(store, journal, d),
-            ),
         ],
       );
     },
@@ -899,7 +963,7 @@ class _MallPageState extends State<MallPage> {
                   'Unfinished recordings',
                 ),
               }
-            : t('商場導航', 'Mall navigation'),
+            : t('商場導航', 'Mall Navigation'),
       ),
     ),
     body: SafeArea(
@@ -1063,8 +1127,14 @@ class _MallPageState extends State<MallPage> {
               if (entries.isEmpty && !showHandoff)
                 Text(
                   widget.managementFocus == MallManagementFocus.drafts
-                      ? t('未有手動錄路草稿。智能錄路草稿另列。', 'No manual recording drafts. Guided drafts are listed separately.')
-                      : t('呢部手機未有商場路網。請同行者先錄一條商場路線，或返回揀戶外目的地。', 'No mall map on this phone. Ask a companion to record a mall route, or go back to choose an outdoor destination.'),
+                      ? t(
+                          '未有手動錄路草稿。智能錄路草稿另列。',
+                          'No manual recording drafts. Guided drafts are listed separately.',
+                        )
+                      : t(
+                          '呢部手機未有商場路網。請同行者先錄一條商場路線，或返回揀戶外目的地。',
+                          'No mall map on this phone. Ask a companion to record a mall route, or go back to choose an outdoor destination.',
+                        ),
                 ),
               for (final entry in entries)
                 ListTile(
@@ -1239,7 +1309,11 @@ class _MallManagementDetailsState extends State<_MallManagementDetails> {
                   'mall-repair-history-${saved.version}-${saved.revision}',
                 ),
                 current: saved,
-                onMutationLock:(v){if(mounted && v!=_historyLocked)setState(()=>_historyLocked=v);},
+                onMutationLock: (v) {
+                  if (mounted && v != _historyLocked) {
+                    setState(() => _historyLocked = v);
+                  }
+                },
                 settings: widget.settings,
                 store: widget.store,
                 onChanged: (updated) {
@@ -1297,7 +1371,9 @@ class _MallManagementDetailsState extends State<_MallManagementDetails> {
                 ),
               if (widget.openJournal != null)
                 FilledButton(
-                  onPressed: _opening || _historyLocked ? null : () => _extend(guided: true),
+                  onPressed: _opening || _historyLocked
+                      ? null
+                      : () => _extend(guided: true),
                   child: Text(t('智能補錄樓層', 'Guided floor extension')),
                 ),
               FilledButton(
@@ -1506,10 +1582,24 @@ Future<MallSavedMap?> _record(
           await showDialog<void>(
             context: context,
             builder: (ctx) => AlertDialog(
-              title: Text(mallText(settings,'未開始新錄製','New recording not started')),
-              content: Text(mallText(settings,'原有草稿或路網已改變。請返回錄路草稿核對；如舊草稿已不能續用，可先保留唯讀副本，再從目前路網開始。','The saved draft or map changed. Review recording drafts. If the original can no longer be resumed, keep it for review and start from the current map.')),
-              actions: [TextButton(onPressed:()=>Navigator.pop(ctx),child:Text(mallText(settings,'返回核對','Return to review')))],
-            ));
+              title: Text(
+                mallText(settings, '未開始新錄製', 'New recording not started'),
+              ),
+              content: Text(
+                mallText(
+                  settings,
+                  '原有草稿或路網已改變。請返回錄路草稿核對；如舊草稿已不能續用，可先保留唯讀副本，再從目前路網開始。',
+                  'The saved draft or map changed. Review recording drafts. If the original can no longer be resumed, keep it for review and start from the current map.',
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: Text(mallText(settings, '返回核對', 'Return to review')),
+                ),
+              ],
+            ),
+          );
           return null;
         }
         // Keep the entered names in memory; failure may follow a committed
@@ -1766,7 +1856,9 @@ class _MallSearchPage extends StatefulWidget {
 
 class _MallSearchPageState extends State<_MallSearchPage> {
   late MallSavedMap _saved = widget.initial;
-  bool _guidedExtending = false, _historyLocked = false, _passageChanging = false;
+  bool _guidedExtending = false,
+      _historyLocked = false,
+      _passageChanging = false;
   bool get _managementBusy => _historyLocked || _passageChanging;
   late String? _shop = widget.initialPlan?.shopId ?? widget.preferredShopId;
   String? _deliberateStart;
@@ -2124,25 +2216,34 @@ class _MallSearchPageState extends State<_MallSearchPage> {
       final newest = await widget.store.readCurrent(_saved.map.id);
       if (!mounted) return;
       final shop = newest.map.shops[chosen];
-      final reachable = shop != null && newest.map.startingApproaches.any(
-        (start) => newest.map.route(start, chosen) != null);
+      final reachable =
+          shop != null &&
+          newest.map.startingApproaches.any(
+            (start) => newest.map.route(start, chosen) != null,
+          );
       setState(() {
         _saved = newest;
         _mapUnavailable = false;
         _shop = reachable ? chosen : null;
         _familiarNotice = reachable
-            ? t('已保留目的地：${shop.name}。請重新核對你嘅位置。',
-                'Destination kept: ${shop.name}. Check your current position again.')
-            : t('原先店舖已無可核實路線。請重新選擇目的地。',
-                'No verified route to your previous shop. Choose another destination.');
+            ? t(
+                '已保留目的地：${shop.name}。請重新核對你嘅位置。',
+                'Destination kept: ${shop.name}. Check your current position again.',
+              )
+            : t(
+                '原先店舖已無可核實路線。請重新選擇目的地。',
+                'No verified route to your previous shop. Choose another destination.',
+              );
       });
     } catch (_) {
       if (mounted) {
         setState(() {
-        _mapUnavailable = true;
-        _familiarNotice = t('未能核對現有商場路網。請返回商場列表再試。',
-            'Cannot verify this mall map. Return to the mall list and retry.');
-      });
+          _mapUnavailable = true;
+          _familiarNotice = t(
+            '未能核對現有商場路網。請返回商場列表再試。',
+            'Cannot verify this mall map. Return to the mall list and retry.',
+          );
+        });
       }
     } finally {
       if (mounted) setState(() => _checkingMap = false);
@@ -2191,7 +2292,13 @@ class _MallSearchPageState extends State<_MallSearchPage> {
         ],
       ),
     );
-    if (!mounted || confirmed != true || _managementBusy || _checkingMap || _mapUnavailable) return;
+    if (!mounted ||
+        confirmed != true ||
+        _managementBusy ||
+        _checkingMap ||
+        _mapUnavailable) {
+      return;
+    }
     setState(() => _passageChanging = true);
     try {
       _update(
@@ -2209,16 +2316,20 @@ class _MallSearchPageState extends State<_MallSearchPage> {
         _update(actual);
         setState(() {
           _shop = _deliberateStart = _start = null;
-          _familiarNotice = t('已重新讀取路網。請先核對路段狀態，再選擇起點。',
-            'Map reloaded. Review the passage status before choosing a start.');
+          _familiarNotice = t(
+            '已重新讀取路網。請先核對路段狀態，再選擇起點。',
+            'Map reloaded. Review the passage status before choosing a start.',
+          );
         });
       } catch (_) {
         if (!mounted) return;
         setState(() {
           _mapUnavailable = true;
           _shop = _deliberateStart = _start = null;
-          _familiarNotice = t('未能核對封路設定。未開始導航。請返回商場列表再試。',
-            'Cannot verify the passage status. Navigation has not started. Return to the mall list and retry.');
+          _familiarNotice = t(
+            '未能核對封路設定。未開始導航。請返回商場列表再試。',
+            'Cannot verify the passage status. Navigation has not started. Return to the mall list and retry.',
+          );
         });
       }
     } finally {
@@ -2396,7 +2507,8 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                     ),
                     if (starts.length > 1)
                       TextButton(
-                        onPressed: _managementBusy || _checkingMap || _mapUnavailable
+                        onPressed:
+                            _managementBusy || _checkingMap || _mapUnavailable
                             ? null
                             : () {
                                 setState(() => _changingStart = true);
@@ -2549,7 +2661,11 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                   'mall-repair-history-${_saved.version}-${_saved.revision}',
                 ),
                 current: _saved,
-                onMutationLock:(v){if(mounted && v!=_historyLocked)setState(()=>_historyLocked=v);},
+                onMutationLock: (v) {
+                  if (mounted && v != _historyLocked) {
+                    setState(() => _historyLocked = v);
+                  }
+                },
                 settings: widget.settings,
                 store: widget.store,
                 onChanged: (updated) => _update(updated),
@@ -2625,7 +2741,9 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                               )
                             : t('已開放，核實後標為封閉', 'Open. Verify before closing.'),
                       ),
-                      onTap: _managementBusy ? null : () => _managePassage(segment),
+                      onTap: _managementBusy
+                          ? null
+                          : () => _managePassage(segment),
                     ),
                 ],
               ),

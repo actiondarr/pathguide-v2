@@ -9,6 +9,8 @@ import 'dart:convert';
 
 import '../ui/guide_live_question.dart';
 import '../ui/guide_scene_action.dart';
+import '../ui/guide_scene_copy.dart';
+import '../scene/scene_backend.dart' show SceneBackend;
 import '../ui/app_theme.dart';
 import '../ui/guide_design.dart';
 import '../ui/guide_recognition_settings.dart';
@@ -50,6 +52,11 @@ import 'navigation_camera_preview.dart';
 import '../vision/result_summary.dart';
 import 'destination_store.dart';
 import 'destination_input.dart';
+import 'destination_widgets.dart';
+
+import 'package:flutter/semantics.dart';
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
+
 import 'navigation_controller.dart';
 import 'navigation_models.dart';
 import 'navigation_help.dart';
@@ -72,6 +79,7 @@ class NavigationPage extends StatefulWidget {
     this.chooseIndoor,
     this.onIndoor,
     this.visionFactory,
+    this.sceneBackend,
     this.speechSuspended = false,
     this.onBack,
     this.onRecordedRoutes,
@@ -101,6 +109,7 @@ class NavigationPage extends StatefulWidget {
   final Widget Function(WalkingRoute?, Place?)? mapBuilder;
   final ValueChanged<bool>? onTaskChanged;
   final VisionSource Function()? visionFactory;
+  final SceneBackend? sceneBackend;
   final bool speechSuspended;
   @override
   State<NavigationPage> createState() => _NavigationPageState();
@@ -127,6 +136,44 @@ class _NavigationPageState extends State<NavigationPage>
       );
   late final _feedback = FeedbackTrace(widget.settings, 'outdoorNavigation');
   final _query = TextEditingController();
+  final _destinationScroll = ScrollController();
+  bool _previouslySelected = false;
+  final _resultFocus = FocusNode(debugLabel: 'Destination search results');
+  final _resultHeading = GlobalKey();
+  bool _submittedSearch = false;
+  void _focusSearchResult(int ticket) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !_foreground ||
+          _searchTicket != ticket ||
+          _nav.hasTask ||
+          _nav.destination != null ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      final heading = _resultHeading.currentContext;
+      if (heading == null || !_resultFocus.canRequestFocus) return;
+      _resultFocus.requestFocus();
+      // If the heading is already visible, do not hide the query above it.
+      final target = heading.findRenderObject();
+      if (target is RenderBox) {
+        final RenderObject? viewport = RenderAbstractViewport.maybeOf(target);
+        if (viewport is RenderBox) {
+          final top = target.localToGlobal(Offset.zero, ancestor: viewport).dy;
+          if (top < 0 || top + target.size.height > viewport.size.height) {
+            Scrollable.ensureVisible(heading, alignment: 0.08);
+          }
+        }
+      }
+      if (MediaQuery.accessibleNavigationOf(context)) {
+        heading.findRenderObject()?.sendSemanticsEvent(
+          const FocusSemanticEvent(),
+        );
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   int _outputGeneration = 0, _voiceGeneration = 0, _lastAnnouncement = 0;
   int _backendGeneration = 0;
   Place? _announcedTrip;
@@ -691,13 +738,17 @@ class _NavigationPageState extends State<NavigationPage>
     if (camera == null) return;
     unawaited(
       _recognition.setRunning(
-        camera.running && _recognize && !_blocked && _nav.walkingTask,
+        camera.running &&
+            _recognize &&
+            !_blocked &&
+            (_nav.walkingTask || _stationaryScene),
       ),
     );
     setState(() {});
   }
 
   bool get _canManuallyCheckGate =>
+      !_stationaryScene &&
       _target != null &&
       _gate != null &&
       _nav.hasTask &&
@@ -861,6 +912,7 @@ class _NavigationPageState extends State<NavigationPage>
         minSpeakScore: widget.settings.speakThreshold,
       ),
     )..addListener(_visionChanged);
+    _previouslySelected = _nav.destination != null;
     _nav.addListener(_changed);
     widget.settings.addListener(_settingsChanged);
     _syncRecognition();
@@ -950,6 +1002,10 @@ class _NavigationPageState extends State<NavigationPage>
       widget.speechSuspended;
   void _syncRecognition() {
     unawaited(_voiceOutput.suspend(_blocked));
+    if (_stationaryScene && !_blocked && _nav.hasTask && _recognize) {
+      // Do not acquire a different camera or restart a detector here.
+      return;
+    }
     final running =
         _recognize &&
         !_blocked &&
@@ -995,6 +1051,26 @@ class _NavigationPageState extends State<NavigationPage>
 
   void _changed() {
     if (!mounted) return;
+    final selected = _nav.destination != null;
+    if (_previouslySelected && !selected && !widget.returnNavigation) {
+      // The old preview may have been scrolled down to its final controls.
+      // Return to the destination chooser, but never jump over a new lookup.
+      final ticket = _searchTicket;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            !_foreground ||
+            ticket != _searchTicket ||
+            _submittedSearch ||
+            _nav.destination != null ||
+            _nav.hasTask ||
+            ModalRoute.of(context)?.isCurrent != true ||
+            !_destinationScroll.hasClients) {
+          return;
+        }
+        _destinationScroll.jumpTo(_destinationScroll.position.minScrollExtent);
+      });
+    }
+    _previouslySelected = selected;
     if (!_nav.hasTask || !identical(_announcedTrip, _nav.destination)) {
       _announcedTrip = null;
     }
@@ -1004,7 +1080,10 @@ class _NavigationPageState extends State<NavigationPage>
       _gate = null;
       _via = null;
     }
-    if (_nav.destination != null) _shops = const [];
+    if (_nav.destination != null) {
+      _shops = const [];
+      _submittedSearch = false;
+    }
     if (!identical(_nav.destination, _plannedFor)) {
       _plannedFor = null;
       _indoor = null;
@@ -1103,6 +1182,16 @@ class _NavigationPageState extends State<NavigationPage>
       _feedback.submitted(text, voiceOver: voiceOver);
     }
 
+    // A completed search already has a visible live result message on
+    // systems without announce support. Do not also send an unsupported
+    // system announcement or speak over that result with app TTS.
+    if (_submittedSearch &&
+        !_nav.hasTask &&
+        _nav.destination == null &&
+        text == _nav.announcement &&
+        context.needsLiveRegion) {
+      return;
+    }
     if (!start) text = context.tr(text);
     try {
       if (MediaQuery.accessibleNavigationOf(context)) {
@@ -1705,7 +1794,9 @@ class _NavigationPageState extends State<NavigationPage>
     unawaited(_speech.cancel());
     _speech.dispose();
     _query.dispose();
+    _destinationScroll.dispose();
     _recoveryFocus.dispose();
+    _resultFocus.dispose();
     super.dispose();
   }
 
@@ -1896,21 +1987,30 @@ class _NavigationPageState extends State<NavigationPage>
           .where((key) => !favorites.contains(key))
           .toList(),
     );
-    Widget outdoor(SavedDestination destination, bool favorite) =>
-        GuideRoundAction(
-          icon: favorite ? Icons.star_outline : Icons.history,
-          label: destination.label,
-          onPressed: _destinationTap(() => _nav.selectSaved(destination)),
-        );
-    Widget linked(MallDestination destination, bool favorite) =>
-        GuideRoundAction(
-          icon: favorite ? Icons.star_outline : Icons.storefront_outlined,
-          label: destination.label,
-          onPressed: _destinationTap(() => _selectLinkedSaved(destination)),
-        );
-    return GuideShortcutBar(
+    DestinationShortcut outdoor(SavedDestination d, bool favourite) => (
+      name: d.label,
+      kind: _text('地圖地點，重新規劃戶外路線', 'Map place; plan an outdoor route again'),
+      favourite: favourite,
+      select: _destinationTap(() => _nav.selectSaved(d)),
+    );
+    DestinationShortcut linked(MallDestination d, bool favourite) => (
+      name: d.label,
+      kind: _text(
+        '已錄店舖，先核對商場和入口',
+        'Recorded shop; check the mall and entrance',
+      ),
+      favourite: favourite,
+      select: _destinationTap(() => _selectLinkedSaved(d)),
+    );
+    return DestinationShortcuts(
       title: _text('收藏及最近目的地', 'Favourites and recent destinations'),
       moreLabel: _text('更多目的地', 'More destinations'),
+      recentLabel: _text('最近使用', 'Recent'),
+      favouriteLabel: _text('收藏', 'Favourite'),
+      emptyLabel: _text(
+        '未有收藏或最近目的地。',
+        'No favourites or recent destinations yet.',
+      ),
       onMore: _showSavedDestinations,
       items: [
         for (final item in saved.where(_nav.favorites.contains))
@@ -1926,9 +2026,11 @@ class _NavigationPageState extends State<NavigationPage>
   Future<void> _search(String text) async {
     FocusManager.instance.primaryFocus?.unfocus();
     if (_choosing || _nav.hasTask) return;
+    if (text.trim().isEmpty) return;
     final input = DestinationInput.parse(text);
     final ticket = ++_searchTicket;
     setState(() {
+      _submittedSearch = true;
       _shops = const [];
       _shopSearchNotice = null;
       _linkNotice = null;
@@ -1945,7 +2047,7 @@ class _NavigationPageState extends State<NavigationPage>
               'This map provider requires a place. Paste its address or name to search.',
             ),
           );
-          return;
+          break;
         }
         final lat = coordinate.latitude.toStringAsFixed(6);
         final lng = coordinate.longitude.toStringAsFixed(6);
@@ -1980,6 +2082,10 @@ class _NavigationPageState extends State<NavigationPage>
             'This link does not supply a verifiable destination. Paste the address or name.',
           ),
         });
+    }
+    if (mounted && ticket == _searchTicket && _nav.destination == null) {
+      setState(() {});
+      _focusSearchResult(ticket);
     }
   }
 
@@ -2071,13 +2177,30 @@ class _NavigationPageState extends State<NavigationPage>
   }
 
   Future<void> _retryGuidance() async {
-    if (mounted && _foreground) {
+    if (mounted && _foreground && !_stationaryScene) {
       setState(() => _linkNotice = null);
       await _nav.start();
     }
   }
 
   bool _allowSceneObjectSpeech = true;
+  bool _stationaryScene = false;
+  void _setStationaryScene(bool holding) {
+    if (!mounted || _stationaryScene == holding) return;
+    _stationaryScene = holding;
+    if (holding) {
+      // Keep only the currently borrowed camera alive. pause() immediately
+      // invalidates the old route generation and gateway GPS witnesses.
+      _guideAnswer = null;
+      unawaited(_pause());
+    } else {
+      // Do not call start() here: existing Continue checks fresh GPS first.
+      _syncRecognition();
+      focusGuidanceRecovery(_recoveryFocus);
+      setState(() {});
+    }
+  }
+
   GuideSceneInput? get _guideSceneInput {
     final camera = _walkingCamera;
     if (camera != null) {
@@ -2134,7 +2257,9 @@ class _NavigationPageState extends State<NavigationPage>
         nav.state == NavigationState.locationPoor;
     final nearby = nav.state == NavigationState.nearby;
     final guiding = nav.state == NavigationState.navigating && nav.hasDirection;
-    final instruction = guiding
+    final instruction = _stationaryScene
+        ? guideSceneHoldMessage(widget.settings.language == AppLanguage.english)
+        : guiding
         ? nav.progress!.turnPrompt ?? nav.progress!.instruction
         : nav.message;
     final camera = _walkingCamera;
@@ -2166,7 +2291,7 @@ class _NavigationPageState extends State<NavigationPage>
       textAlign: TextAlign.center,
     );
     final result = _recognition.ready ? _recognition.frame : null;
-    final taskActive = nav.walkingTask && !_blocked;
+    final taskActive = (nav.walkingTask || _stationaryScene) && !_blocked;
     final cameraStarting =
         camera != null &&
         [
@@ -2310,6 +2435,16 @@ class _NavigationPageState extends State<NavigationPage>
           location,
           if (_linkNotice != null)
             Semantics(liveRegion: true, child: Text(_linkNotice!)),
+          if (_familiarAvailable &&
+              _nav.walkingTask &&
+              !_crossing &&
+              _nav.familiarRecorder == null)
+            Text(
+              _text(
+                '想保留今次路線？喺「更多操作」揀「記住今次熟路」。',
+                'To keep this walk, open More actions and choose Remember this walk.',
+              ),
+            ),
           if (_nav.familiarRecorder case final recorder?)
             Semantics(
               liveRegion: true,
@@ -2366,6 +2501,8 @@ class _NavigationPageState extends State<NavigationPage>
       scene: GuideSceneAction(
         onCameraStage: true,
         input: _guideSceneInput,
+        backend: widget.sceneBackend,
+        onStationaryChanged: _setStationaryScene,
         cameraPermissionDenied: guidePermissionFailure(
           _recognition.failureNotice ?? '',
         ),
@@ -2374,7 +2511,7 @@ class _NavigationPageState extends State<NavigationPage>
         taskCurrent: () =>
             mounted &&
             _foreground &&
-            _nav.walkingTask &&
+            (_nav.walkingTask || _stationaryScene && _nav.hasTask) &&
             !_crossing &&
             !_blocked,
         allowObjects: (allow) {
@@ -2418,7 +2555,7 @@ class _NavigationPageState extends State<NavigationPage>
                     : '暫停導航',
               ),
               tone: recovery ? GuideTone.yellow : GuideTone.blue,
-              onPressed: nav.busy || _crossing
+              onPressed: nav.busy || _crossing || _stationaryScene
                   ? null
                   : recovery
                   ? _retryGuidance
@@ -2474,49 +2611,14 @@ class _NavigationPageState extends State<NavigationPage>
               ),
             ),
           ),
-          ListenableBuilder(
-            listenable: _nav,
-            builder: (_, _) => _currentArrival != null
-                ? OutlinedButton(
-                    onPressed: () {
-                      Navigator.pop(sheetContext);
-                      _pause();
-                    },
-                    child: Text(_text('暫停導航', 'Pause navigation')),
-                  )
-                : const SizedBox.shrink(),
-          ),
-          ListenableBuilder(
-            listenable: widget.settings,
-            builder: (_, _) => WalkingRecognitionControls(
-              session: _recognition,
-              settings: widget.settings,
-              enabled: _recognize,
-              onChanged: (_) => _syncRecognition(),
-            ),
-          ),
-          ListenableBuilder(
-            listenable: _nav,
-            builder: (_, _) => _ordinaryFinish && _currentArrival == null
-                ? OutlinedButton(
-                    onPressed: () {
-                      if (!_ordinaryFinish || _currentArrival != null) return;
-                      Navigator.pop(sheetContext);
-                      unawaited(_end(manualTransfer: true));
-                    },
-                    child: Text(
-                      _text(
-                        '我已到商場入口，手動揀路線',
-                        'I am at the mall entrance: choose a recorded route',
-                      ),
-                    ),
-                  )
-                : const SizedBox.shrink(),
-          ),
-          NavigationDetailControl(settings: widget.settings),
-          if (widget.settings.feedbackEnabled)
-            CaptureFeedbackButton(trace: _feedback),
           if (_familiarAvailable && !_crossing) ...[
+            Semantics(
+              header: true,
+              child: Text(
+                _text('熟悉路線工具', 'Familiar route tools'),
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
             if (_nav.familiarRecorder == null)
               _button(
                 _text('記住今次熟路', 'Remember this walk'),
@@ -2572,6 +2674,48 @@ class _NavigationPageState extends State<NavigationPage>
               }),
             ],
           ],
+          ListenableBuilder(
+            listenable: _nav,
+            builder: (_, _) => _currentArrival != null
+                ? OutlinedButton(
+                    onPressed: () {
+                      Navigator.pop(sheetContext);
+                      _pause();
+                    },
+                    child: Text(_text('暫停導航', 'Pause navigation')),
+                  )
+                : const SizedBox.shrink(),
+          ),
+          ListenableBuilder(
+            listenable: widget.settings,
+            builder: (_, _) => WalkingRecognitionControls(
+              session: _recognition,
+              settings: widget.settings,
+              enabled: _recognize,
+              onChanged: (_) => _syncRecognition(),
+            ),
+          ),
+          ListenableBuilder(
+            listenable: _nav,
+            builder: (_, _) => _ordinaryFinish && _currentArrival == null
+                ? OutlinedButton(
+                    onPressed: () {
+                      if (!_ordinaryFinish || _currentArrival != null) return;
+                      Navigator.pop(sheetContext);
+                      unawaited(_end(manualTransfer: true));
+                    },
+                    child: Text(
+                      _text(
+                        '我已到商場入口，手動揀路線',
+                        'I am at the mall entrance: choose a recorded route',
+                      ),
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
+          NavigationDetailControl(settings: widget.settings),
+          if (widget.settings.feedbackEnabled)
+            CaptureFeedbackButton(trace: _feedback),
           if (_walkingCamera case final camera? when !camera.running) ...[
             if (mallCameraStatus(widget.settings, camera.status)
                 case final status?)
@@ -2633,10 +2777,10 @@ class _NavigationPageState extends State<NavigationPage>
       child: Column(
         children: [
           Expanded(
-            child: ListView(
+            child: DestinationScroll(
               key: const ValueKey('navigation-home'),
-              padding: const EdgeInsets.all(20),
-              children: [
+              controller: _destinationScroll,
+              header: [
                 if (widget.onBack != null)
                   Align(
                     alignment: Alignment.centerLeft,
@@ -2656,96 +2800,159 @@ class _NavigationPageState extends State<NavigationPage>
                             '繼續去戶外目的地',
                             'Continue to the outdoor destination',
                           )
-                        : _text('搜尋目的地', 'Search for a destination'),
-                    style: Theme.of(context).textTheme.headlineMedium,
+                        : _text('搜尋目的地', 'Search Destination'),
+                    style:
+                        MediaQuery.sizeOf(context).width < 375 &&
+                            MediaQuery.textScalerOf(context).scale(16) > 20
+                        ? Theme.of(context).textTheme.titleLarge
+                        : Theme.of(context).textTheme.headlineMedium,
                   ),
                 ),
-                Text(
-                  _text(
-                    '地圖步行路線：樓梯、升降機及入口未經實地核實。',
-                    'Map walking routes: stairs, lifts and entrances are not field verified.',
-                  ),
-                ),
-                if (_familiarAvailable)
-                  Text(
-                    _text(
-                      '選擇已錄店舖或地圖地點；戶外路線重新規劃。',
-                      'Choose a recorded shop or a map place; outdoor routes are recalculated.',
-                    ),
-                  ),
-                if (nav.searchService.provider == MapProvider.google)
-                  const AppText('Google Maps 步行路線仍屬測試功能，可能缺少行人路或步行通道資料。'),
-                TextButton(
-                  onPressed: _privacy,
-                  child: const AppText('導航服務及私隱說明'),
-                ),
-                if (_linkNotice != null)
-                  Semantics(liveRegion: true, child: Text(_linkNotice!)),
-                if (place == null && _shopSearchNotice != null)
-                  Semantics(liveRegion: true, child: Text(_shopSearchNotice!)),
-                if (_choosing)
-                  Semantics(
-                    liveRegion: true,
-                    child: Text(
-                      _text('正核對入口路線。', 'Checking routes to entrances.'),
-                    ),
-                  ),
-                if (_target == null || !nav.canConfirmEntrance)
-                  AppText(nav.message),
-                if (_speechStatus != null) AppText(_speechStatus!),
-                if (nav.busy) const LinearProgressIndicator(),
-                // Prefer familiar destinations before asking the user to
-                // enter a new destination. Keep this in the ListView's
-                // natural visual and screen-reader traversal order.
-                if (place == null && !widget.returnNavigation)
-                  _savedShortcuts(),
-                if (widget.returnNavigation &&
-                    place == null &&
-                    !nav.busy &&
-                    widget.initialDestination != null)
-                  _button(
-                    _text('重新取得返程路線', 'Retry return route'),
-                    () => nav.select(widget.initialDestination!),
-                    primary: true,
-                  ),
-                if (place == null && !hasTask && !widget.returnNavigation) ...[
-                  TextField(
-                    controller: _query,
-                    enabled: _canChooseDestination,
-                    decoration: InputDecoration(
-                      labelText: _text(
-                        '輸入地點或已錄店舖',
-                        'Enter a place or recorded shop',
+                const SizedBox(height: 12),
+                // The field and focus target must share a mounted child: at
+                // 2× type a lazy ListView might never create the heading it
+                // is trying to bring into view. Result rows below stay lazy.
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // Show known destinations before entry only. A submitted
+                    // query replaces that space with results instead of pushing
+                    // the matches below the fold.
+                    if (place == null &&
+                        !widget.returnNavigation &&
+                        !_submittedSearch)
+                      _savedShortcuts(),
+                    if ((place != null || widget.returnNavigation) &&
+                        (_target == null || !nav.canConfirmEntrance))
+                      AppText(nav.message),
+                    if (place != null && _linkNotice != null)
+                      Semantics(liveRegion: true, child: Text(_linkNotice!)),
+                    if (place != null && nav.busy)
+                      const LinearProgressIndicator(),
+                    if (widget.returnNavigation &&
+                        place == null &&
+                        !nav.busy &&
+                        widget.initialDestination != null)
+                      _button(
+                        _text('重新取得返程路線', 'Retry return route'),
+                        () => nav.select(widget.initialDestination!),
+                        primary: true,
                       ),
-                      hintText: _text(
-                        '輸入地點、地址、已錄店名或貼上地圖連結',
-                        'Enter a place, address, recorded shop or paste a map link',
+                    if (place == null &&
+                        !hasTask &&
+                        !widget.returnNavigation) ...[
+                      TextField(
+                        controller: _query,
+                        enabled: _canChooseDestination,
+                        decoration: InputDecoration(
+                          filled: true,
+                          fillColor: AppColors.surface,
+                          prefixIcon: const Icon(Icons.search_rounded),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          labelText: _text(
+                            '輸入地點或已錄店舖',
+                            'Enter a place or recorded shop',
+                          ),
+                          hintText: _text(
+                            '輸入地點、地址、已錄店名或貼上地圖連結',
+                            'Enter a place, address, recorded shop or paste a map link',
+                          ),
+                        ),
+                        textInputAction: TextInputAction.search,
+                        onSubmitted: _search,
                       ),
-                    ),
-                    textInputAction: TextInputAction.search,
-                    onSubmitted: _search,
-                  ),
-                  _button(
-                    '搜尋',
-                    _canChooseDestination ? () => _search(_query.text) : null,
-                    primary: true,
-                  ),
-                  if (nav.busy) _button('取消查詢', () => nav.end()),
-                  _button(
-                    _listening ? '取消收音' : '講出目的地',
-                    nav.busy
-                        ? null
-                        : _listening
-                        ? () async {
-                            ++_voiceGeneration;
-                            await _speech.cancel();
-                            if (mounted) setState(() => _listening = false);
-                            _syncRecognition();
+                      const SizedBox(height: 10),
+                      LayoutBuilder(
+                        builder: (ctx, box) {
+                          final search = FilledButton(
+                            onPressed: _canChooseDestination
+                                ? () => _search(_query.text)
+                                : null,
+                            child: const AppText('搜尋'),
+                          );
+                          final voice = OutlinedButton.icon(
+                            icon: Icon(
+                              _listening ? Icons.stop : Icons.mic_none,
+                            ),
+                            onPressed: nav.busy
+                                ? null
+                                : _listening
+                                ? () async {
+                                    ++_voiceGeneration;
+                                    await _speech.cancel();
+                                    if (mounted) {
+                                      setState(() => _listening = false);
+                                    }
+                                    _syncRecognition();
+                                  }
+                                : _voice,
+                            label: AppText(_listening ? '取消收音' : '講出目的地'),
+                          );
+                          if (MediaQuery.textScalerOf(ctx).scale(16) > 20 ||
+                              box.maxWidth < 300) {
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                search,
+                                const SizedBox(height: 6),
+                                voice,
+                              ],
+                            );
                           }
-                        : _voice,
-                  ),
-                  if (nav.searchService.provider == MapProvider.google)
-                    const AppText('搜尋資料：Google Maps'),
+                          return Row(
+                            children: [
+                              Expanded(child: search),
+                              const SizedBox(width: 8),
+                              Expanded(child: voice),
+                            ],
+                          );
+                        },
+                      ),
+                      if (nav.busy) ...[
+                        const LinearProgressIndicator(),
+                        _button('取消查詢', () {
+                          ++_searchTicket;
+                          setState(() {
+                            _submittedSearch = false;
+                            _shops = const [];
+                            _shopSearchNotice = null;
+                          });
+                          nav.end();
+                        }),
+                      ],
+                      if (_listening && _speechStatus != null)
+                        AppText(_speechStatus!),
+                      if (_submittedSearch && !nav.busy) ...[
+                        const SizedBox(height: 16),
+                        Focus(
+                          key: const ValueKey('destination-results-focus'),
+                          focusNode: _resultFocus,
+                          child: Semantics(
+                            key: _resultHeading,
+                            header: true,
+                            container: true,
+                            child: Text(
+                              _text('搜尋結果', 'Search results'),
+                              key: const ValueKey('destination-results'),
+                              style: Theme.of(context).textTheme.titleLarge,
+                            ),
+                          ),
+                        ),
+                        // The focal heading is separate from the count so moving
+                        // the screen-reader cursor does not repeat the count.
+                        Semantics(
+                          liveRegion: context.needsLiveRegion,
+                          child: AppText(nav.message),
+                        ),
+                      ],
+                    ],
+                  ],
+                ),
+              ],
+              rows: [
+                if (place == null && !hasTask && !widget.returnNavigation) ...[
                   if (_shops.isNotEmpty)
                     Semantics(
                       header: true,
@@ -2755,15 +2962,18 @@ class _NavigationPageState extends State<NavigationPage>
                       ),
                     ),
                   for (final target in _shops)
-                    ListTile(
-                      title: Text(target.label),
-                      subtitle: Text(_shopCoverage(target)),
-                      enabled: target.map.gates.isNotEmpty,
-                      onTap: target.map.gates.isEmpty
-                          ? null
-                          : _destinationTap(() => _chooseShop(target)),
+                    Card(
+                      child: ListTile(
+                        title: Text(target.label),
+                        subtitle: Text(_shopCoverage(target)),
+                        enabled: target.map.gates.isNotEmpty,
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: target.map.gates.isEmpty
+                            ? null
+                            : _destinationTap(() => _chooseShop(target)),
+                      ),
                     ),
-                  if (nav.results.isNotEmpty)
+                  if (nav.results.isNotEmpty && _submittedSearch)
                     Semantics(
                       header: true,
                       child: Text(
@@ -2771,17 +2981,91 @@ class _NavigationPageState extends State<NavigationPage>
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
                     ),
-                  for (final result in nav.results)
-                    ListTile(
-                      title: Text(result.name),
-                      subtitle: Text(
-                        [
-                          result.address,
-                          _text('戶外步行', 'Outdoor walking'),
-                        ].where((part) => part.isNotEmpty).join(' · '),
+                  if (_submittedSearch)
+                    for (final result in nav.results)
+                      Card(
+                        color: AppColors.surfaceRaised,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                          side: const BorderSide(color: AppColors.primary),
+                        ),
+                        child: ListTile(
+                          title: Text(
+                            result.name,
+                            style: Theme.of(context).textTheme.titleLarge,
+                          ),
+                          subtitle: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                result.address.isNotEmpty
+                                    ? result.address
+                                    : _text(
+                                        '未提供地址。請先核對地點。',
+                                        'No address provided. Check the place before starting.',
+                                      ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                _text('選擇及核對路線', 'Select and review route'),
+                                style: const TextStyle(
+                                  color: AppColors.primary,
+                                ),
+                              ),
+                            ],
+                          ),
+                          trailing: const Icon(Icons.chevron_right),
+                          onTap: _destinationTap(() => nav.select(result)),
+                        ),
                       ),
-                      onTap: _destinationTap(() => nav.select(result)),
+                  if (_shopSearchNotice != null)
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(_shopSearchNotice!),
                     ),
+                  if (_linkNotice != null)
+                    Semantics(liveRegion: true, child: Text(_linkNotice!)),
+                  if (_choosing)
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        _text('正核對入口路線。', 'Checking routes to entrances.'),
+                      ),
+                    ),
+                  if (!_submittedSearch && nav.message != '搜尋香港目的地，或選取此手機收藏。')
+                    AppText(nav.message),
+                  if (!_listening && _speechStatus != null)
+                    AppText(_speechStatus!),
+                  if (_submittedSearch)
+                    TextButton.icon(
+                      onPressed: _showSavedDestinations,
+                      icon: const Icon(Icons.star_border),
+                      label: Text(
+                        _text('收藏及最近目的地', 'Favourites and recent destinations'),
+                      ),
+                    ),
+                ],
+                if (nav.searchService.provider == MapProvider.google) ...[
+                  const AppText('搜尋資料：Google Maps'),
+                  const AppText('Google Maps 步行路線仍屬測試功能，可能缺少行人路或步行通道資料。'),
+                ],
+                if (place == null) ...[
+                  const SizedBox(height: 12),
+                  const Divider(),
+                  Text(
+                    _text(
+                      '戶外路線重新規劃，未經實地核對。',
+                      'Outdoor routes are recalculated, not field verified.',
+                    ),
+                  ),
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: TextButton.icon(
+                      icon: const Icon(Icons.info_outline),
+                      onPressed: _privacy,
+                      label: const AppText('導航服務及私隱說明'),
+                    ),
+                  ),
                 ],
                 if (place != null) ...[
                   Semantics(
@@ -2792,6 +3076,10 @@ class _NavigationPageState extends State<NavigationPage>
                     ),
                   ),
                   Text(place.address),
+                  TextButton(
+                    onPressed: _privacy,
+                    child: const AppText('導航服務及私隱說明'),
+                  ),
                   // Once selected, keep the review focused on this exact
                   // destination. The existing modification action returns to
                   // the search page; route cancellation remains available.
@@ -2950,14 +3238,22 @@ class _NavigationPageState extends State<NavigationPage>
                             },
                     ),
                   if (!hasTask && !widget.returnNavigation)
-                    _button('修改目的地', () => nav.end()),
+                    _button('修改目的地', () {
+                      ++_searchTicket;
+                      setState(() {
+                        _submittedSearch = false;
+                        _shops = const [];
+                        _shopSearchNotice = null;
+                      });
+                      nav.end();
+                    }),
                 ],
                 if (place == null && widget.onRecordedRoutes != null)
                   GuideManagementEntry(
-                    title: _text('使用已錄戶外路線', 'Use a recorded outdoor route'),
+                    title: _text('改用熟悉路線', 'Use Familiar Routes'),
                     subtitle: _text(
-                      '照熟路行：沿已錄有效路段核對方向',
-                      'Follow a familiar route: check directions along recorded segments',
+                      '選擇已錄路線，先核對起點。',
+                      'Choose a recorded walk and check its start.',
                     ),
                     icon: Icons.map_outlined,
                     onPressed: widget.onRecordedRoutes,

@@ -1141,8 +1141,8 @@ void main() {
               .isHeader,
           isTrue,
         );
-        await tapAction('搜尋目的地', 'Search for a destination');
-        await tapAction('商場導航', 'Mall navigation');
+        await tapAction('搜尋目的地', 'Search Destination');
+        await tapAction('商場導航', 'Mall Navigation');
 
         expect(
           find.text(label('已錄戶外路線', 'Recorded outdoor routes')),

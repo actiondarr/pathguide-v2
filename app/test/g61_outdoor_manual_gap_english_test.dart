@@ -55,11 +55,11 @@ void main() {
         );
         await captureG15(t, 'g61-gap-english-compact-confirm');
         await tap(t, find.text('Cancel'));
-        expect(find.text('Manually connect gap 1'), findsOneWidget);
+        expect(find.text('Mark gap 1 as walked'), findsOneWidget);
         expect(save, findsNothing);
         await tap(t, first);
         await tap(t, confirm);
-        expect(find.text('Revoke gap 1 note'), findsOneWidget);
+        expect(find.text('Remove walked note 1'), findsOneWidget);
         expect(save.hitTestable(), findsOneWidget);
         expect(
           find.bySemanticsLabel(RegExp('Save continuity note copy')),
@@ -73,10 +73,10 @@ void main() {
         expect(find.bySemanticsLabel(RegExp('Revoke note')), findsOneWidget);
         expect(confirm.hitTestable(), findsOneWidget);
         await tap(t, find.text('Cancel'));
-        expect(find.text('Revoke gap 1 note'), findsOneWidget);
+        expect(find.text('Remove walked note 1'), findsOneWidget);
         await tap(t, first);
         await tap(t, confirm);
-        expect(find.text('Manually connect gap 1'), findsOneWidget);
+        expect(find.text('Mark gap 1 as walked'), findsOneWidget);
         expect(save, findsNothing);
         expect(saves, 0);
         expect(t.takeException(), isNull);

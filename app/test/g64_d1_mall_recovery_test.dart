@@ -16,7 +16,7 @@ void main() {
         await h.begin();
         await h.startPoint();
         await h.press('直行');
-        await h.press('拍攝接近相片');
+        await h.press('拍攝到達前嘅畫面');
         await h.press('拍攝固定位置／分叉');
         await h.enter('位置名稱', 'Named companion junction');
         final shots = h.sequence;
@@ -37,7 +37,7 @@ void main() {
         await h.press('到達已錄位置後繼續');
         await h.press('南門，拍攝方向右邊');
         await h.press('直行');
-        await h.press('拍攝接近相片');
+        await h.press('拍攝到達前嘅畫面');
         await h.press('拍攝固定位置／分叉');
         await h.wait(field('位置名稱'));
         expect(h.sequence, greaterThan(shots));

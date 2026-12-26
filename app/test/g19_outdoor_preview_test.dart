@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+
+import 'support/outdoor_preview_scroll.dart';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/navigation/familiar_walk_review.dart';
 import 'package:pathguide/outdoor_routes/outdoor_gap_repair.dart';
@@ -226,38 +229,12 @@ void main() {
       expect(find.byType(OutdoorRoutePreviewPage), findsOneWidget);
       expect(opened, 0);
       final optionalRepair = find.text('補錄指定缺口（自選）');
-      if (optionalRepair.evaluate().isEmpty) {
-        await t.scrollUntilVisible(
-          optionalRepair,
-          150,
-          scrollable: find.byType(Scrollable).first,
-        );
-      } else {
-        await t.ensureVisible(optionalRepair);
-      }
-      await t.pumpAndSettle();
-      if (optionalRepair.hitTestable().evaluate().isEmpty) {
-        await t.drag(find.byType(Scrollable).first, const Offset(0, -180));
-        await t.pumpAndSettle();
-      }
+      await scrollOutsideMapTo(t, optionalRepair);
       expect(optionalRepair.hitTestable(), findsOneWidget);
       await t.tap(optionalRepair.hitTestable());
       await t.pumpAndSettle();
       final repair = find.text('補錄缺口 1（另存副本）');
-      if (repair.evaluate().isEmpty) {
-        await t.scrollUntilVisible(
-          repair,
-          150,
-          scrollable: find.byType(Scrollable).first,
-        );
-      } else {
-        await t.ensureVisible(repair);
-      }
-      await t.pumpAndSettle();
-      if (repair.hitTestable().evaluate().isEmpty) {
-        await t.drag(find.byType(Scrollable).first, const Offset(0, -200));
-        await t.pumpAndSettle();
-      }
+      await scrollOutsideMapTo(t, repair);
       expect(repair.hitTestable(), findsOneWidget);
       await t.tap(repair.hitTestable());
       await t.pumpAndSettle();

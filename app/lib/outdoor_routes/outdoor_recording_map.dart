@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
 
 import '../ui/app_theme.dart';
 import 'outdoor_recorder.dart';
@@ -24,6 +25,7 @@ class OutdoorRecordingMap extends StatefulWidget {
 
 class _OutdoorRecordingMapState extends State<OutdoorRecordingMap> {
   MethodChannel? _channel;
+  bool _browsing = false;
   OutdoorPoint? _position;
   int _pointCount = -1;
   OutdoorMark? _lastMark;
@@ -84,29 +86,72 @@ class _OutdoorRecordingMapState extends State<OutdoorRecordingMap> {
           ? 'Current location. Latitude $lat, longitude $lon. GPS accuracy $metres metres.'
           : '目前位置，緯度 $lat，經度 $lon。GPS 定位精度 $metres 米。';
     }
-    return Semantics(
-      container: true,
-      image: true,
-      label: label,
-      excludeSemantics: true,
-      child: ColoredBox(
-        color: AppColors.surfaceRaised,
-        child:
-            !kIsWeb &&
-                defaultTargetPlatform == TargetPlatform.iOS &&
-                widget.recorder.pointCount > 0
-            ? UiKitView(
-                viewType: OutdoorRecordingMap.viewType,
-                onPlatformViewCreated: (id) {
-                  if (!mounted) return;
-                  _channel = MethodChannel(
-                    '${OutdoorRecordingMap.viewType}/$id',
-                  );
-                  _sync(initial: true);
-                },
-              )
-            : const SizedBox.expand(),
-      ),
+    final native =
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.iOS &&
+        widget.recorder.pointCount > 0;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Semantics(
+          container: true,
+          image: true,
+          label: label,
+          excludeSemantics: true,
+          child: ColoredBox(
+            color: AppColors.surfaceRaised,
+            child: native
+                ? Listener(
+                    onPointerDown: (_) {
+                      final channel = _channel;
+                      if (!_browsing && channel != null) {
+                        setState(() => _browsing = true);
+                        channel.invokeMethod<void>('update', {
+                          'cameraAction': 'browse',
+                        });
+                      }
+                    },
+                    child: UiKitView(
+                      viewType: OutdoorRecordingMap.viewType,
+                      gestureRecognizers: {
+                        Factory<OneSequenceGestureRecognizer>(
+                          EagerGestureRecognizer.new,
+                        ),
+                      },
+                      onPlatformViewCreated: (id) {
+                        if (!mounted) return;
+                        _channel = MethodChannel(
+                          '${OutdoorRecordingMap.viewType}/$id',
+                        );
+                        _sync(initial: true);
+                      },
+                    ),
+                  )
+                : const SizedBox.expand(),
+          ),
+        ),
+        if (native && _browsing)
+          Align(
+            alignment: Alignment.centerRight,
+            child: Material(
+              color: AppColors.surface,
+              shape: const CircleBorder(),
+              child: IconButton(
+                tooltip: en ? 'Follow current location' : '跟隨目前位置',
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                onPressed: position == null
+                    ? null
+                    : () {
+                        setState(() => _browsing = false);
+                        _channel?.invokeMethod<void>('update', {
+                          'cameraAction': 'follow',
+                        });
+                      },
+                icon: const Icon(Icons.my_location),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

@@ -174,7 +174,7 @@ void main() {
         await h.wait(find.text('左轉'));
         expect(page().recording.incomingId, seed.corridor.id);
         await h.press('左轉');
-        await h.press('拍攝接近相片');
+        await h.press('拍攝到達前嘅畫面');
         h.ocr = ['新店'];
         await h.press('拍攝目的地店門');
         await h.enter('目的地名稱', '新店');
@@ -188,7 +188,7 @@ void main() {
         // record a new directed passage to the actual unpaired waiting point.
         await h.press('由目前位置繼續錄路');
         await h.press('直行');
-        await h.press('拍攝接近相片');
+        await h.press('拍攝到達前嘅畫面');
         await h.fork('新候梯');
         await h.press('記錄升降機候梯點');
         await h.enter('升降機組別', '未配對組');

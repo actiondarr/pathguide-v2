@@ -105,21 +105,30 @@ void main() {
           .map((node) => node.getSemanticsData().label)
           .join('\n');
       expect(labels.indexOf('常用去程'), greaterThanOrEqualTo(0));
-      expect(labels.indexOf('常用去程'), lessThan(labels.indexOf('搜尋目的地')));
-      expect(labels.indexOf('已核對來回'), lessThan(labels.indexOf('搜尋目的地')));
-      expect(labels.indexOf('常去地圖目的地'), lessThan(labels.indexOf('搜尋目的地')));
+      // The three approved primary entries are now first, then the distinct
+      // saved-route and map favourites groups, with real accessible controls.
+      expect(labels.indexOf('搜尋目的地'), greaterThanOrEqualTo(0));
+      expect(labels.indexOf('常用去程'), greaterThan(labels.indexOf('搜尋目的地')));
+      expect(labels.indexOf('已核對來回'), greaterThan(labels.indexOf('搜尋目的地')));
+      expect(labels.indexOf('常去地圖目的地'), greaterThan(labels.indexOf('搜尋目的地')));
       await captureG15(t, 'g23-favourite-hub');
 
+      await t.ensureVisible(find.text('常用去程'));
+      await t.pumpAndSettle();
       await t.longPress(find.text('常用去程'));
       await waitFor(t, find.byType(OutdoorRoutePreviewPage));
       expect(opened, isEmpty);
       await t.pageBack();
       await ready('常用去程');
+      await t.ensureVisible(find.text('常用去程'));
+      await t.pumpAndSettle();
       await t.tap(find.text('常用去程'));
       await waitFor(t, find.text('已打開重行測試入口'));
       expect(opened, [('oneway', OutdoorReplayDirection.forward, true)]);
       await t.pageBack();
       await ready('已核對來回');
+      await t.ensureVisible(find.text('已核對來回'));
+      await t.pumpAndSettle();
       await t.tap(find.text('已核對來回'));
       await waitFor(t, find.text('選擇行走方向'));
       expect(opened, hasLength(1));
@@ -137,6 +146,8 @@ void main() {
           '改名後去程',
         );
       });
+      await t.ensureVisible(find.text('常用去程'));
+      await t.pumpAndSettle();
       await t.tap(find.text('常用去程'));
       await ready('改名後去程');
       expect(find.text('常用去程'), findsNothing);
@@ -144,9 +155,9 @@ void main() {
       expect(find.textContaining('請重新核對路線'), findsOneWidget);
 
       // The full library remains available and returning refreshes hub after manager changes.
-      await t.ensureVisible(find.text('照熟路行'));
-      await t.tap(find.text('照熟路行'));
-      await waitFor(t, find.text('照熟路行'));
+      await t.ensureVisible(find.text('熟悉路線'));
+      await t.tap(find.text('熟悉路線'));
+      await waitFor(t, find.text('熟悉路線'));
       await settings.setOutdoorRouteFavorite('oneway', false);
       await t.pageBack();
       await ready('已核對來回');
@@ -254,11 +265,15 @@ void main() {
       expect(calls, isEmpty);
       // A stale row must not silently open an unrelated destination.
       mapStore.favorites.removeAt(1);
+      await t.ensureVisible(find.text('次選地圖地方'));
+      await t.pumpAndSettle();
       await t.tap(find.text('次選地圖地方'));
       await t.pumpAndSettle();
       expect(find.text('次選地圖地方'), findsNothing);
       expect(find.text('地圖收藏已變更，請重新選擇。'), findsOneWidget);
       expect(calls, isEmpty);
+      await t.ensureVisible(find.text('已收藏地圖地方'));
+      await t.pumpAndSettle();
       await t.tap(find.text('已收藏地圖地方'));
       await t.pumpAndSettle();
       await t.ensureVisible(find.text('開始導航'));
@@ -294,7 +309,7 @@ void main() {
       await t.tap(find.text('路線導航'));
       await t.pumpAndSettle();
       expect(find.text('收藏熟路'), findsNothing);
-      expect(find.text('照熟路行'), findsOneWidget);
+      expect(find.text('熟悉路線'), findsOneWidget);
       expect(find.text('搜尋目的地'), findsOneWidget);
       expect(opens, 0);
       await t.pumpWidget(const SizedBox());

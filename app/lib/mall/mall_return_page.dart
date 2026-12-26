@@ -559,7 +559,7 @@ class _MallReturnPageState extends State<MallReturnPage> {
                 if (availableTargets.isEmpty)
                   Text(
                     t(
-                      '未有可由此店舖接續嘅已收藏地圖目的地或已核對完整回程。部分熟路仍可由照熟路行使用。',
+                      '未有可由此店舖接續嘅已收藏地圖目的地或已核對完整回程。部分熟路仍可由「熟悉路線」使用。',
                       'No saved map destination or verified full return connects from this shop. Partial recorded walks remain in familiar routes.',
                     ),
                   ),

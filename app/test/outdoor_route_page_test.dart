@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/mall/mall_page.dart';
+import 'package:pathguide/navigation/destination_widgets.dart';
 import 'package:pathguide/navigation/navigation_models.dart';
 import 'package:pathguide/navigation/navigation_services.dart';
 import 'package:pathguide/outdoor_routes/outdoor_recording_page.dart';
@@ -312,11 +313,9 @@ void main() {
         ),
       ),
     );
-    final indoor = find.byWidgetPredicate(
-      (widget) => widget is IconButton && widget.tooltip == '商場導航',
-    );
-    expect(t.widget<IconButton>(indoor).onPressed, isNull);
-    expect(find.text('室內導航目前先支援 iPhone。'), findsOneWidget);
+    final indoor = find.byKey(const ValueKey('nav-entry-mall'));
+    expect(t.widget<NavigationEntry>(indoor).onTap, isNull);
+    expect(find.text('商場導航目前先支援 iPhone。'), findsOneWidget);
     await t.tap(find.text('搜尋目的地'));
     await t.pumpAndSettle();
     expect(find.byKey(const ValueKey('navigation-home')), findsOneWidget);

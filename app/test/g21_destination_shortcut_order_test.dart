@@ -62,7 +62,7 @@ void main() {
       final recent = find.bySemanticsLabel('最近測試地點');
       final field = find.byType(TextField);
       final search = find.widgetWithText(FilledButton, '搜尋');
-      final voice = find.text('講出目的地');
+      final voice = find.widgetWithText(OutlinedButton, '講出目的地');
       expect(heading, findsOneWidget);
       expect(favorite, findsOneWidget);
       expect(recent, findsOneWidget);
@@ -83,8 +83,8 @@ void main() {
         lessThanOrEqualTo(tester.getTopLeft(search).dy),
       );
       expect(
-        tester.getBottomLeft(search).dy,
-        lessThanOrEqualTo(tester.getTopLeft(voice).dy),
+        tester.getTopLeft(search).dy,
+        closeTo(tester.getTopLeft(voice).dy, 2),
       );
       final traversal = tester.semantics
           .simulatedAccessibilityTraversal()
@@ -106,7 +106,7 @@ void main() {
       expect(services.calculations, 0);
       await captureG15(tester, 'g21-familiar-destination-first');
 
-      final recorded = find.text('使用已錄戶外路線');
+      final recorded = find.text('改用熟悉路線');
       await tester.ensureVisible(recorded);
       await tester.tap(recorded);
       expect(openedRecordedRoutes, 1);

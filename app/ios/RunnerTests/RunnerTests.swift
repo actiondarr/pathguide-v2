@@ -13,6 +13,51 @@ import UIKit
 import XCTest
 
 class RunnerTests: XCTestCase {
+  @MainActor func testB67MapViewportWorksWithoutChangingGPSOrRecordingData() throws {
+    let messenger = NavigationTestMessenger()
+    func make(_ name: String) -> OutdoorRecordingMap {
+      OutdoorRecordingMap(frame: CGRect(x: 0, y: 0, width: 400, height: 260),
+        channel: FlutterMethodChannel(name: name, binaryMessenger: messenger))
+    }
+    func point(_ x: Double) -> [String:Double] { ["latitude":22.3,"longitude":x] }
+    let overview = make("b67-overview")
+    let map = try XCTUnwrap(overview.view() as? MKMapView)
+    overview.update(["overview":true, "segments":[[point(114.1),point(114.11)]],
+                     "marks":[["latitude":22.3,"longitude":114.11,"label":"最後已錄點","role":"end"]]])
+    let full = map.visibleMapRect
+    let line = try XCTUnwrap(map.overlays.compactMap { $0 as? MKPolyline }.first)
+    overview.update(["cameraAction":"in"])
+    XCTAssertLessThan(map.visibleMapRect.width,full.width*0.85)
+    overview.update(["cameraAction":"out"])
+    XCTAssertGreaterThan(map.visibleMapRect.width,full.width*0.85)
+    map.setCenter(CLLocationCoordinate2D(latitude:22.3,longitude:114.4), animated:false)
+    overview.update(["overview":true,"fit":false,
+                     "marks":[["latitude":22.3,"longitude":114.11,"label":"Last recorded point","role":"end"]]])
+    XCTAssertEqual(map.centerCoordinate.longitude,114.4,accuracy:0.003)
+    XCTAssertEqual(map.annotations.first?.title ?? nil,"Last recorded point")
+    overview.update(["cameraAction":"fit"])
+    XCTAssertEqual(map.centerCoordinate.longitude,114.105,accuracy:0.003)
+    XCTAssertTrue(map.overlays.compactMap { $0 as? MKPolyline }.first === line)
+    XCTAssertFalse(map.showsUserLocation)
+
+    let recording = make("b67-recording")
+    let live = try XCTUnwrap(recording.view() as? MKMapView)
+    func fix(_ x: Double) -> [String:Double] { ["latitude":22.3,"longitude":x,"accuracy":4] }
+    recording.update(["position":fix(114.1)])
+    recording.update(["cameraAction":"browse"])
+    live.setCenter(CLLocationCoordinate2D(latitude:22.3,longitude:114.4),animated:false)
+    recording.update(["position":fix(114.12),"segments":[[point(114.1),point(114.12)]]])
+    XCTAssertTrue(live.isScrollEnabled && live.isZoomEnabled)
+    XCTAssertEqual(live.centerCoordinate.longitude,114.4,accuracy:0.003)
+    XCTAssertEqual(try XCTUnwrap(live.annotations.first).coordinate.longitude,114.12,accuracy:0.0001)
+    XCTAssertEqual(live.overlays.compactMap { $0 as? MKPolyline }.first?.pointCount,2)
+    recording.update(["cameraAction":"follow"])
+    XCTAssertEqual(live.centerCoordinate.longitude,114.12,accuracy:0.003)
+    recording.update(["position":fix(114.125)])
+    XCTAssertEqual(live.centerCoordinate.longitude,114.125,accuracy:0.003)
+    XCTAssertFalse(live.showsUserLocation)
+  }
+
   @MainActor func testG19RecordedOverviewHasNoInferredGapAndNoLiveLocation() throws {
     let messenger = NavigationTestMessenger()
     let channel = FlutterMethodChannel(name: "g19-map-test", binaryMessenger: messenger)

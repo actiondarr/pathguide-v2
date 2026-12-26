@@ -21,14 +21,23 @@ import 'g60_p3_guided_extension_test.dart' show disk;
 import 'support/g60_guided_fixture.dart';
 import 'support/g15_capture.dart';
 import 'support/mall_fixture.dart';
+import 'support/outdoor_preview_scroll.dart';
 
-Future<void> tapVisible(WidgetTester t, Finder f) async {
+Future<void> tapVisible(
+  WidgetTester t,
+  Finder f, {
+  bool outsideMap = false,
+}) async {
   if (f.evaluate().isEmpty) {
-    await t.scrollUntilVisible(
-      f,
-      180,
-      scrollable: find.byType(Scrollable).first,
-    );
+    if (outsideMap) {
+      await scrollOutsideMapTo(t, f);
+    } else {
+      await t.scrollUntilVisible(
+        f,
+        180,
+        scrollable: find.byType(Scrollable).first,
+      );
+    }
   }
   // Scroll after the expansion/layout has settled. On compact displays
   // a large expanded row may be taller than the viewport.
@@ -50,7 +59,13 @@ Future<void> tapVisible(WidgetTester t, Finder f) async {
     }
     final top = t.getRect(f).top;
     final scroll = find.byType(Scrollable).first;
-    await t.drag(scroll, Offset(0, top > 100 ? -120 : 120));
+    final delta = Offset(0, top > 100 ? -120 : 120);
+    if (outsideMap) {
+      final rect = t.getRect(scroll);
+      await t.dragFrom(Offset(rect.left + 5, rect.center.dy + 40), delta);
+    } else {
+      await t.drag(scroll, delta);
+    }
     await t.pumpAndSettle();
   }
   fail('No actual hit target for $f; rect ${t.getRect(f)}');
@@ -113,7 +128,7 @@ void main() {
         await h.press('KFC 分叉，由萬寧行過嚟嘅方向');
         await h.wait(find.text('左轉'));
         await h.press('左轉');
-        await h.press('拍攝接近相片');
+        await h.press('拍攝到達前嘅畫面');
         h.ocr = ['書店'];
         await h.press('拍攝目的地店門');
         // A new, separately recorded entrance belongs to the same existing shop,
@@ -399,9 +414,9 @@ void main() {
         ),
         findsOneWidget,
       );
-      await tapVisible(t, find.text('Optional targeted repair'));
+      await tapVisible(t, find.text('Optional targeted repair'), outsideMap: true);
       final repair = find.text('Repair gap 1 · save a copy');
-      await tapVisible(t, repair);
+      await tapVisible(t, repair, outsideMap: true);
       expect(location.starts, 0);
       await tapVisible(t, find.text('Start verification and recording'));
       expect(location.starts, 1);
@@ -422,7 +437,7 @@ void main() {
       await captureG15(t, 'd3-outdoor-compare-normal-en');
       changed = true;
       final save = find.text('Confirm and save a copy');
-      await tapVisible(t, save);
+      await tapVisible(t, save, outsideMap: true);
       expect(store.writes, 1);
       expect(store.snapshot, isNull);
       expect(
@@ -430,7 +445,7 @@ void main() {
         findsOneWidget,
       );
       changed = false;
-      await tapVisible(t, save);
+      await tapVisible(t, save, outsideMap: true);
       expect(store.writes, 2);
       expect(store.snapshot!.document.outdoor!.traversalSegmentIndices, [
         0,

@@ -10,7 +10,7 @@ void main() {
   for (final english in [false, true]) {
     for (final compact in [false, true]) {
       testWidgets(
-        'N1 familiar first, fixed destination and secondary mall ($english, $compact)',
+        'N1 familiar first, equal primary entries then management and shortcuts ($english, $compact)',
         (t) async {
           final settings = AppSettings.memory(
             language: english ? AppLanguage.english : AppLanguage.chinese,
@@ -27,9 +27,9 @@ void main() {
           final favourite = l('收藏熟路', 'Favourite walk');
           final recent = l('最近成功路線', 'Recently completed route');
           final map = l('收藏地圖目的地', 'Saved map destination');
-          final familiar = l('照熟路行', 'Follow a familiar route');
-          final goal = l('搜尋目的地', 'Search for a destination');
-          final indoor = l('商場導航', 'Mall navigation');
+          final familiar = l('熟悉路線', 'Familiar Routes');
+          final goal = l('搜尋目的地', 'Search Destination');
+          final indoor = l('商場導航', 'Mall Navigation');
           final manage = l('錄路及管理（同行者）', 'Record & manage routes (companion)');
           await t.pumpWidget(
             MaterialApp(
@@ -75,69 +75,59 @@ void main() {
               .simulatedAccessibilityTraversal()
               .map((n) => n.getSemanticsData().label)
               .join('\n');
-          final labels = traversal();
-          expect(labels.indexOf(favourite), greaterThanOrEqualTo(0));
-          expect(labels.indexOf(favourite), lessThan(labels.indexOf(goal)));
+          final scroll = find.byType(Scrollable).first;
+          Future<void> show(Finder target, {bool up = false}) async {
+            if (target.evaluate().isEmpty) {
+              await t.scrollUntilVisible(
+                target,
+                up ? -130 : 130,
+                scrollable: scroll,
+              );
+            }
+            await t.ensureVisible(target);
+            await t.pumpAndSettle();
+          }
+
           final goalAction = find.byTooltip(goal);
           final insideAction = find.byTooltip(indoor);
-          expect(goalAction.hitTestable(), findsOneWidget);
-          expect(insideAction.hitTestable(), findsOneWidget);
-          expect(t.getSize(goalAction).shortestSide, greaterThanOrEqualTo(48));
-          expect(
-            t.getSize(insideAction).shortestSide,
-            greaterThanOrEqualTo(48),
-          );
-          expect(find.bySemanticsLabel(manage), findsOneWidget);
-          expect(labels.indexOf(goal), lessThan(labels.indexOf(indoor)));
-          expect(labels.indexOf(indoor), lessThan(labels.indexOf(manage)));
-          final goalRect = t.getRect(goalAction),
-              insideRect = t.getRect(insideAction);
           if (!compact) {
-            final sequence = [
-              favourite,
-              recent,
-              map,
+            final labels = traversal();
+            final order = [
               familiar,
               goal,
               indoor,
               manage,
             ].map(labels.indexOf).toList();
-            expect(sequence.every((i) => i >= 0), isTrue);
-            expect(sequence, orderedEquals(sequence.toList()..sort()));
+            expect(order.every((i) => i >= 0), isTrue);
+            expect(order, orderedEquals(order.toList()..sort()));
+            expect(t.getRect(goalAction).width, t.getRect(insideAction).width);
             expect(
-              t.getBottomLeft(find.text(map)).dy,
-              lessThan(t.getTopLeft(find.text(familiar)).dy),
+              t.getRect(insideAction).top,
+              greaterThan(t.getRect(goalAction).bottom),
             );
           }
           await captureG15(
             t,
             'g59-n1-hub-${english ? "en" : "zh"}-${compact ? "compact" : "normal"}',
           );
-          final scroll = find
-              .descendant(
-                of: find.byKey(
-                  const ValueKey('navigation-hub-favourites-scroll'),
-                ),
-                matching: find.byType(Scrollable),
-              )
-              .first;
           for (final label in [favourite, recent, map, familiar]) {
             final target = find.text(label);
-            if (target.evaluate().isEmpty) {
-              await t.scrollUntilVisible(target, 100, scrollable: scroll);
-            }
-            await t.ensureVisible(target);
-            await t.pumpAndSettle();
+            await show(target, up: label == familiar);
             expect(target.hitTestable(), findsOneWidget, reason: label);
-            expect(t.getRect(goalAction), goalRect);
-            expect(t.getRect(insideAction), insideRect);
             await t.tap(target);
             await t.pump();
           }
-          await t.tap(goalAction);
-          await t.tap(insideAction);
-          final manageLabel = compact ? l('同行者管理', 'Companion routes') : manage;
-          await t.tap(find.text(manageLabel));
+          for (final target in [
+            goalAction,
+            insideAction,
+            find.bySemanticsLabel(manage),
+          ]) {
+            await show(target);
+            expect(target.hitTestable(), findsOneWidget);
+            expect(t.getSize(target).shortestSide, greaterThanOrEqualTo(48));
+            await t.tap(target);
+            await t.pump();
+          }
           expect(calls, [
             'favourite',
             'recent',

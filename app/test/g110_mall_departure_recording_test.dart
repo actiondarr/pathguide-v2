@@ -165,7 +165,7 @@ void main() {
       expect(find.text('記錄戶外出口'), findsNothing);
 
       await tapLabel(tester, '直行');
-      await tapLabel(tester, '拍攝接近相片');
+      await tapLabel(tester, '拍攝到達前嘅畫面');
       await waitFor(tester, find.text('拍攝固定位置／分叉'));
       await tapLabel(tester, '拍攝固定位置／分叉');
       await waitFor(tester, find.text('確認分叉'));

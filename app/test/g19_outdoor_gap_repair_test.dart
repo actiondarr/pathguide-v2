@@ -2,6 +2,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+
+import 'support/outdoor_preview_scroll.dart';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/outdoor_routes/outdoor_gap_repair.dart';
 import 'package:pathguide/outdoor_routes/outdoor_track.dart';
@@ -315,15 +318,7 @@ void main() {
       expect(location.stops, greaterThanOrEqualTo(1));
       expect(store.writes, 0);
       final save = find.text('確認並另存副本');
-      if (save.evaluate().isEmpty) {
-        await tester.scrollUntilVisible(
-          save,
-          250,
-          scrollable: find.byType(Scrollable).first,
-        );
-      }
-      await tester.ensureVisible(save);
-      await tester.pumpAndSettle();
+      await scrollOutsideMapTo(tester, save);
       expect(save.hitTestable(), findsOneWidget);
       await tester.tap(save);
       await tester.pumpAndSettle();

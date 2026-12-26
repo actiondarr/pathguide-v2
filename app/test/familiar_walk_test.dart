@@ -308,7 +308,7 @@ void main() {
       expect(store.writes, 2);
       expect(find.textContaining('戶外路線重新規劃'), findsOneWidget);
       await tester.scrollUntilVisible(
-        find.textContaining('照熟路行'),
+        find.textContaining('熟悉路線'),
         150,
         scrollable: find
             .descendant(
@@ -317,7 +317,7 @@ void main() {
             )
             .first,
       );
-      expect(find.textContaining('照熟路行'), findsOneWidget);
+      expect(find.textContaining('熟悉路線'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
       await tester.pump();
     },

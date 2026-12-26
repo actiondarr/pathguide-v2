@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import '../ui/guide_live_question.dart';
 import '../ui/guide_scene_action.dart';
+import '../ui/guide_scene_copy.dart';
+import '../scene/scene_backend.dart' show SceneBackend;
 import '../ui/app_theme.dart';
 import '../ui/guide_design.dart';
 import '../ui/guide_recognition_settings.dart';
@@ -55,6 +57,7 @@ class MallGuidancePage extends StatefulWidget {
     this.automaticStart = false,
     this.visionFactory,
     this.sharedCamera,
+    this.sceneBackend,
     this.onEntranceVerified,
     this.arrivalCatalogGeneration,
     this.onMapInvalidatedExit,
@@ -80,6 +83,7 @@ class MallGuidancePage extends StatefulWidget {
   final bool recognize;
   final bool automaticStart;
   final MallCamera? sharedCamera;
+  final SceneBackend? sceneBackend;
   final VoidCallback? onEntranceVerified, onFinished;
   // Only applies until a shop selected at ordinary mall arrival physically
   // verifies the intended entrance. A preselected shop still uses its map.
@@ -116,7 +120,9 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   int _poseEpoch = 0;
   late final StreamSubscription<void> _mapEvents;
   StreamSubscription<void>? _entryCatalogEvents;
-  bool get _entryCatalogCurrent => _entered || widget.arrivalCatalogGeneration == null ||
+  bool get _entryCatalogCurrent =>
+      _entered ||
+      widget.arrivalCatalogGeneration == null ||
       widget.arrivalCatalogGeneration == widget.store.catalogGeneration;
   final _pendingReads = <Completer<bool>, Timer>{};
   bool _disposed = false, _mapStopNeedsSpeech = false;
@@ -136,12 +142,38 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   );
 
   bool _allowSceneObjectSpeech = true;
+  bool _stationaryScene = false;
+  void _setStationaryScene(bool holding) {
+    if (_disposed || !mounted || _ending || holding == _stationaryScene) return;
+    _stationaryScene = holding;
+    ++_guideCueEpoch;
+    _guideAnswer = null;
+    invalidateSpeech();
+    unawaited(_voice.stopOwned(SpeechChannel.navigation));
+    if (_invalidRoute) return; // a replaced map can never resume
+    // Invalidate pending comparisons and all old pose votes. Keep the one
+    // physical camera lease: it feeds the description, not walking decisions.
+    _seekPosition();
+    if (holding) {
+      setState(() => _displayCue = _navigation.cue);
+    } else if (_camera.running &&
+        _foreground &&
+        !_viewBlocked &&
+        speechAllowed) {
+      _refresh(force: true);
+    } else {
+      _navigation.cameraPaused();
+      setState(() => _displayCue = _navigation.cue);
+    }
+  }
+
   bool _guideQuestionOpen = false;
   int _guideCueEpoch = 0;
   GuideQuestionAnswer? _guideAnswer;
   bool get _canAskGuide => guideQuestionReady(
     _vision,
-    taskCurrent: _camera.running && speechAllowed && !_viewBlocked,
+    taskCurrent:
+        !_stationaryScene && _camera.running && speechAllowed && !_viewBlocked,
   );
   Future<void> _askGuide() async {
     if (_guideQuestionOpen || !_canAskGuide) return;
@@ -519,6 +551,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
 
   Future<void> _poll() async {
     if (!mounted ||
+        _stationaryScene ||
         !_foreground ||
         !_camera.running ||
         _ending ||
@@ -544,6 +577,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         !_choosingAnchor &&
         !_choosingDestination &&
         !_helpOpen &&
+        !_stationaryScene &&
         !_exitTransferring &&
         !_viewBlocked &&
         _camera.running &&
@@ -668,7 +702,9 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     void finish(bool value) {
       _pendingReads.remove(result)?.cancel();
       if (!result.isCompleted) {
-        result.complete(value && !_invalidRoute && !_disposed && _entryCatalogCurrent);
+        result.complete(
+          value && !_invalidRoute && !_disposed && _entryCatalogCurrent,
+        );
       }
     }
 
@@ -994,6 +1030,12 @@ class _MallGuidancePageState extends State<MallGuidancePage>
 
   Future<void> _repeatGuidance() async {
     if (_ending) return;
+    if (_stationaryScene && !_invalidRoute) {
+      await say(
+        guideSceneHoldMessage(settings.language == AppLanguage.english),
+      );
+      return;
+    }
     if (_invalidRoute) {
       _mapStopNeedsSpeech = false;
       unawaited(say(_invalidMessage));
@@ -1123,6 +1165,9 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     }
     if (cue.kind == MallCueKind.seeking && _walkingWarning != null) {
       return _walkingWarning!;
+    }
+    if (_stationaryScene) {
+      return guideSceneHoldMessage(settings.language == AppLanguage.english);
     }
     final point = cue.landmark;
     String startLabel() =>
@@ -1542,6 +1587,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         ),
       ),
       scene: GuideSceneAction(
+        backend: widget.sceneBackend,
+        onStationaryChanged: _setStationaryScene,
         onCameraStage: true,
         input: feed == null ? null : guideRouteScene(feed),
         cameraPermissionDenied: _camera.status == RouteCaptureStatus.permission,
@@ -1550,6 +1597,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         taskCurrent: () =>
             mounted &&
             _camera.running &&
+            !_viewBlocked &&
             speechAllowed &&
             _displayCue.kind != MallCueKind.arrived &&
             !_invalidRoute,
@@ -1578,7 +1626,9 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                   ? t('選擇我身處嘅位置', 'Choose my known location')
                   : t('重新確認位置', 'Recheck my location'))
             : t('暫停室內導航', 'Pause indoor navigation'),
-        onPressed: recover
+        onPressed: _stationaryScene
+            ? null
+            : recover
             ? (_autoSeeking
                   ? _chooseKnownAnchor
                   : () {
@@ -1881,12 +1931,15 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                   Semantics(liveRegion: true, child: Text(answer.text)),
                 if (_camera.sceneFeed() case final feed?)
                   GuideSceneAction(
+                    backend: widget.sceneBackend,
+                    onStationaryChanged: _setStationaryScene,
                     input: guideRouteScene(feed),
                     settings: settings,
                     voice: _voice,
                     taskCurrent: () =>
                         mounted &&
                         _camera.running &&
+                        !_viewBlocked &&
                         speechAllowed &&
                         _displayCue.kind != MallCueKind.arrived &&
                         !_invalidRoute,

@@ -143,6 +143,9 @@ void main() {
       await t.pumpAndSettle();
       await tapLabel(t, '路線導航');
       await waitFor(t, find.text('收藏去程'));
+      await t.ensureVisible(find.text('收藏去程'));
+      await t.pumpAndSettle();
+      expect(find.text('收藏去程').hitTestable(), findsOneWidget);
       expect(opened, isEmpty);
       final recentHeader = find.text('最近完成重行');
       if (recentHeader.evaluate().isEmpty) {

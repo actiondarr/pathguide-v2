@@ -120,11 +120,43 @@ void main() {
         await nav.favorite('測試商場');
         await nav.end();
         await t.pumpAndSettle();
-        await tapLabel(t, en ? 'More destinations' : '更多目的地');
-        expect(
-          find.text(en ? 'No other recent destinations.' : '未有其他最近目的地。'),
-          findsOneWidget,
+        // Ending a selected preview returns to the top of the search page,
+        // even when the former compact preview was scrolled to its controls.
+        final destinationScroll = find
+            .descendant(
+              of: find.byKey(const ValueKey('navigation-home')),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        final position = t.state<ScrollableState>(destinationScroll).position;
+        expect(position.pixels, closeTo(position.minScrollExtent, .01));
+        final more = find.text(en ? 'More destinations' : '更多目的地');
+        if (more.evaluate().isEmpty) {
+          await t.scrollUntilVisible(
+            more,
+            -130,
+            scrollable: find.byType(Scrollable).first,
+          );
+        }
+        await t.ensureVisible(more);
+        await t.pumpAndSettle();
+        expect(more.hitTestable(), findsOneWidget);
+        await t.tap(more);
+        await t.pumpAndSettle();
+        final deduplicated = find.text(
+          en ? 'No other recent destinations.' : '未有其他最近目的地。',
         );
+        if (deduplicated.evaluate().isEmpty) {
+          final modalList = find
+              .descendant(
+                of: find.byType(BottomSheet),
+                matching: find.byType(Scrollable),
+              )
+              .first;
+          await t.scrollUntilVisible(deduplicated, 130, scrollable: modalList);
+        }
+        await t.ensureVisible(deduplicated);
+        expect(deduplicated, findsOneWidget);
         await captureG15(t, '66-recent-${en ? 'en-compact' : 'zh-normal'}');
         await t.pumpWidget(const SizedBox());
         await service.stream.close();

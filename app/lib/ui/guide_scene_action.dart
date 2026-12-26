@@ -9,6 +9,7 @@ import '../scene/live_scene_signal.dart';
 import '../scene/scene_backend.dart';
 import '../settings/app_settings.dart';
 import '../tts/speech_coordinator.dart';
+import '../tts/announcer.dart' show Speaker;
 import '../vision/platform_vision.dart';
 import 'guide_design.dart';
 import 'guide_scene_copy.dart';
@@ -50,6 +51,8 @@ class GuideSceneAction extends StatefulWidget {
     required this.taskCurrent,
     required this.allowObjects,
     this.backend,
+    this.clock,
+    this.onStationaryChanged,
   });
 
   final bool onCameraStage;
@@ -60,6 +63,10 @@ class GuideSceneAction extends StatefulWidget {
   final bool Function() taskCurrent;
   final ValueChanged<bool> allowObjects;
   final SceneBackend? backend;
+  final DateTime Function()? clock;
+
+  /// Hold walking before enabling scene capture. Release does not authorize a direction.
+  final ValueChanged<bool>? onStationaryChanged;
 
   @override
   State<GuideSceneAction> createState() => _GuideSceneActionState();
@@ -67,21 +74,28 @@ class GuideSceneAction extends StatefulWidget {
 
 class _GuideSceneActionState extends State<GuideSceneAction>
     with WidgetsBindingObserver {
-  late final _scene = LiveSceneController(
+  late final LiveSceneController _scene = LiveSceneController(
     backend: widget.backend ?? FirebaseSceneBackend(),
-    speaker: widget.voice.channel(SpeechChannel.scene),
+    speaker: _FreshGuideSceneSpeaker(
+      widget.voice,
+      (text) =>
+          _source != null && _valid(_source!) && _scene.canDeliverText(text),
+      (event) => _scene.speechEvent(event),
+    ),
     capture: () async {
       final source = _source;
       if (source == null || !_valid(source)) return null;
       final bytes = await source.capture();
       return _valid(source) ? bytes : null;
     },
+    clock: widget.clock,
     detail: () => widget.settings.sceneDetail,
   );
   GuideSceneInput? _source;
   StreamSubscription<LiveSceneUpdate>? _updates;
   bool _consenting = false, _starting = false;
-  bool _disposing = false;
+  bool _disposing = false, _fallbackAnnounced = false;
+  bool? _lastAllowed;
   String? _failure;
   int _epoch = 0;
 
@@ -121,14 +135,41 @@ class _GuideSceneActionState extends State<GuideSceneAction>
   void didUpdateWidget(covariant GuideSceneAction oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (_source != null &&
-        oldWidget.input?.identity != widget.input?.identity) {
+        (oldWidget.input?.identity != widget.input?.identity ||
+            !widget.taskCurrent())) {
       _disconnect();
     }
   }
 
   void _changed() {
     if (!mounted || _disposing) return;
-    widget.allowObjects(_scene.allowsObjectSpeech);
+    final allow = _scene.allowsObjectSpeech;
+    // New frames must not repeatedly cancel navigation or the current scene.
+    if (_lastAllowed != allow) {
+      _lastAllowed = allow;
+      widget.allowObjects(allow);
+    }
+    if (_source != null && _scene.objectFallback && !_fallbackAnnounced) {
+      _fallbackAnnounced = true;
+      final voice = widget.voice;
+      final text = t(
+        '描述暫未更新。物件播報按原有設定。請停留原地。',
+        'No new description yet. Local object announcements follow your settings. Stay stopped.',
+      );
+      unawaited(
+        voice.speakStatus(
+          text,
+          isCurrent: () =>
+              mounted &&
+              !_disposing &&
+              _source != null &&
+              _valid(_source!) &&
+              _scene.objectFallback,
+        ),
+      );
+    } else if (!_scene.objectFallback) {
+      _fallbackAnnounced = false;
+    }
     setState(() {});
   }
 
@@ -145,6 +186,14 @@ class _GuideSceneActionState extends State<GuideSceneAction>
       );
     }
     _scene.setAvailable(false);
+    if (old != null) {
+      // A child can detach during a parent rebuild. Release the parent only
+      // after that rebuild, and never release a newer active session.
+      final release = widget.onStationaryChanged;
+      scheduleMicrotask(() {
+        if (_source == null) release?.call(false);
+      });
+    }
   }
 
   Future<void> _toggle() async {
@@ -170,9 +219,9 @@ class _GuideSceneActionState extends State<GuideSceneAction>
           scrollable: true,
           title: Text(t('開啟場景描述？', 'Enable scene descriptions?')),
           content: Text(
-            t(
-              '環境穩定而有明顯變化時，會用而家嘅相機取相，上傳畀 Qwen 分析。受試驗許可及費用限制；唔會用嚟決定方向或通行。你可以隨時停止。',
-              'When the view is stable and changes, the active camera sends a photo to Qwen. Trial and cost limits apply. Descriptions never decide directions or whether a route is safe. Stop at any time.',
+            guideSceneConsent(
+              english: widget.settings.language == AppLanguage.english,
+              navigation: true,
             ),
           ),
           actions: [
@@ -199,12 +248,24 @@ class _GuideSceneActionState extends State<GuideSceneAction>
       return;
     }
     _source = input;
+    widget.onStationaryChanged?.call(true);
     setState(() {
       _starting = true;
       _failure = null;
     });
     try {
-      if (!await input.configure(true) || !_valid(input)) return;
+      final enabled = await input.configure(true);
+      if (!enabled) return;
+      if (!_valid(input)) {
+        // Cancellation may have raced a delayed native enable ACK. A changed
+        // route lease rejects this cleanup; never close a newer source.
+        if (_source?.identity != input.identity) {
+          try {
+            await input.configure(false);
+          } catch (_) {}
+        }
+        return;
+      }
       _updates = input.updates.listen((update) {
         if (_valid(input)) {
           _scene.observe(update.signal, sourceIssue: update.issue);
@@ -249,7 +310,9 @@ class _GuideSceneActionState extends State<GuideSceneAction>
       tone: running ? GuideTone.yellow : GuideTone.green,
       label: copy.label,
       semanticHint: copy.hint,
-      onPressed: running || ready && !_starting && guideSceneMayStart(_scene) ? _toggle : null,
+      onPressed: running || ready && !_starting && guideSceneMayStart(_scene)
+          ? _toggle
+          : null,
     );
   }
 
@@ -263,4 +326,23 @@ class _GuideSceneActionState extends State<GuideSceneAction>
     _scene.dispose();
     super.dispose();
   }
+}
+
+/// The native stop/submit queue can outlive a camera frame. Use the same
+/// fresh-text check as standalone and familiar-route speech before submission.
+class _FreshGuideSceneSpeaker implements Speaker {
+  _FreshGuideSceneSpeaker(this.voice, this.isCurrent, this.onEvent);
+  final SpeechCoordinator voice;
+  final bool Function(String) isCurrent;
+  final void Function(SceneSpeechEvent) onEvent;
+  @override
+  Future<void> speak(String text) => voice.speakScene(
+    text,
+    isCurrent: () => isCurrent(text),
+    onEvent: onEvent,
+  );
+  @override
+  Future<void> stop() => voice.stop(SpeechChannel.scene);
+  @override
+  Future<List<String>> languages() => voice.output.languages();
 }

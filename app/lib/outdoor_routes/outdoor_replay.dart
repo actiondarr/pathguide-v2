@@ -185,20 +185,56 @@ class OutdoorReplay {
       !lastRecordedSection &&
       _verifiedJoin(currentRecordedSegment, _indices[_index + 1]);
 
-  // Historical continuity note only, and only for this exact consecutive
-  // forward original gap. No geometry, matching, route or cue authorization.
-  bool _manualGap(int from, int to) =>
-      !_reverse &&
-      to == from + 1 &&
-      _track.canAnnotateGap(from) &&
-      _track.manualGapConnections.containsKey(from);
+  // These labels describe old records only. They never enter the position,
+  // motion, heading or arrival checks. Include the breaks either side of tiny
+  // skipped recordings, and any before the first/after the last usable piece.
+  late final _recordedOrder = _track.traversalSegmentIndices;
+  late final _recordedIndex = {
+    for (var n = 0; n < _recordedOrder.length; n++) _recordedOrder[n]: n,
+  };
+  late final _recordedJoins = {
+    for (final join in _track.gapRepairs) ...[
+      (join.leftSegment, join.bridgeSegment),
+      (join.bridgeSegment, join.rightSegment),
+    ],
+  };
+
+  ({int noted, int unknown}) _breaks(int from, int to) {
+    if (_reverse || from == to) return (noted: 0, unknown: 0);
+    final order = _recordedOrder;
+    final first = _recordedIndex[from]!, last = _recordedIndex[to]!;
+    var noted = 0, unknown = 0;
+    for (var n = first; n >= 0 && n < last; n++) {
+      final left = order[n], right = order[n + 1];
+      if (_recordedJoins.contains((left, right))) continue;
+      if (right == left + 1 && _track.manualGapConnections.containsKey(left)) {
+        noted++;
+      } else {
+        unknown++;
+      }
+    }
+    return (noted: noted, unknown: unknown);
+  }
+
+  late final _incomingBreaks = [
+    for (var n = 0; n < _indices.length; n++)
+      _breaks(n == 0 ? _recordedOrder.first : _indices[n - 1], _indices[n]),
+  ];
+  late final _trailingBreaks = _breaks(_indices.last, _recordedOrder.last);
+  ({int noted, int unknown}) get _outgoingBreaks =>
+      lastRecordedSection ? _trailingBreaks : _incomingBreaks[_index + 1];
   bool get atManualGapConnection =>
       _inGap &&
-      _index > 0 &&
-      _manualGap(_indices[_index - 1], currentRecordedSegment);
+      _incomingBreaks[_index].noted > 0 &&
+      _incomingBreaks[_index].unknown == 0;
+  bool get atPartlyNotedGap =>
+      _inGap &&
+      _incomingBreaks[_index].noted > 0 &&
+      _incomingBreaks[_index].unknown > 0;
   bool get nextManualGapConnection =>
-      !lastRecordedSection &&
-      _manualGap(currentRecordedSegment, _indices[_index + 1]);
+      _outgoingBreaks.noted > 0 && _outgoingBreaks.unknown == 0;
+  bool get nextPartlyNotedGap =>
+      _outgoingBreaks.noted > 0 && _outgoingBreaks.unknown > 0;
   Coordinate? get nextRecordedStart {
     final start = _oriented(currentRecordedSegment).first;
     return _inGap && start.accuracy <= 8 ? start.coordinate : null;

@@ -1,5 +1,6 @@
 // Product copy. Keep user and provider content unchanged.
 const english = <String, String>{
+  "找到 1 個地點，請核對名稱及地址。": "Found 1 place. Check the name and address.",
   "問一下": "Ask", // Legacy menu question, not the live camera action.
   "問目前畫面": "Ask about the view",
   "雙模型試驗辨識中。": "Dual-model trial recognition.",
@@ -123,10 +124,10 @@ const english = <String, String>{
   "略過說明": "Skip introduction",
   "將相機對準前方，開始後聽取物件名稱。": "Point the camera ahead. Start to hear object names.",
   "只辨識支援的物件；不代表前方暢通。可隨時暫停或返回。": "Only supported objects are recognized. This does not establish clear space. Pause or go back at any time.",
-  "喺「路線導航」揀「照熟路行」或者「搜尋目的地」。":
-      "In Navigation, choose Follow a familiar route or Search for a destination.",
-  "搜尋目的地可搜尋地圖地點或已錄店舖；已在商場內，請揀「商場導航」。同行者可用錄路及管理。": "Find a map place or recorded shop. If already inside a mall, choose Mall navigation. Companions can record and manage routes.",
-  "揀「搜尋目的地」開始步行導航。": "Choose Search for a destination to start walking guidance.",
+  "喺「路線導航」揀「熟悉路線」或者「搜尋目的地」。":
+      "In Navigation, choose Familiar Routes or Search Destination.",
+  "搜尋目的地可搜尋地圖地點或已錄店舖；已在商場內，請揀「商場導航」。同行者可用錄路及管理。": "Find a map place or recorded shop. If already inside a mall, choose Mall Navigation. Companions can record and manage routes.",
+  "揀「搜尋目的地」開始步行導航。": "Choose Search Destination to start walking guidance.",
   "先核對地址同路線，再開始導航。": "Check the address and route before starting.",
   "搜尋步行目的地": "Search for a walking destination",
   "返回路線導航": "Back to navigation",
@@ -337,7 +338,8 @@ const english = <String, String>{
   "跳過": "Skip",
   "關閉更多操作": "Close more actions",
   "暫未辨識到支援的物件": "No supported objects detected yet",
-  "暫未有自動提示嘅物件，可按「問目前畫面」。": "No automatic object cues right now. Choose “Ask about the view”.",
+  "暫未有自動提示嘅物件，可按「問目前畫面」。":
+      "No automatic object cues right now. Choose “Ask about the view”.",
   "此裝置未提供粵語，正使用其他中文語音。":
       "Cantonese is unavailable. Another Chinese voice is in use.",
   "未能朗讀，可用讀屏或畫面查看指示。":

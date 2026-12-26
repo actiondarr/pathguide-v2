@@ -14,8 +14,8 @@ Future<MallDraftRecord> recordWait(
   await h.begin();
   await h.startPoint();
   await h.press('直行');
-  await h.wait(find.text('拍攝接近相片'));
-  await h.press('拍攝接近相片');
+  await h.wait(find.text('拍攝到達前嘅畫面'));
+  await h.press('拍攝到達前嘅畫面');
   await h.wait(find.text('拍攝固定位置／分叉'));
   await h.fork('A候梯');
   final before = await h.persisted();
@@ -189,7 +189,7 @@ void main() {
         // At the next lift wait, a saved group name can be reused or changed.
         // Merely selecting a suggestion must not record another lift.
         await h.press('直行');
-        await h.press('拍攝接近相片');
+        await h.press('拍攝到達前嘅畫面');
         await h.fork('另一個候梯點');
         await h.press('記錄升降機候梯點');
         final groups = find.byTooltip('揀已錄升降機組別');

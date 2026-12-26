@@ -77,35 +77,35 @@ void main() {
     expect(tutorial, 1);
   });
 
-  testWidgets(
-    'navigation hub is vertically centered and ordered like the design',
-    (tester) async {
-      await open(
-        tester,
-        AppLanguage.chinese,
-        const Size(430, 932),
-        1,
-        NavigationHubPage(
-          settings: AppSettings.memory(),
-          onOutdoor: () {},
-          onIndoor: () {},
-          onBack: () {},
-          onManage: () {},
-        ),
-      );
-      final search = tester.getRect(find.byTooltip('搜尋目的地'));
-      final indoor = tester.getRect(find.byTooltip('商場導航'));
-      expect(search.center.dx, closeTo(215, 1));
-      expect(indoor.center.dx, closeTo(215, 1));
-      expect(search.width, 128);
-      expect(indoor.width, 116);
-      expect(indoor.top, greaterThan(search.bottom));
-      expect(
-        tester.getTopLeft(find.text('錄路及管理（同行者）')).dy,
-        greaterThan(indoor.bottom),
-      );
-    },
-  );
+  testWidgets('navigation actions have equal widths near the top', (
+    tester,
+  ) async {
+    await open(
+      tester,
+      AppLanguage.chinese,
+      const Size(430, 932),
+      1,
+      NavigationHubPage(
+        settings: AppSettings.memory(),
+        onOutdoor: () {},
+        onIndoor: () {},
+        onBack: () {},
+        onManage: () {},
+      ),
+    );
+    final search = tester.getRect(find.byTooltip('搜尋目的地'));
+    final indoor = tester.getRect(find.byTooltip('商場導航'));
+    expect(search.center.dx, closeTo(215, 1));
+    expect(indoor.center.dx, closeTo(215, 1));
+    expect(search.width, indoor.width);
+    expect(search.width, greaterThanOrEqualTo(350));
+    expect(indoor.bottom, lessThan(580));
+    expect(indoor.top, greaterThan(search.bottom));
+    expect(
+      tester.getTopLeft(find.text('錄路及管理（同行者）')).dy,
+      greaterThan(indoor.bottom),
+    );
+  });
 
   for (final language in AppLanguage.values) {
     testWidgets(
@@ -161,8 +161,8 @@ void main() {
             onManage: () => manageTaps++,
           ),
         );
-        await reach(english ? 'Search for a destination' : '搜尋目的地');
-        await reach(english ? 'Mall navigation' : '商場導航');
+        await reach(english ? 'Search Destination' : '搜尋目的地');
+        await reach(english ? 'Mall Navigation' : '商場導航');
         final manage = find.text(
           english ? 'Record & manage routes (companion)' : '錄路及管理（同行者）',
         );

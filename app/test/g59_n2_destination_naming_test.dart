@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/l10n/app_language.dart';
 import 'package:pathguide/navigation/navigation_controller.dart';
@@ -57,7 +58,7 @@ void main() {
             ),
           );
           await t.pumpAndSettle();
-          expect(find.text(l('搜尋目的地', 'Search for a destination')), findsOneWidget);
+          expect(find.text(l('搜尋目的地', 'Search Destination')), findsOneWidget);
           expect(
             find.text(l('搜尋步行目的地', 'Search for a walking destination')),
             findsNothing,
@@ -83,13 +84,39 @@ void main() {
             t.widget<TextField>(field).decoration!.labelText,
             l('輸入地點或已錄店舖', 'Enter a place or recorded shop'),
           );
-          final fieldSemantics = t.getSemantics(field).label;
-          expect(
-            fieldSemantics,
-            contains(l('輸入地點或已錄店舖', 'Enter a place or recorded shop')),
+          final editor = find.byType(EditableText);
+          final expectedLabel = l(
+            '輸入地點或已錄店舖',
+            'Enter a place or recorded shop',
           );
+          final fieldSemantics = t.getSemantics(editor).getSemanticsData();
+          expect(fieldSemantics.label, contains(expectedLabel));
+          expect(fieldSemantics.flagsCollection.isTextField, isTrue);
+          expect(fieldSemantics.hasAction(SemanticsAction.tap), isTrue);
+          final fieldNode = find.semantics.byPredicate(
+            (node) =>
+                node.getSemanticsData().flagsCollection.isTextField &&
+                node.label.contains(expectedLabel),
+          );
+          expect(fieldNode, findsOneWidget);
           await captureG15(t, 'g59-n2-input-${language.name}-$compact');
-          await t.enterText(field, 'fixture');
+          t.semantics.tap(fieldNode);
+          await t.pumpAndSettle();
+          expect(t.widget<EditableText>(editor).focusNode.hasFocus, isTrue);
+          expect(
+            fieldNode.evaluate().single.getSemanticsData().hasAction(
+              SemanticsAction.setText,
+            ),
+            isTrue,
+          );
+          t.semantics.performAction(
+            fieldNode,
+            SemanticsAction.setText,
+            args: 'fixture',
+          );
+          await t.pumpAndSettle();
+          expect(t.widget<TextField>(field).controller!.text, 'fixture');
+          expect(t.getSemantics(editor).value, 'fixture');
           final search = find.widgetWithText(FilledButton, l('搜尋', 'Search'));
           await visible(search);
           await t.tap(search);
@@ -144,7 +171,7 @@ void main() {
     await t.pumpAndSettle();
     // Host platform is not iOS unless overridden; the cross-platform
     // fallback must still use the exact current goal name.
-    expect(find.textContaining('Search for a destination'), findsWidgets);
+    expect(find.textContaining('Search Destination'), findsWidgets);
     expect(find.textContaining('Choose Search destination'), findsNothing);
   }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));
 }

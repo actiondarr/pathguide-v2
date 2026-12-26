@@ -34,7 +34,7 @@ void main() {
               child: GuideCameraStage(
                 preview: const ColoredBox(color: Colors.black),
                 title: const GuideRouteHeading(
-                  title: 'Follow a familiar route',
+                  title: 'Familiar Routes',
                   destination: 'Bridge fixture with a very long name',
                 ),
                 end: action('End replay', Icons.close),
@@ -46,7 +46,10 @@ void main() {
                 pause: action('Recheck my location', Icons.my_location),
                 more: action('More actions', Icons.more_horiz),
                 question: action('Ask about the view', Icons.mic),
-                scene: action('Scene descriptions unavailable', Icons.center_focus_strong),
+                scene: action(
+                  'Scene descriptions unavailable',
+                  Icons.center_focus_strong,
+                ),
                 navigationStyle: true,
                 statusRibbon: const GuideRecognitionStatus(
                   phase: GuideRecognitionPhase.unavailable,

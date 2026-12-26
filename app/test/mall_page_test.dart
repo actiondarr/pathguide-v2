@@ -370,11 +370,11 @@ void main() {
         expect(find.text('拍攝目的地店門'), findsNothing);
         expect(find.text('完成錄製，檢查路線'), findsNothing);
         await captureG15(tester, '13-indoor-record-approach');
-        await tapLabel(tester, '拍攝接近相片');
+        await tapLabel(tester, '拍攝到達前嘅畫面');
         await waitFor(tester, find.text('拍攝固定位置／分叉'));
         expect(find.text('拍攝目的地店門'), findsOneWidget);
-        expect(find.text('拍攝接近相片'), findsNothing);
-        expect(find.text('重拍接近相片'), findsNothing);
+        expect(find.text('拍攝到達前嘅畫面'), findsNothing);
+        expect(find.text('重拍到達前嘅畫面'), findsNothing);
         expect(find.text('拍沿路店招'), findsNothing);
       }
 
@@ -429,7 +429,7 @@ void main() {
       tester.platformDispatcher.clearTextScaleFactorTestValue();
       await tester.pumpAndSettle();
       final capturesBeforeRetake = cameraSequence;
-      await more('重拍接近相片');
+      await more('重拍到達前嘅畫面');
       await waitFor(tester, find.text('拍攝固定位置／分叉'));
       expect(cameraSequence, capturesBeforeRetake + 1);
       recognized = ['優惠', 'KFC 分叉'];
@@ -705,7 +705,7 @@ void main() {
         await fixed(label('直行', 'Straight'));
         await waitFor(
           tester,
-          action(label('拍攝接近相片', 'Capture approach photo')),
+          action(label('拍攝到達前嘅畫面', 'Photograph the view before arrival')),
         );
         expect(
           action(
@@ -713,7 +713,7 @@ void main() {
           ).hitTestable(),
           findsOneWidget,
         );
-        await fixed(label('拍攝接近相片', 'Capture approach photo'));
+        await fixed(label('拍攝到達前嘅畫面', 'Photograph the view before arrival'));
         await waitFor(
           tester,
           action(label('拍攝目的地店門', 'Capture destination entrance')),

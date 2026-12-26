@@ -24,6 +24,10 @@ final class OutdoorRecordingMap: NSObject, FlutterPlatformView, MKMapViewDelegat
   private var nonReplayableLines: Set<ObjectIdentifier> = []
   private var landmarks: [MKPointAnnotation] = []
   private var hasCentered = false
+  private var browsingRecording = false
+  private var overviewMode = false
+  private var overviewBounds = MKMapRect.null
+  private var viewportGeneration = 0
 
   init(frame: CGRect, channel: FlutterMethodChannel) {
     self.channel = channel
@@ -34,7 +38,8 @@ final class OutdoorRecordingMap: NSObject, FlutterPlatformView, MKMapViewDelegat
     map.showsUserLocation = false
     map.isPitchEnabled = false
     map.isRotateEnabled = false
-    map.isScrollEnabled = false
+    map.isScrollEnabled = true
+    map.isZoomEnabled = true
     map.showsCompass = false
     map.overrideUserInterfaceStyle = .dark
     channel.setMethodCallHandler { [weak self] call, result in
@@ -57,7 +62,34 @@ final class OutdoorRecordingMap: NSObject, FlutterPlatformView, MKMapViewDelegat
   }
 
   func update(_ args: [String: Any]) {
+    if let action = args["cameraAction"] as? String {
+      switch action {
+      case "browse" where !overviewMode: browsingRecording = true
+      case "follow" where !overviewMode:
+        browsingRecording = false
+        if accuracyRing != nil { follow(position.coordinate) }
+      case "fit" where overviewMode:
+        if !overviewBounds.isNull {
+          viewportGeneration += 1
+          fitWhenLaidOut(overviewBounds, attempt: 0, generation: viewportGeneration)
+        }
+      case "in" where overviewMode, "out" where overviewMode:
+        viewportGeneration += 1
+        let current = map.visibleMapRect
+        let factor = action == "in" ? 0.5 : 2.0
+        let size = MKMapSize(width: min(MKMapRect.world.width, current.width * factor),
+                             height: min(MKMapRect.world.height, current.height * factor))
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return }
+        map.setVisibleMapRect(MKMapRect(origin: MKMapPoint(x: current.midX - size.width/2,
+                                                          y: current.midY - size.height/2),
+                                        size: size), animated: false)
+      default: break
+      }
+      // A camera action never changes the evidence overlays or requests GPS.
+      return
+    }
     let overview = args["overview"] as? Bool == true
+    overviewMode = overview
     if overview {
       map.isScrollEnabled = true
       map.isZoomEnabled = true
@@ -76,7 +108,7 @@ final class OutdoorRecordingMap: NSObject, FlutterPlatformView, MKMapViewDelegat
         return line
       }
       map.addOverlays(lines)
-      if !overview, !hasCentered, let last = segments.last?.last, let location = coordinate(last) {
+      if !overview, !hasCentered, !browsingRecording, let last = segments.last?.last, let location = coordinate(last) {
         follow(location)
       }
     }
@@ -102,7 +134,7 @@ final class OutdoorRecordingMap: NSObject, FlutterPlatformView, MKMapViewDelegat
     if overview {
       // Fit all recorded samples and landmarks, without introducing any edge
       // across separate recording segments. No live location is requested.
-      fitOverview(overviewCoordinates)
+      if args["fit"] as? Bool != false { fitOverview(overviewCoordinates) }
       return
     }
     guard args.keys.contains("position") else { return }
@@ -119,7 +151,7 @@ final class OutdoorRecordingMap: NSObject, FlutterPlatformView, MKMapViewDelegat
     let ring = MKCircle(center: location, radius: accuracy)
     accuracyRing = ring
     map.insertOverlay(ring, at: 0)
-    follow(location)
+    if !browsingRecording { follow(location) }
   }
 
   private func fitOverview(_ coordinates: [CLLocationCoordinate2D]) {
@@ -136,18 +168,19 @@ final class OutdoorRecordingMap: NSObject, FlutterPlatformView, MKMapViewDelegat
     guard !bounds.isNull else { return }
     // Flutter delivers platform view data at creation; let the actual view
     // size settle before applying the padded fit.
-    fitWhenLaidOut(bounds, attempt: 0)
+    overviewBounds = bounds
+    viewportGeneration += 1
+    fitWhenLaidOut(bounds, attempt: 0, generation: viewportGeneration)
   }
 
-  private func fitWhenLaidOut(_ rect: MKMapRect, attempt: Int) {
-    DispatchQueue.main.asyncAfter(deadline: .now() + (attempt == 0 ? 0 : 0.08)) { [weak self] in
-      guard let self else { return }
-      if self.map.bounds.width > 80 && self.map.bounds.height > 80 {
-        self.map.setVisibleMapRect(rect,
-          edgePadding: UIEdgeInsets(top: 40, left: 40, bottom: 40, right: 40),
-          animated: false)
-      } else if attempt < 8 {
-        self.fitWhenLaidOut(rect, attempt: attempt + 1)
+  private func fitWhenLaidOut(_ rect: MKMapRect, attempt: Int, generation: Int) {
+    guard generation == viewportGeneration else { return }
+    if map.bounds.width > 80 && map.bounds.height > 80 {
+      map.setVisibleMapRect(rect,
+        edgePadding: UIEdgeInsets(top: 40, left: 40, bottom: 40, right: 40), animated: false)
+    } else if attempt < 8 {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+        self?.fitWhenLaidOut(rect, attempt: attempt + 1, generation: generation)
       }
     }
   }

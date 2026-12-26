@@ -16,7 +16,6 @@ import 'package:pathguide/ui/app_theme.dart';
 import 'package:pathguide/ui/task_home_page.dart';
 
 import 'captured_route_store_test.dart' show TestVault;
-import 'mall_page_test.dart' show waitFor;
 import 'navigation_test.dart' as map_fixture;
 import 'outdoor_route_fixtures.dart';
 import 'support/g15_capture.dart';
@@ -88,129 +87,95 @@ void main() {
     });
 
     for (final rich in [true, false]) {
-      testWidgets('U6 real hub pinned search/indoor rich=$rich $language', (
-        t,
-      ) async {
-        final root = (await t.runAsync(
-          () => Directory.systemTemp.createTemp('hub-compact-u6-'),
-        ))!;
-        addTearDown(() => root.delete(recursive: true));
-        final settings = AppSettings.memory(language: language);
-        if (rich) {
-          for (var i = 1; i <= 3; i++) {
-            await settings.setOutdoorRouteFavorite('route$i', true);
-          }
-        }
-        final store = (await t.runAsync(() async {
-          final s = OutdoorRouteStore(
-            await EncryptedRouteStore.open(
-              root: root,
-              vault: TestVault(),
-              outdoor: true,
-            ),
-          );
+      testWidgets(
+        'U6 hub top controls and scrollable shortcuts rich=$rich $language',
+        (t) async {
+          final root = (await t.runAsync(
+            () => Directory.systemTemp.createTemp('hub-compact-u6-'),
+          ))!;
+          addTearDown(() => root.delete(recursive: true));
+          final settings = AppSettings.memory(language: language);
           if (rich) {
             for (var i = 1; i <= 3; i++) {
-              await s.save('route$i', 'Recorded route $i', cornerRoute());
+              await settings.setOutdoorRouteFavorite('route$i', true);
             }
           }
-          return s;
-        }))!;
-        final maps = map_fixture.MemoryStore()
-          ..favorites = rich
-              ? [
-                  SavedDestination.fromPlace(
-                    map_fixture.place(),
-                    'Map favourite one',
-                  ),
-                  SavedDestination(
-                    provider: MapProvider.apple,
-                    id: 'map-two',
-                    label: 'Map favourite two',
-                    savedAt: DateTime.utc(2026, 1, 1),
-                    applePlace: const Place(
+          final store = (await t.runAsync(() async {
+            final s = OutdoorRouteStore(
+              await EncryptedRouteStore.open(
+                root: root,
+                vault: TestVault(),
+                outdoor: true,
+              ),
+            );
+            if (rich) {
+              for (var i = 1; i <= 3; i++) {
+                await s.save('route$i', 'Recorded route $i', cornerRoute());
+              }
+            }
+            return s;
+          }))!;
+          final maps = map_fixture.MemoryStore()
+            ..favorites = rich
+                ? [
+                    SavedDestination.fromPlace(
+                      map_fixture.place(),
+                      'Map favourite one',
+                    ),
+                    SavedDestination(
                       provider: MapProvider.apple,
                       id: 'map-two',
-                      name: 'Second',
-                      address: 'Address',
-                      coordinate: Coordinate(22.3, 114.2),
+                      label: 'Map favourite two',
+                      savedAt: DateTime.utc(2026, 1, 1),
+                      applePlace: const Place(
+                        provider: MapProvider.apple,
+                        id: 'map-two',
+                        name: 'Second',
+                        address: 'Address',
+                        coordinate: Coordinate(22.3, 114.2),
+                      ),
                     ),
-                  ),
-                ]
-              : [];
-        final selections = <String>[];
-        final recordedStarts = <String>[];
-        final semantics = t.ensureSemantics();
-        await compactOpen(
-          t,
-          language,
-          NavigationHubPage(
-            settings: settings,
-            onBack: () {},
-            onFamiliar: () => selections.add('familiar'),
-            onManage: () => selections.add('manage'),
-            onOutdoor: () => selections.add('search'),
-            onIndoor: () => selections.add('indoor'),
-            favouriteShortcuts: OutdoorRouteList(
+                  ]
+                : [];
+          final selections = <String>[];
+          final recordedStarts = <String>[];
+          final semantics = t.ensureSemantics();
+          await compactOpen(
+            t,
+            language,
+            NavigationHubPage(
               settings: settings,
-              openStore: () async => store,
-              showHeading: false,
-              mode: OutdoorRouteListMode.ready,
-              favoriteShortcutLimit: 3,
-              startFavoritesImmediately: true,
-              directionalReplayBuilder:
-                  (snapshot, direction, startImmediately) {
-                    recordedStarts.add(snapshot.document.id);
-                    return const SizedBox();
-                  },
+              onBack: () {},
+              onFamiliar: () => selections.add('familiar'),
+              onManage: () => selections.add('manage'),
+              onOutdoor: () => selections.add('search'),
+              onIndoor: () => selections.add('indoor'),
+              favouriteShortcuts: OutdoorRouteList(
+                settings: settings,
+                openStore: () async => store,
+                showHeading: false,
+                mode: OutdoorRouteListMode.ready,
+                favoriteShortcutLimit: 3,
+                startFavoritesImmediately: true,
+                directionalReplayBuilder:
+                    (snapshot, direction, startImmediately) {
+                      recordedStarts.add(snapshot.document.id);
+                      return const SizedBox();
+                    },
+              ),
+              mapFavouriteShortcuts: MapFavouriteShortcuts(
+                settings: settings,
+                store: maps,
+                provider: MapProvider.apple,
+                onSelected: (destination) => selections.add(destination.label),
+              ),
             ),
-            mapFavouriteShortcuts: MapFavouriteShortcuts(
-              settings: settings,
-              store: maps,
-              provider: MapProvider.apple,
-              onSelected: (destination) => selections.add(destination.label),
-            ),
-          ),
-        );
-        final search = find.byTooltip(english ? 'Search for a destination' : '搜尋目的地');
-        final indoor = find.byTooltip(
-          english ? 'Mall navigation' : '商場導航',
-        );
-        void checkDock() {
-          expect(search.hitTestable(), findsOneWidget);
-          expect(indoor.hitTestable(), findsOneWidget);
-          expect(t.getSize(search).shortestSide, greaterThanOrEqualTo(48));
-          expect(t.getSize(indoor).shortestSide, greaterThanOrEqualTo(48));
-          expect(t.takeException(), isNull);
-        }
-
-        checkDock();
-        final searchRect = t.getRect(search), indoorRect = t.getRect(indoor);
-        final familiar = english ? 'Follow a familiar route' : '照熟路行';
-        final labels = t.semantics
-            .simulatedAccessibilityTraversal()
-            .map((node) => node.getSemanticsData().label)
-            .join('\n');
-        if (!rich) {
-          expect(labels.indexOf(familiar), greaterThanOrEqualTo(0));
-          expect(
-            labels.indexOf(familiar),
-            lessThan(labels.indexOf(english ? 'Search for a destination' : '搜尋目的地')),
           );
-        }
-        if (rich) {
-          // The favourite list is now first, ahead of the general familiar
-          // library action. Mount its first entry if the viewport is small.
-          if (find.text('Recorded route 3').evaluate().isEmpty) {
-            await t.drag(
-              find.byKey(const ValueKey('navigation-hub-favourites-scroll')),
-              const Offset(0, -180),
-            );
-            await t.pumpAndSettle();
-          }
-          await waitFor(t, find.text('Recorded route 3'));
-          expect(recordedStarts, isEmpty);
-          await captureG15(t, 'u6-hub-rich-top-${language.name}');
+          final search = find.byTooltip(
+            english ? 'Search Destination' : '搜尋目的地',
+          );
+          final indoor = find.byTooltip(english ? 'Mall Navigation' : '商場導航');
+          final familiar = find.byTooltip(english ? 'Familiar Routes' : '熟悉路線');
           final scroll = find
               .descendant(
                 of: find.byKey(
@@ -219,45 +184,93 @@ void main() {
                 matching: find.byType(Scrollable),
               )
               .first;
-          for (final name in [
-            'Recorded route 3',
-            'Recorded route 2',
-            'Recorded route 1',
-            'Map favourite one',
-            'Map favourite two',
-          ]) {
-            final target = find.text(name);
-            await t.scrollUntilVisible(target, 100, scrollable: scroll);
+          Future<void> reach(Finder target, {double delta = 100}) async {
+            if (target.evaluate().isEmpty) {
+              // The lower list is lazy and loads the real encrypted fixture
+              // asynchronously when mounted. Perform actual scrolling, yield
+              // I/O, then require the original destination/shortcut to exist.
+              for (
+                var step = 0;
+                step < 80 && target.evaluate().isEmpty;
+                step++
+              ) {
+                final state = t.state<ScrollableState>(scroll);
+                if ((delta > 0 &&
+                        state.position.pixels <
+                            state.position.maxScrollExtent - 5) ||
+                    (delta < 0 &&
+                        state.position.pixels >
+                            state.position.minScrollExtent + 5)) {
+                  await t.drag(scroll, Offset(0, -delta));
+                }
+                await t.pumpAndSettle();
+                await t.runAsync(
+                  () => Future<void>.delayed(const Duration(milliseconds: 50)),
+                );
+                await t.pumpAndSettle();
+              }
+            }
+            expect(
+              target,
+              findsOneWidget,
+              reason:
+                  'Actual visible labels: ${find.byType(Text).evaluate().map((e) => (e.widget as Text).data).whereType<String>().join(" | ")}',
+            );
             await t.ensureVisible(target);
             await t.pumpAndSettle();
-            expect(target.hitTestable(), findsOneWidget, reason: name);
-            checkDock();
-            expect(t.getRect(search), searchRect);
-            expect(t.getRect(indoor), indoorRect);
+            expect(target.hitTestable(), findsOneWidget);
+            expect(t.getSize(target).shortestSide, greaterThanOrEqualTo(48));
+            expect(t.takeException(), isNull);
           }
-          await captureG15(t, 'u6-hub-rich-maps-${language.name}');
-          await t.tap(find.text('Map favourite two'));
-          await t.pumpAndSettle();
-          expect(selections, ['Map favourite two']);
-        } else {
-          expect(find.text('Recorded route 3'), findsNothing);
-          expect(find.text('Map favourite one'), findsNothing);
-          await captureG15(t, 'u6-hub-empty-${language.name}');
-        }
-        await t.tap(search);
-        await t.pump();
-        await t.tap(indoor);
-        await t.pump();
-        expect(selections, [
-          ...(rich ? ['Map favourite two'] : <String>[]),
-          'search',
-          'indoor',
-        ]);
-        expect(recordedStarts, isEmpty);
-        checkDock();
-        semantics.dispose();
-        await t.pumpWidget(const SizedBox());
-      });
+
+          // The approved Build67 layout places the three primary entries before
+          // the secondary companion/favourites list; compact text may scroll.
+          await reach(familiar);
+          final labels = t.semantics
+              .simulatedAccessibilityTraversal()
+              .map((node) => node.getSemanticsData().label)
+              .join('\n');
+          expect(labels, contains(english ? 'Familiar Routes' : '熟悉路線'));
+          await reach(search);
+          await reach(indoor);
+          if (rich) {
+            await reach(find.text('Recorded route 3'));
+            expect(recordedStarts, isEmpty);
+            await captureG15(t, 'u6-hub-rich-top-${language.name}');
+            for (final name in [
+              'Recorded route 3',
+              'Recorded route 2',
+              'Recorded route 1',
+              'Map favourite one',
+              'Map favourite two',
+            ]) {
+              await reach(find.text(name));
+            }
+            await captureG15(t, 'u6-hub-rich-maps-${language.name}');
+            await t.tap(find.text('Map favourite two'));
+            await t.pumpAndSettle();
+            expect(selections, ['Map favourite two']);
+          } else {
+            expect(find.text('Recorded route 3'), findsNothing);
+            expect(find.text('Map favourite one'), findsNothing);
+            await captureG15(t, 'u6-hub-empty-${language.name}');
+          }
+          await reach(search, delta: -100);
+          await t.tap(search);
+          await t.pump();
+          await reach(indoor);
+          await t.tap(indoor);
+          await t.pump();
+          expect(selections, [
+            ...(rich ? ['Map favourite two'] : <String>[]),
+            'search',
+            'indoor',
+          ]);
+          expect(recordedStarts, isEmpty);
+          semantics.dispose();
+          await t.pumpWidget(const SizedBox());
+        },
+      );
     }
 
     testWidgets(

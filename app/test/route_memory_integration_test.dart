@@ -58,23 +58,29 @@ void main() {
               .byKey(const ValueKey('settings-page'))
               .evaluate()
               .isNotEmpty) {
-            await t.scrollUntilVisible(
-              find.text(tr('開發測試', 'Developer testing')),
-              150,
+            final settingsPage = find.byKey(const ValueKey('settings-page'));
+            final developer = find.byKey(
+              const ValueKey('settings-developer-row'),
             );
-            await t.ensureVisible(
-              find.widgetWithText(
-                OutlinedButton,
-                tr('開發測試', 'Developer testing'),
+            expect(
+              find.descendant(
+                of: developer,
+                matching: find.text(tr('開發測試', 'Developer testing')),
               ),
+              findsOneWidget,
             );
+            await t.ensureVisible(developer);
             await t.pumpAndSettle();
-            await t.tap(
-              find.widgetWithText(
-                OutlinedButton,
-                tr('開發測試', 'Developer testing'),
-              ),
-            );
+            for (
+              var i = 0;
+              i < 5 && developer.hitTestable().evaluate().isEmpty;
+              i++
+            ) {
+              await t.drag(settingsPage, const Offset(0, -140));
+              await t.pumpAndSettle();
+            }
+            expect(developer.hitTestable(), findsOneWidget);
+            await t.tap(developer);
             await t.pumpAndSettle();
           }
           final entry = find.ancestor(

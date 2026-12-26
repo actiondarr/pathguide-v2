@@ -78,12 +78,14 @@ class DemoPage extends StatefulWidget {
     this.onAccount,
     this.developerControls = false,
     this.questionInterpreter,
+    this.sceneBackend,
   });
 
   /// Tests and demo tooling can start in mock mode without racing native setup.
   /// The shipped app keeps the camera default.
   final bool developerControls;
   final QuestionInterpreter? questionInterpreter;
+  final SceneBackend? sceneBackend;
   final SourceMode initialMode;
   final AppSettings settings;
   final VoidCallback? onBack;
@@ -102,7 +104,9 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
   late final SpeechCoordinator _voice;
   late final LiveSceneController _scene;
   bool get _sceneFeature =>
-      _isIOS && const bool.fromEnvironment('SCENE_DESCRIPTION_ENABLED');
+      _isIOS &&
+      (widget.sceneBackend != null ||
+          const bool.fromEnvironment('SCENE_DESCRIPTION_ENABLED'));
 
   bool get _recognizing => _active && _requestedRunning && _sourceReady;
   bool get _canObserve =>
@@ -226,8 +230,9 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
       );
       await source.setSceneObservation(true);
       if (_isCurrent(generation) && identical(source, _source)) {
-        _scene.setAvailable(true);
-        unawaited(_scene.refreshStatus());
+        _scene.setAvailable(
+          true,
+        ); // Local readiness only; no server read before consent.
       }
     } catch (error) {
       if (!_isCurrent(generation) || !identical(source, _source)) return;
@@ -257,6 +262,8 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
         _mode != SourceMode.camera) {
       return;
     }
+    final generation = _sourceGeneration;
+    final source = _source;
     _stopSpeech();
     _scene.interrupt();
     _controlsOpen = true;
@@ -265,8 +272,11 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
       builder: (context) => AlertDialog(
         scrollable: true,
         title: const AppText('開啟場景模式？'),
-        content: AppText(
-          '開啟後會在畫面穩定時取相傳到 Qwen 分析，可能產生費用。先概述環境，再於重要變化或轉向後補充。場景模式會暫停普通物件播報。分析受限、失敗或等候達五秒時，會按設定恢復物件播報。收到有效描述後會再以場景為主。導航提示優先。只描述可見畫面，不判斷距離或通行。可隨時關閉。伺服器許可、到期時間及費用限制仍然適用，開關不會重設用量。',
+        content: Text(
+          guideSceneConsent(
+            english: widget.settings.language == AppLanguage.english,
+            navigation: false,
+          ),
         ),
         actions: [
           TextButton(
@@ -282,8 +292,16 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
       ),
     );
     _controlsOpen = false;
-    if (!mounted || !_recognizing || accepted != true) return;
+    if (!mounted ||
+        !_recognizing ||
+        accepted != true ||
+        !_canObserve ||
+        generation != _sourceGeneration ||
+        !identical(source, _source)) {
+      return;
+    }
     _scene.setAutomatic(true);
+    if (_scene.automatic) unawaited(_scene.refreshStatus());
   }
 
   StreamSubscription<VisionFrame>? _sub;
@@ -471,7 +489,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     _voice = SpeechCoordinator(_environmentSpeaker);
     _scene = LiveSceneController(
       capture: _captureScene,
-      backend: FirebaseSceneBackend(),
+      backend: widget.sceneBackend ?? FirebaseSceneBackend(),
       detail: () => widget.settings.sceneDetail,
       speaker: _CantoneseSceneSpeaker(
         _voice,

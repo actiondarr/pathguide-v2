@@ -38,14 +38,20 @@ void main() {
       expect(find.text('開發測試'), findsOneWidget);
       expect(find.text('未來功能'), findsNothing);
       expect(find.text('模型與下載'), findsNothing);
-      final developerButton = find.ancestor(
-        of: find.text('開發測試'),
-        matching: find.byWidgetPredicate((widget) => widget is OutlinedButton),
+      final developerButton = find.byKey(
+        const ValueKey('settings-developer-row'),
       );
       await t.ensureVisible(developerButton);
       await t.pumpAndSettle();
-      for (var i = 0; i < 5 && developerButton.hitTestable().evaluate().isEmpty; i++) {
-        await t.drag(find.byKey(const ValueKey('settings-page')), const Offset(0, -140));
+      for (
+        var i = 0;
+        i < 5 && developerButton.hitTestable().evaluate().isEmpty;
+        i++
+      ) {
+        await t.drag(
+          find.byKey(const ValueKey('settings-page')),
+          const Offset(0, -140),
+        );
         await t.pumpAndSettle();
       }
       expect(developerButton.hitTestable(), findsOneWidget);

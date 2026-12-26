@@ -277,7 +277,7 @@ class Journey {
     await press(zh, en);
     // Auto-candidate collection already runs; the retained manual fallback
     // is chosen deliberately for these same four baseline passages.
-    await press('拍攝接近相片', 'Capture approach photo');
+    await press('拍攝到達前嘅畫面', 'Photograph the view before arrival');
     await control('拍攝固定位置／分叉', 'Capture fixed position or junction');
   }
 
@@ -384,7 +384,10 @@ class Journey {
     await h.wait(find.textContaining(l('已暫存 2 張', '2 photos held')));
     await shot('auto-candidates-two');
     await press('停止取景，揀沿路相片', 'Stop capture and choose route photos');
-    expect(find.text(l('已選接近相片', 'Approach photo selected')), findsOneWidget);
+    expect(
+      find.text(l('已選到達前相片', 'Before-arrival photo selected')),
+      findsOneWidget,
+    );
     expect(
       t.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
       isTrue,

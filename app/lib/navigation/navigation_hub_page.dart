@@ -4,9 +4,9 @@ import 'package:flutter/material.dart';
 
 import '../settings/app_settings.dart';
 import '../ui/guide_design.dart';
-import '../ui/app_theme.dart';
 import 'navigation_models.dart';
 import 'navigation_services.dart';
+import 'destination_widgets.dart';
 
 class NavigationHubPage extends StatelessWidget {
   const NavigationHubPage({
@@ -29,186 +29,93 @@ class NavigationHubPage extends StatelessWidget {
   String t(String zh, String en) =>
       settings.language == AppLanguage.english ? en : zh;
 
-  Widget _caption(BuildContext context, String text) => Padding(
-    padding: const EdgeInsets.only(top: 6),
-    child: Text(
-      text,
-      textAlign: TextAlign.center,
-      style: Theme.of(context).textTheme.bodyMedium
-          ?.copyWith(color: AppColors.textMuted, fontWeight: FontWeight.w600),
-    ),
-  );
-
-  Widget _familiarHub(BuildContext context, BoxConstraints viewport) {
-    final compactLabels =
-        viewport.maxWidth < 375 ||
-        MediaQuery.textScalerOf(context).scale(16) > 19;
-    final roomy = viewport.maxHeight >= 700 && !compactLabels;
-    final english = settings.language == AppLanguage.english;
-    final search = t('搜尋目的地', 'Search for a destination');
-    final indoor = t('商場導航', 'Mall navigation');
-    return Column(
-      key: const ValueKey('navigation-hub'),
-      children: [
-        Padding(
-          padding: EdgeInsets.fromLTRB(
-            16,
-            roomy ? viewport.maxHeight * .067 : 8,
-            16,
-            4,
+  Widget _hub(BuildContext context) {
+    final entries = [
+      if (onFamiliar != null)
+        NavigationEntry(
+          key: const ValueKey('nav-entry-familiar'),
+          icon: Icons.directions_walk_rounded,
+          label: t('熟悉路線', 'Familiar Routes'),
+          subtitle: t(
+            '選擇已錄路線，先核對起點。',
+            'Choose a recorded walk and check its start.',
           ),
-          child: Row(
+          onTap: onFamiliar,
+          emphasis: true,
+        ),
+      NavigationEntry(
+        key: const ValueKey('nav-entry-search'),
+        icon: Icons.search_rounded,
+        label: t('搜尋目的地', 'Search Destination'),
+        subtitle: t('搜尋香港地點或已錄店舖。', 'Find a Hong Kong place or recorded shop.'),
+        onTap: onOutdoor,
+      ),
+      NavigationEntry(
+        key: const ValueKey('nav-entry-mall'),
+        icon: Icons.apartment_rounded,
+        label: t('商場導航', 'Mall Navigation'),
+        subtitle: onIndoor == null
+            ? t('商場導航目前先支援 iPhone。', 'Mall navigation is available on iPhone.')
+            : t('已在商場內，選擇店舖。', 'Already inside a mall? Choose a shop.'),
+        onTap: onIndoor,
+      ),
+    ];
+    // The finite action/shortcut list must remain mounted while users
+    // scroll at larger font sizes, including authenticated route loading.
+    return SingleChildScrollView(
+      key: const ValueKey('navigation-hub-favourites-scroll'),
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
             children: [
               IconButton.filled(
                 onPressed: onBack,
                 tooltip: t('返回首頁', 'Back to home'),
-                style: IconButton.styleFrom(
-                  minimumSize: const Size.square(48),
-                  backgroundColor: AppColors.surfaceRaised,
-                  foregroundColor: AppColors.text,
-                ),
                 icon: const Icon(Icons.chevron_left),
+                style: IconButton.styleFrom(minimumSize: const Size.square(48)),
               ),
               Expanded(
-                child: Center(
-                  child: Semantics(
-                    header: true,
-                    child: Text(
-                      t('路線導航', 'Navigation'),
-                      textAlign: TextAlign.center,
-                      style: roomy
-                          ? Theme.of(context).textTheme.headlineMedium
-                          : Theme.of(context).textTheme.titleLarge
-                                ?.copyWith(fontSize: 16),
-                    ),
+                child: Semantics(
+                  header: true,
+                  child: Text(
+                    t('路線導航', 'Navigation'),
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.headlineMedium,
                   ),
                 ),
               ),
               const SizedBox(width: 48),
             ],
           ),
-        ),
-        Expanded(
-          child: ListView(
-            key: const ValueKey('navigation-hub-favourites-scroll'),
-            padding: EdgeInsets.fromLTRB(
-              roomy ? 24 : 12,
-              roomy ? 16 : 4,
-              roomy ? 24 : 12,
-              8,
+          const SizedBox(height: 16),
+          Semantics(
+            header: true,
+            child: Text(
+              t('開始導航', 'Start navigation'),
+              style: Theme.of(context).textTheme.titleMedium,
             ),
-            children: [
-              ?favouriteShortcuts,
-              ?mapFavouriteShortcuts,
-              Card(
-                color: AppColors.surfaceRaised,
-                child: roomy
-                    ? GuideManagementEntry(
-                        emphasized: true,
-                        icon: Icons.directions_walk_rounded,
-                        title: t('照熟路行', 'Follow a familiar route'),
-                        subtitle: t(
-                          '直接揀已錄戶外路線，核對起點後再開始。',
-                          'Choose a recorded outdoor walk; check the start before beginning.',
-                        ),
-                        onPressed: onFamiliar,
-                      )
-                    : Semantics(
-                        button: true,
-                        label: t('照熟路行', 'Follow a familiar route'),
-                        hint: t(
-                          '直接揀已錄戶外路線，核對起點後再開始。',
-                          'Choose a recorded outdoor walk; check the start before beginning.',
-                        ),
-                        onTap: onFamiliar,
-                        excludeSemantics: true,
-                        child: ListTile(
-                          onTap: onFamiliar,
-                          leading: const Icon(
-                            Icons.directions_walk_rounded,
-                            color: AppColors.primary,
-                          ),
-                          title: Text(
-                            t('照熟路行', 'Follow a familiar route'),
-                            style: const TextStyle(fontWeight: FontWeight.w800),
-                          ),
-                          subtitle: Text(t('先核對起點', 'Check start first')),
-                          trailing: const Icon(Icons.chevron_right),
-                        ),
-                      ),
+          ),
+          // Allow content to grow with the font. At regular size the three rows
+          // share one height. At large sizes users can scroll, not lose controls.
+          for (final entry in entries)
+            Padding(padding: const EdgeInsets.only(top: 10), child: entry),
+          if (onManage != null) ...[
+            const SizedBox(height: 14),
+            const Divider(),
+            Semantics(
+              header: true,
+              child: Text(
+                t('同行者工具', 'Companion tools'),
+                style: Theme.of(context).textTheme.titleMedium,
               ),
-            ],
-          ),
-        ),
-        DecoratedBox(
-          key: const ValueKey('navigation-hub-primary-dock'),
-          decoration: const BoxDecoration(
-            color: AppColors.background,
-            border: Border(top: BorderSide(color: AppColors.border)),
-          ),
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(
-              12,
-              roomy ? 12 : 8,
-              12,
-              roomy ? 16 : 8,
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: GuideRoundAction(
-                        icon: Icons.search_rounded,
-                        size: roomy
-                            ? GuideActionSize.primary
-                            : GuideActionSize.compact,
-                        boldLabel: true,
-                        label: search,
-                        visibleLabel: compactLabels && english
-                            ? 'Search'
-                            : search,
-                        semanticHint: t(
-                          '地點、店舖、收藏及最近目的地，重新規劃路線。',
-                          'Places, shops, favourites and recent destinations; plan a route again.',
-                        ),
-                        onPressed: onOutdoor,
-                      ),
-                    ),
-                    Expanded(
-                      child: GuideRoundAction(
-                        icon: Icons.apartment_rounded,
-                        size: GuideActionSize.compact,
-                        tone: GuideTone.secondary,
-                        label: indoor,
-                        visibleLabel: compactLabels
-                            ? t('商場導航', 'Mall')
-                            : indoor,
-                        semanticHint: onIndoor == null
-                            ? t(
-                                '室內導航目前先支援 iPhone。',
-                                'Indoor navigation is available on iPhone.',
-                              )
-                            : t(
-                                '已經喺商場？由呢度出發。',
-                                'Already inside a mall? Start here.',
-                              ),
-                        onPressed: onIndoor,
-                      ),
-                    ),
-                  ],
-                ),
-                if (onManage != null) ...[
-                  const Divider(color: AppColors.border),
-                  _managementEntry(compact: compactLabels),
-                ],
-              ],
-            ),
-          ),
-        ),
-      ],
+            _managementEntry(),
+          ],
+          ?favouriteShortcuts, ?mapFavouriteShortcuts,
+        ],
+      ),
     );
   }
 
@@ -241,86 +148,8 @@ class NavigationHubPage extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => SafeArea(
-    child: LayoutBuilder(
-      builder: (context, viewport) {
-        if (onFamiliar != null) return _familiarHub(context, viewport);
-        final roomy =
-            viewport.maxHeight >= 700 &&
-            MediaQuery.textScalerOf(context).scale(16) <= 19;
-        final h = viewport.maxHeight;
-        return ListView(
-          key: const ValueKey('navigation-hub'),
-          padding: EdgeInsets.fromLTRB(24, roomy ? h * .067 : 12, 24, 24),
-          children: [
-            Row(
-              children: [
-                IconButton.filled(
-                  onPressed: onBack,
-                  tooltip: t('返回首頁', 'Back to home'),
-                  style: IconButton.styleFrom(
-                    minimumSize: const Size.square(48),
-                    backgroundColor: AppColors.surfaceRaised,
-                    foregroundColor: AppColors.text,
-                  ),
-                  icon: const Icon(Icons.chevron_left),
-                ),
-                Expanded(
-                  child: Center(
-                    child: Semantics(
-                      header: true,
-                      child: Text(
-                        t('路線導航', 'Navigation'),
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.headlineMedium,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 48),
-              ],
-            ),
-            ?mapFavouriteShortcuts,
-            SizedBox(height: roomy ? h * .106 : 20),
-            GuideRoundAction(
-              icon: Icons.search_rounded,
-              size: roomy ? GuideActionSize.hubSearch : GuideActionSize.primary,
-              boldLabel: true,
-              label: t('搜尋目的地', 'Search for a destination'),
-              onPressed: onOutdoor,
-            ),
-            _caption(
-              context,
-              t('地點、店舖、已錄戶外路線', 'Places, shops and recorded outdoor routes'),
-            ),
-            SizedBox(height: roomy ? h * .092 : 24),
-            GuideRoundAction(
-              icon: Icons.apartment_rounded,
-              size: roomy ? GuideActionSize.hubIndoor : GuideActionSize.primary,
-              tone: GuideTone.green,
-              boldLabel: true,
-              label: t('商場導航', 'Mall navigation'),
-              onPressed: onIndoor,
-            ),
-            _caption(
-              context,
-              onIndoor == null
-                  ? t(
-                      '室內導航目前先支援 iPhone。',
-                      'Indoor navigation is available on iPhone.',
-                    )
-                  : t('已經喺商場？由呢度出發。', 'Already inside a mall? Start here.'),
-            ),
-            if (onManage != null) ...[
-              SizedBox(height: roomy ? h * .08 : 20),
-              const Divider(color: AppColors.border),
-              _managementEntry(),
-            ],
-          ],
-        );
-      },
-    ),
-  );
+  Widget build(BuildContext context) =>
+      SafeArea(key: const ValueKey('navigation-hub'), child: _hub(context));
 }
 
 /// Ordinary map favourites are distinct from recorded walks. An explicit tap

@@ -913,67 +913,86 @@ void main() {
     await tester.pump();
     await services.stream.close();
   });
-  testWidgets(
-    'reader output excludes simultaneous TTS and map provider mismatch is visible',
-    (tester) async {
-      final services = Services();
-      final nav = NavigationController(
-        searchService: services,
-        routeService: services,
-        location: services,
-        store: MemoryStore(),
-        clock: () => services.now,
-      );
-      final speaker = RecordingNavigationSpeaker();
-      final announcements = <Object?>[];
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      messenger.setMockDecodedMessageHandler<dynamic>(
-        SystemChannels.accessibility,
-        (value) async {
-          announcements.add(value);
-          return null;
-        },
-      );
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: MediaQuery(
-              data: const MediaQueryData(accessibleNavigation: true),
-              child: NavigationPage(
-                settings: AppSettings.memory(),
-                controller: nav,
-                speech: SilentSpeech(),
-                speaker: speaker,
+  for (final supportsAnnounce in [true, false]) {
+    testWidgets(
+      'reader output excludes simultaneous TTS and map provider mismatch is visible (announce=$supportsAnnounce)',
+      (tester) async {
+        final semantics = tester.ensureSemantics();
+        final services = Services();
+        final nav = NavigationController(
+          searchService: services,
+          routeService: services,
+          location: services,
+          store: MemoryStore(),
+          clock: () => services.now,
+        );
+        final speaker = RecordingNavigationSpeaker();
+        final announcements = <Object?>[];
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockDecodedMessageHandler<dynamic>(
+          SystemChannels.accessibility,
+          (value) async {
+            announcements.add(value);
+            return null;
+          },
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MediaQuery(
+                data: MediaQueryData(
+                  accessibleNavigation: true,
+                  supportsAnnounce: supportsAnnounce,
+                ),
+                child: NavigationPage(
+                  settings: AppSettings.memory(),
+                  controller: nav,
+                  speech: SilentSpeech(),
+                  speaker: speaker,
+                ),
               ),
             ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('講出目的地'));
-      await tester.pumpAndSettle();
-      expect(speaker.words, isEmpty);
-      expect(
-        announcements.where((x) => x.toString().contains('找到')),
-        hasLength(1),
-      );
-      await tester.pumpWidget(const SizedBox());
-      await tester.pump();
-      await services.stream.close();
-      messenger.setMockDecodedMessageHandler<dynamic>(
-        SystemChannels.accessibility,
-        null,
-      );
-      await tester.pumpWidget(
-        MaterialApp(
-          home: NavigationMap(
-            provider: MapProvider.apple,
-            route: route(MapProvider.google),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('講出目的地'));
+        await tester.pumpAndSettle();
+        expect(speaker.words, isEmpty);
+        final count = find.text('找到 1 個地點，請核對名稱及地址。');
+        expect(count, findsOneWidget);
+        expect(
+          tester.getSemantics(count).flagsCollection.isLiveRegion,
+          !supportsAnnounce,
+        );
+        final countNodes = find.semantics.byPredicate(
+          (node) => node.label.contains('找到 1 個地點，請核對名稱及地址。'),
+        );
+        expect(countNodes, findsOneWidget);
+        expect(
+          announcements.where((x) => x.toString().contains('找到')),
+          hasLength(supportsAnnounce ? 1 : 0),
+        );
+        expect(services.starts, 0);
+        expect(services.calculations, 0);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+        await services.stream.close();
+        messenger.setMockDecodedMessageHandler<dynamic>(
+          SystemChannels.accessibility,
+          null,
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            home: NavigationMap(
+              provider: MapProvider.apple,
+              route: route(MapProvider.google),
+            ),
           ),
-        ),
-      );
-      expect(find.text('地圖與路線來源不符。'), findsOneWidget);
-    },
-  );
+        );
+        expect(find.text('地圖與路線來源不符。'), findsOneWidget);
+        semantics.dispose();
+      },
+    );
+  }
 }

@@ -10,7 +10,7 @@ Future<bool?> showTaskIntroduction(BuildContext context, AppTask task) {
     AppTask.navigation
         when !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS =>
       (
-        '喺「路線導航」揀「照熟路行」或者「搜尋目的地」。',
+        '喺「路線導航」揀「熟悉路線」或者「搜尋目的地」。',
         '搜尋目的地可搜尋地圖地點或已錄店舖；已在商場內，請揀「商場導航」。同行者可用錄路及管理。',
       ),
     AppTask.navigation => ('揀「搜尋目的地」開始步行導航。', '先核對地址同路線，再開始導航。'),

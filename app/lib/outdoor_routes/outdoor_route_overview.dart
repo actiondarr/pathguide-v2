@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -56,19 +57,13 @@ class OutdoorRouteOverview extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 8),
-        SizedBox(
-          height: 260,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: Semantics(
-              image: true,
-              excludeSemantics: true,
-              label: tr(
-                '錄製路線圖，${segments.length} 段已錄軌跡，${playable.length} 段可重行，$excluded 段未可重行，${track.marks.length} 個路標。',
-                'Recorded track map. ${segments.length} segments, ${playable.length} replayable, $excluded not replayable, ${track.marks.length} landmarks.',
-              ),
-              child: _OverviewMap(track: track, english: english),
-            ),
+        _OverviewMap(
+          key: ObjectKey(track),
+          track: track,
+          english: english,
+          label: tr(
+            '錄製路線圖，${segments.length} 段已錄軌跡，${playable.length} 段可重行，$excluded 段未可重行，${track.marks.length} 個路標。',
+            'Recorded track map. ${segments.length} segments, ${playable.length} replayable, $excluded not replayable, ${track.marks.length} landmarks.',
           ),
         ),
         const SizedBox(height: 8),
@@ -97,11 +92,11 @@ class OutdoorRouteOverview extends StatelessWidget {
               tr('最後已錄點', 'Last recorded point'),
             ),
             _legend(Icons.place, AppColors.textMuted, tr('路標', 'Landmark')),
-            if (track.hasGap)
+            if (gaps - annotated - repaired > 0)
               _legend(
                 Icons.warning_amber,
                 AppColors.danger,
-                tr('缺口邊界（未連線）', 'Gap boundary (not connected)'),
+                tr('連通未核實（無 GPS）', 'Connection not checked (no GPS)'),
               ),
             if (annotated > 0)
               _legend(
@@ -169,7 +164,7 @@ class OutdoorRouteOverview extends StatelessWidget {
             header: true,
             child: Text(
               tr(
-                '手動接駁缺口（實地連通註記）',
+                '同行者確認：呢段曾經行得通',
                 'Manually connect gaps (physical continuity notes)',
               ),
             ),
@@ -352,10 +347,13 @@ class OutdoorRouteOverview extends StatelessWidget {
               onPressed: () => _confirmManualGap(context, left, noted),
               child: Text(
                 noted
-                    ? tr('撤銷缺口 ${left + 1} 接駁註記', 'Revoke gap ${left + 1} note')
+                    ? tr(
+                        '移除接駁 ${left + 1} 嘅步行註記',
+                        'Remove walked note ${left + 1}',
+                      )
                     : tr(
-                        '手動接駁缺口 ${left + 1}',
-                        'Manually connect gap ${left + 1}',
+                        '標記接駁 ${left + 1} 已行過',
+                        'Mark gap ${left + 1} as walked',
                       ),
               ),
             ),
@@ -554,6 +552,9 @@ class _OutdoorRoutePreviewPageState extends State<OutdoorRoutePreviewPage> {
 
   Widget _repairSummary() {
     final report = _repairReport;
+    final notes = report.items
+        .where((i) => i.kind == RepairIssueKind.manualGap)
+        .length;
     final usable = track.traversalSegmentIndices
         .where(report.forwardSections.contains)
         .firstOrNull;
@@ -570,15 +571,19 @@ class _OutdoorRoutePreviewPageState extends State<OutdoorRoutePreviewPage> {
         if (usable != null)
           Text(
             tr(
-              '首個可重行實錄路段 ${(outdoorDistance(track.segments[usable])).round()} 米。實際起點及定位仍須核對。',
-              'First replayable recorded section ${(outdoorDistance(track.segments[usable])).round()} m. The actual start and position still require verification.',
+              report.forwardSections.length == 1 && track.partiallyReplayable
+                  ? '只有第 ${usable + 1} 段有足夠 GPS 可重行（${outdoorDistance(track.segments[usable]).round()} 米）。到呢段終點只代表用完可用路段，未確認全程到達。'
+                  : '首個可重行實錄路段 ${outdoorDistance(track.segments[usable]).round()} 米。實際起點及定位仍須核對。',
+              report.forwardSections.length == 1 && track.partiallyReplayable
+                  ? 'Only section ${usable + 1} has enough GPS to replay (${outdoorDistance(track.segments[usable]).round()} m). Its end does not confirm arrival at the destination.'
+                  : 'First replayable recorded section ${outdoorDistance(track.segments[usable]).round()} m. The actual start and position still require verification.',
             ),
           ),
         if (report.items.isNotEmpty)
           Text(
             tr(
-              '${report.items.length} 項待核對／補錄。不會因缺口而禁止其餘合資格路段。',
-              '${report.items.length} review/repair items. A gap does not disable other eligible recorded sections.',
+              '待核對／可補錄：${report.items.length - notes} 項。${notes > 0 ? "另有 $notes 個去程接駁已由同行者行過，無 GPS 方向。" : ""} 其餘可用路段可繼續重行。',
+              'Items to review or optionally re-record: ${report.items.length - notes}.${notes > 0 ? " Outbound connections walked by a companion: $notes. These notes give no GPS directions." : ""} Other usable sections stay available.',
             ),
           ),
         if (track.coveredPassages.isNotEmpty)
@@ -755,7 +760,12 @@ class _OutdoorRoutePreviewPageState extends State<OutdoorRoutePreviewPage> {
                       contentPadding: EdgeInsets.zero,
                       title: Text(_repairIssue(item)),
                       subtitle: Text(
-                        item.repairLeftSegment != null
+                        item.kind == RepairIssueKind.manualGap
+                            ? tr(
+                                '已確認接駁行得通，唔需要再確認。想喺呢段得到錄路方向，先需要親身補錄 GPS。',
+                                'The connection was confirmed on foot. No repeat confirmation is needed. Re-record GPS only if you want recorded directions here.',
+                              )
+                            : item.repairLeftSegment != null
                             ? tr(
                                 '可到兩端核對並補錄。',
                                 'Both recorded ends can be independently checked and recorded.',
@@ -979,73 +989,250 @@ List<_Pin> _pins(OutdoorTrack track, bool english) {
   ];
 }
 
-class _OverviewMap extends StatelessWidget {
-  const _OverviewMap({required this.track, required this.english});
+class _OverviewMap extends StatefulWidget {
+  const _OverviewMap({
+    super.key,
+    required this.track,
+    required this.english,
+    required this.label,
+  });
   final OutdoorTrack track;
   final bool english;
+  final String label;
+  @override
+  State<_OverviewMap> createState() => _OverviewMapState();
+}
+
+class _OverviewMapState extends State<_OverviewMap> {
+  final _transform = TransformationController();
+  final _viewport = GlobalKey();
+  Matrix4? _gestureStart;
+  Offset _gestureFocus = Offset.zero;
+  MethodChannel? _map;
+  OutdoorTrack get track => widget.track;
+  bool get english => widget.english;
+  bool get native => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+  @override
+  void dispose() {
+    _transform.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(_OverviewMap old) {
+    super.didUpdateWidget(old);
+    if (old.english != english) _updateMarkers(initial: false);
+  }
+
+  void _updateMarkers({required bool initial}) {
+    final channel = _map;
+    if (channel == null) return;
+    final pins = _pins(track, english);
+    final playable = track.replayableSegmentIndices.toSet();
+    unawaited(
+      channel.invokeMethod<void>('update', {
+        'overview': true,
+        'fit': initial,
+        if (initial)
+          'nonReplayableSegments': [
+            for (var i = 0; i < track.segments.length; i++)
+              if (!track.replayable || !playable.contains(i)) i,
+          ],
+        if (initial)
+          'segments': [
+            for (final segment in track.segments)
+              [for (final point in segment) point.coordinate.toMap()],
+          ],
+        'marks': [
+          for (final pin in pins)
+            {...pin.coordinate.toMap(), 'role': pin.role, 'label': pin.label},
+        ],
+      }),
+    );
+  }
+
+  void _camera(String command) {
+    if (native) {
+      final channel = _map;
+      if (channel != null) {
+        unawaited(
+          channel.invokeMethod<void>('update', {'cameraAction': command}),
+        );
+      }
+      return;
+    }
+    if (command == 'fit') {
+      _transform.value = Matrix4.identity();
+      return;
+    }
+    final current = _transform.value;
+    final scale = current.getMaxScaleOnAxis();
+    final factor =
+        ((command == 'in' ? scale * 2 : scale / 2).clamp(0.5, 16.0)) / scale;
+    final viewport = _viewport.currentContext?.findRenderObject();
+    if (viewport is! RenderBox || !viewport.hasSize) return;
+    final mid = viewport.size.center(Offset.zero);
+    _transform.value =
+        Matrix4.translationValues(mid.dx, mid.dy, 0) *
+        Matrix4.diagonal3Values(factor, factor, factor) *
+        Matrix4.translationValues(-mid.dx, -mid.dy, 0) *
+        current;
+  }
 
   @override
   Widget build(BuildContext context) {
-    final pins = _pins(track, english);
     if (track.pointCount == 0) {
-      return ColoredBox(
-        color: AppColors.surfaceRaised,
-        child: Center(child: Text(english ? 'No recorded points' : '未有已錄定位點')),
-      );
-    }
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
-      return UiKitView(
-        key: ObjectKey(track),
-        viewType: OutdoorRecordingMap.viewType,
-        onPlatformViewCreated: (id) {
-          final channel = MethodChannel('${OutdoorRecordingMap.viewType}/$id');
-          unawaited(
-            channel.invokeMethod<void>('update', {
-              'overview': true,
-              'nonReplayableSegments': [
-                for (var i = 0; i < track.segments.length; i++)
-                  if (!track.replayable ||
-                      !track.replayableSegmentIndices.contains(i))
-                    i,
-              ],
-              'segments': [
-                for (final segment in track.segments)
-                  [for (final point in segment) point.coordinate.toMap()],
-              ],
-              'marks': [
-                for (final pin in pins)
-                  {
-                    ...pin.coordinate.toMap(),
-                    'role': pin.role,
-                    'label': pin.label,
-                  },
-              ],
-            }),
-          );
-        },
-      );
-    }
-    // A coordinate-based, explicitly labeled schematic when MapKit is not
-    // available. Used by Flutter UI fixtures; never invent street geometry.
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        CustomPaint(
-          painter: _TrackPainter(track: track, pins: pins),
+      return SizedBox(
+        height: 260,
+        child: ColoredBox(
+          color: AppColors.surfaceRaised,
+          child: Center(
+            child: Text(english ? 'No recorded points' : '未有已錄定位點'),
+          ),
         ),
-        Align(
-          alignment: Alignment.bottomCenter,
-          child: Padding(
-            padding: const EdgeInsets.all(5),
-            child: Text(
-              english ? 'Recorded coordinates · no base map' : '已錄座標示意 · 無底圖',
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: AppColors.textMuted, fontSize: 11),
+      );
+    }
+    Widget control(String action, IconData icon, String zh, String en) =>
+        IconButton(
+          key: ValueKey('outdoor-map-$action'),
+          tooltip: english ? en : zh,
+          onPressed: () => _camera(action),
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+          icon: Icon(icon),
+        );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(
+          key: _viewport,
+          height: 260,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: Semantics(
+              image: true,
+              excludeSemantics: true,
+              label: widget.label,
+              child: native
+                  ? UiKitView(
+                      viewType: OutdoorRecordingMap.viewType,
+                      // The map owns gestures begun inside it. The surrounding page
+                      // still scrolls from the legend, controls and every other row.
+                      gestureRecognizers: {
+                        Factory<OneSequenceGestureRecognizer>(
+                          EagerGestureRecognizer.new,
+                        ),
+                      },
+                      onPlatformViewCreated: (id) {
+                        if (!mounted) return;
+                        _map = MethodChannel(
+                          '${OutdoorRecordingMap.viewType}/$id',
+                        );
+                        _updateMarkers(initial: true);
+                      },
+                    )
+                  : RawGestureDetector(
+                      key: const ValueKey('outdoor-coordinate-map'),
+                      behavior: HitTestBehavior.opaque,
+                      gestures: {
+                        _MapScaleGestureRecognizer:
+                            GestureRecognizerFactoryWithHandlers<
+                              _MapScaleGestureRecognizer
+                            >(
+                              _MapScaleGestureRecognizer.new,
+                              (r) => r
+                                ..onStart = (d) {
+                                  _gestureStart = _transform.value.clone();
+                                  _gestureFocus = d.localFocalPoint;
+                                }
+                                ..onUpdate = (d) {
+                                  final start = _gestureStart;
+                                  if (start == null) return;
+                                  final base = start.getMaxScaleOnAxis();
+                                  final factor =
+                                      (base * d.scale).clamp(.5, 16.0) / base;
+                                  final here = d.localFocalPoint;
+                                  _transform.value =
+                                      Matrix4.translationValues(
+                                        here.dx,
+                                        here.dy,
+                                        0,
+                                      ) *
+                                      Matrix4.diagonal3Values(
+                                        factor,
+                                        factor,
+                                        factor,
+                                      ) *
+                                      Matrix4.translationValues(
+                                        -_gestureFocus.dx,
+                                        -_gestureFocus.dy,
+                                        0,
+                                      ) *
+                                      start;
+                                }
+                                ..onEnd = (_) {
+                                  _gestureStart = null;
+                                },
+                            ),
+                      },
+                      child: ValueListenableBuilder<Matrix4>(
+                        valueListenable: _transform,
+                        builder: (_, value, child) => Transform(
+                          key: const ValueKey('outdoor-map-transform'),
+                          transform: value,
+                          child: child,
+                        ),
+                        child: SizedBox.expand(
+                          child: CustomPaint(
+                            painter: _TrackPainter(
+                              track: track,
+                              pins: _pins(track, english),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
             ),
           ),
         ),
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            control('in', Icons.add, '放大', 'Zoom in'),
+            control('out', Icons.remove, '縮小', 'Zoom out'),
+            Tooltip(
+              message: english ? 'Show full route' : '顯示全條路線',
+              child: TextButton.icon(
+                key: const ValueKey('outdoor-map-fit'),
+                onPressed: () => _camera('fit'),
+                icon: const Icon(Icons.fit_screen),
+                label: Text(english ? 'Full route' : '全圖'),
+                style: TextButton.styleFrom(minimumSize: const Size(60, 48)),
+              ),
+            ),
+          ],
+        ),
+        Text(
+          native
+              ? (english
+                    ? 'Street names are supplied by Apple Maps. They may use a different language.'
+                    : '街名由 Apple 地圖提供，語言可能同 App 不同。')
+              : (english
+                    ? 'Recorded coordinates · no base map'
+                    : '已錄座標示意 · 無底圖'),
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
       ],
     );
+  }
+}
+
+// Only gestures that begin on the map are claimed. This includes a single
+// vertical drag in the parent list, as well as a two-finger pinch.
+class _MapScaleGestureRecognizer extends ScaleGestureRecognizer {
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    super.addAllowedPointer(event);
+    resolve(GestureDisposition.accepted);
   }
 }
 

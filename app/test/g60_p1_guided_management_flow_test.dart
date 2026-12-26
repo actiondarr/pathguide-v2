@@ -26,7 +26,7 @@ void main() {
         await captureG15(t, 'g60-p1-guided-auto-candidates');
         await h.press('停止取景，揀沿路相片');
         await h.wait(find.text('揀沿路相片'));
-        expect(find.text('已選接近相片'), findsOneWidget);
+        expect(find.text('已選到達前相片'), findsOneWidget);
         expect(
           t.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
           isTrue,
@@ -86,8 +86,8 @@ void main() {
         // This next passage deliberately selects the retained manual fallback,
         // while automatic collection is enabled. Actual endpoint is separate.
         await h.press('直行');
-        await h.wait(find.text('拍攝接近相片'));
-        await h.press('拍攝接近相片');
+        await h.wait(find.text('拍攝到達前嘅畫面'));
+        await h.press('拍攝到達前嘅畫面');
         await h.wait(find.text('拍攝固定位置／分叉'));
         await h.fork('第二分叉');
         final finalDraft = await h.persisted();

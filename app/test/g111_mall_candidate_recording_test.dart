@@ -330,8 +330,10 @@ void main() {
         );
         await h.review(compact: compact);
         final selected = h.label(
-          '候選 2：選作接近相片',
-          compact ? 'Approach photo 2' : 'Photo 2: use as approach photo',
+          '候選 2：選作到達前相片',
+          compact
+              ? 'Before-arrival photo 2'
+              : 'Photo 2: use as the before-arrival photo',
         );
         await t.ensureVisible(find.text(selected));
         await t.pumpAndSettle();
@@ -342,7 +344,10 @@ void main() {
           final semantics = t.ensureSemantics();
           expect(
             find.bySemanticsLabel(
-              h.label('候選 2：選作接近相片', 'Photo 2: use as approach photo'),
+              h.label(
+                '候選 2：選作到達前相片',
+                'Photo 2: use as the before-arrival photo',
+              ),
             ),
             findsOneWidget,
           );
@@ -390,15 +395,15 @@ void main() {
         await t.tap(earlier);
         await t.pumpAndSettle();
         final readback = find.text(
-          h.label('接近相片：2；途中參考：1張', 'Approach 2 · References 1'),
+          h.label('到達前相片：2；途中參考：1張', 'Before arrival 2 · References 1'),
         );
         expect(readback.hitTestable(), findsOneWidget);
         final semantics = t.ensureSemantics();
         expect(
           find.bySemanticsLabel(
             h.label(
-              '已選相片 2 作接近相片，另有 1 張途中參考相片',
-              'Photo 2 selected as approach photo, 1 route reference photos selected',
+              '已選相片 2 作到達前相片，另有 1 張途中參考相片',
+              'Photo 2 selected as the before-arrival photo, 1 route reference photos selected',
             ),
           ),
           findsOneWidget,
@@ -476,10 +481,7 @@ void main() {
               : 'zh'}',
         );
         final finish = find.text(
-          h.label(
-            '完成錄製，檢查路線',
-            'Finish recording and review route',
-          ),
+          h.label('完成錄製，檢查路線', 'Finish recording and review route'),
         );
         expect(finish.hitTestable(), findsOneWidget);
         await t.tap(finish);
@@ -579,13 +581,13 @@ void main() {
       await h.start();
       await h.waitCount(2);
       await h.review();
-      await tapLabel(t, '候選 1：選作接近相片');
+      await tapLabel(t, '候選 1：選作到達前相片');
       h.native.latestViewHealth = 'shake';
       await tapLabel(t, '使用所選相片');
       await waitFor(t, find.textContaining('候選已過期'));
       expect(h.draft.hasApproach, isFalse);
       h.native.latestViewHealth = null;
-      await tapLabel(t, '拍攝接近相片');
+      await tapLabel(t, '拍攝到達前嘅畫面');
       await waitFor(t, find.text('拍攝目的地店門'));
       expect(h.draft.hasApproach, isTrue);
       expect(h.native.calls.where((c) => c == 'start'), hasLength(1));
@@ -602,7 +604,7 @@ void main() {
       await h.start();
       await h.waitCount(2);
       await h.review();
-      await tapLabel(t, '候選 2：選作接近相片');
+      await tapLabel(t, '候選 2：選作到達前相片');
       await tapLabel(t, '使用所選相片');
       await waitFor(t, find.text('拍攝目的地店門'));
       expect(h.draft.pendingIntermediateCount, 0);
@@ -652,7 +654,7 @@ void main() {
       final late = h.native.captureReply!;
       final oldResponse = h.native.capturedResponse;
       h.native.delayCapture = false;
-      await tapLabel(t, '拍攝接近相片');
+      await tapLabel(t, '拍攝到達前嘅畫面');
       await waitFor(t, find.text('拍攝目的地店門'));
       late.complete(oldResponse);
       await t.pumpAndSettle();
@@ -673,7 +675,7 @@ void main() {
       await h.start();
       await h.waitCount(2);
       await h.review();
-      await tapLabel(t, '候選 1：選作接近相片');
+      await tapLabel(t, '候選 1：選作到達前相片');
       h.native.sendEvent('paused');
       await waitFor(t, find.text('候選已撤回。返回手動錄路。'));
       final use = find.widgetWithText(FilledButton, '使用所選相片');

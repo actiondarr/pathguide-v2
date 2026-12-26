@@ -20,6 +20,7 @@ import 'g61_outdoor_manual_gap_test.dart' show disk;
 import 'outdoor_route_page_test.dart' show TestLocation, RecordingSpeaker;
 import 'g64_d3_outdoor_history_test.dart' show HistoryFixture, realTap, visible;
 import 'support/g15_capture.dart';
+import 'support/outdoor_preview_scroll.dart';
 
 class AuditStack extends NavigatorObserver {
   final active = <Route<dynamic>>[], popped = <Route<dynamic>>[];
@@ -107,11 +108,7 @@ void main() {
       debugPrint('b66 receipt: first preview open');
       Future<void> seek(Finder button) async {
         if (button.evaluate().isEmpty) {
-          await t.scrollUntilVisible(
-            button,
-            200,
-            scrollable: find.byType(Scrollable).first,
-          );
+          await scrollOutsideMapTo(t, button);
         }
         await boundedPress(t, button);
       }

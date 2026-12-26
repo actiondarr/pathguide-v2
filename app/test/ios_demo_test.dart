@@ -22,7 +22,19 @@ import 'package:pathguide/vision/pilot_frame_capabilities.dart';
 import 'package:pathguide/vision/platform_vision.dart'
     show dualModelTrialEnabled;
 
+import 'package:pathguide/scene/scene_backend.dart';
+
+import 'live_scene_test.dart' show Backend;
 import 'support/h5_runtime_controls.dart';
+
+class _B67StatusOnly extends Backend implements SceneStatusBackend {
+  int reads = 0;
+  @override
+  Future<SceneAccountStatus> readStatus() async {
+    reads++;
+    return SceneAccountStatus.fromMap({});
+  }
+}
 
 void main() {
   late Directory models;
@@ -248,6 +260,7 @@ void main() {
     AppSettings? settings,
     bool automatic = true,
     QuestionInterpreter? questionInterpreter,
+    SceneBackend? sceneBackend,
   }) async {
     addTearDown(() async {
       await tester.pumpWidget(const SizedBox());
@@ -273,12 +286,13 @@ void main() {
     await tester.pumpWidget(
       RepaintBoundary(
         key: const ValueKey('test-preview'),
-        child: questionInterpreter != null
+        child: questionInterpreter != null || sceneBackend != null
             ? MaterialApp(
                 home: DemoPage(
                   initialMode: initialMode,
                   settings: settings ?? AppSettings.memory(),
                   questionInterpreter: questionInterpreter,
+                  sceneBackend: sceneBackend,
                 ),
               )
             : PathGuideApp(
@@ -383,9 +397,40 @@ void main() {
       await start(tester, initialSection: AppSection.outdoor);
       expect(find.text('搜尋目的地'), findsOneWidget);
       expect(find.text('輸入地點或已錄店舖'), findsOneWidget);
-      expect(find.text('使用已錄戶外路線'), findsOneWidget);
+      expect(find.text('改用熟悉路線'), findsOneWidget);
       expect(find.text('錄製戶外路線'), findsNothing);
       expect(visionCalls, isNot(contains('startPreview')));
+      await close(tester);
+    },
+  );
+
+  testWidgets(
+    '67-3 standalone camera does not contact scene service before consent',
+    (tester) async {
+      final backend = _B67StatusOnly();
+      await start(
+        tester,
+        initialSection: AppSection.explore,
+        sceneBackend: backend,
+      );
+      expect(backend.calls, 0);
+      expect(backend.reads, 0);
+      await tester.tap(find.byKey(const ValueKey('live-scene-auto')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('停低'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(backend.reads, 0);
+      expect(backend.calls, 0);
+      await tester.tap(find.byKey(const ValueKey('live-scene-auto')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('同意並開始'));
+      await tester.pumpAndSettle();
+      expect(backend.reads, 1);
+      expect(backend.calls, 0);
+      await tester.tap(find.byKey(const ValueKey('live-scene-auto')));
+      await tester.pumpAndSettle();
+      expect(backend.calls, 0);
       await close(tester);
     },
   );
@@ -2579,6 +2624,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('設定與使用教學'));
       await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('使用教學'));
       await tester.tap(find.text('使用教學'));
       await tester.pumpAndSettle();
       expect(find.text('關閉教學'), findsOneWidget);

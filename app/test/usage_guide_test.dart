@@ -64,6 +64,10 @@ void main() {
   ) async {
     await tester.pumpWidget(launcher(AppLanguage.chinese));
     await openGuide(tester);
+    final details = find.byKey(const ValueKey("guide-details"));
+    await tester.ensureVisible(details);
+    await tester.tap(details);
+    await tester.pumpAndSettle();
     final text = joinedText(tester);
     expect(text, contains(newChineseSafety));
     expect(text, contains(newChineseRange));
@@ -73,13 +77,13 @@ void main() {
     expect(text, isNot(contains('菜單查價')));
     expect(text, contains('未必影齊全頁'));
     expect(text, contains('會直接開對話'));
-    expect(text, contains('按送出才傳送'));
+    expect(text, contains('按「送出」或「AI 讀相片」才會傳送'));
     expect(text, contains('無相片不能離線對話'));
     expect(text, contains('暫停導航並求助'));
     expect(text, contains('核對成功會自動接續'));
     expect(text, contains('預選室內路線'));
     expect(text, contains('揀「商場導航」'));
-    expect(text, contains('「照熟路行」或「搜尋目的地」'));
+    expect(text, contains('「熟悉路線」或「搜尋目的地」'));
     expect(text, contains('未認到位置，可按「選擇我身處嘅位置」'));
     expect(text, contains('原地繼續'));
     expect(text, contains('繼續錄製（有缺口）'));
@@ -94,6 +98,10 @@ void main() {
   ) async {
     await tester.pumpWidget(launcher(AppLanguage.english));
     await openGuide(tester);
+    final details = find.byKey(const ValueKey("guide-details"));
+    await tester.ensureVisible(details);
+    await tester.tap(details);
+    await tester.pumpAndSettle();
     final text = joinedText(tester);
     expect(text, contains(newEnglishSafety));
     expect(text, contains(newEnglishRange));
@@ -102,15 +110,15 @@ void main() {
     expect(text, contains('guided capture is the default'));
     expect(text, contains('may not include the whole page'));
     expect(text, contains('opens a chat directly'));
-    expect(text, contains('Only Send uploads'));
+    expect(text, contains('Send or Read photo with AI uploads'));
     expect(text, contains('Ask about the view'));
     expect(text, contains('Read photo text offline'));
     expect(text, contains('offline chat is unavailable'));
     expect(text, contains('Pause guidance and get help'));
     expect(text, contains('continues automatically after verification'));
     expect(text, contains('Check entrance or finish'));
-    expect(text, contains('choose Mall navigation'));
-    expect(text, contains('Follow a familiar route or Search for a destination'));
+    expect(text, contains('choose Mall Navigation'));
+    expect(text, contains('Familiar Routes or Search Destination'));
     expect(
       text,
       contains(

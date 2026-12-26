@@ -176,8 +176,8 @@ class _AppShellState extends State<AppShell> {
                   : mode == OutdoorRouteListMode.ready
                   ? Text(
                       widget.settings.language == AppLanguage.english
-                          ? 'Follow a familiar route'
-                          : '照熟路行',
+                          ? 'Familiar Routes'
+                          : '熟悉路線',
                     )
                   : const AppText('已錄戶外路線'),
             ),
@@ -319,7 +319,7 @@ class _AppShellState extends State<AppShell> {
       onNavigation: () =>
           _openTask(AppTask.navigation, () => _select(AppSection.navigation)),
       onSettings: () => _select(AppSection.settings),
-      onHelp: () => showUsageGuide(context),
+      onHelp: () => showUsageGuide(context, settings: widget.settings),
       onMenu: () => setState(() {
         _menuVisible = true;
       }),
@@ -526,8 +526,8 @@ class _SettingsPageState extends State<SettingsPage> {
                             ),
                           ),
                           const SizedBox(height: 6),
-                          AppText(
-                            '只會調整粵語播報的速度；不會改變音量或音調。',
+                          Text(
+                            RecognitionCopy(settings.language).speedHint,
                             style: Theme.of(context).textTheme.bodyMedium,
                           ),
                           const SizedBox(height: 12),
@@ -565,191 +565,446 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  String t(String zh, String en) =>
+      settings.language == AppLanguage.english ? en : zh;
+  String onOff(bool value) => value ? t('開啟', 'On') : t('關閉', 'Off');
+  void _open(String title, List<Widget> Function(BuildContext) contents) {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (routeContext) => Scaffold(
+          appBar: AppBar(title: Text(title)),
+          body: SafeArea(
+            child: AnimatedBuilder(
+              animation: settings,
+              builder: (context, _) => SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 10, 20, 32),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: contents(context),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _language() async {
+    final value = await showModalBottomSheet<AppLanguage>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final lang in AppLanguage.values)
+                ListTile(
+                  title: Text(
+                    lang == AppLanguage.english ? 'English' : '繁體中文（香港）',
+                  ),
+                  selected: settings.language == lang,
+                  trailing: settings.language == lang
+                      ? const Icon(Icons.check)
+                      : null,
+                  onTap: () => Navigator.pop(ctx, lang),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (value != null) await settings.setLanguage(value);
+  }
+
+  void _feedback() {
+    _open(
+      t('問題回饋', 'Feedback'),
+      (ctx) => [
+        _NativeSettingsSection(
+          title: t('本機回饋記錄', 'Local feedback'),
+          children: [
+            SwitchListTile(
+              key: const ValueKey('settings-feedback-toggle'),
+              title: Text(t('記錄回饋', 'Record feedback')),
+              subtitle: Text(
+                t(
+                  '開啟後暫留最近 45 秒事件。撳「記錄回饋」先會儲存一份。',
+                  'Keeps up to 45 seconds of recent events. Tap Record feedback to save a copy.',
+                ),
+              ),
+              value: settings.feedbackEnabled,
+              onChanged: settings.setFeedbackEnabled,
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        _NativeSettingsSection(
+          title: t('已儲存資料', 'Saved items'),
+          children: [
+            _row(
+              'settings-feedback-saved',
+              t('待處理回饋', 'Saved feedback'),
+              () => Navigator.of(ctx).push<void>(
+                MaterialPageRoute(
+                  builder: (_) => FeedbackPage(settings: settings),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        Text(
+          t(
+            '只存喺呢部手機，唔會自動送出。',
+            'Saved on this phone only. Nothing is sent automatically.',
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          t(
+            '已儲存嘅回饋可能包括位置。你可以覆核或刪除。關閉記錄唔會刪除已儲存嘅回饋。你可先覆核匿名紀錄，再自己複製；複製唔等於送出。',
+            'Saved feedback may include location. You can review or delete it. Turning recording off does not delete saved feedback. You can review and copy an anonymous record yourself. Copying does not send it.',
+          ),
+        ),
+      ],
+    );
+  }
+
+  void _privacy() {
+    _open(
+      t('私隱保障', 'Privacy'),
+      (_) => [
+        for (final item in [
+          (
+            t('即時物件辨識', 'Live recognition'),
+            t(
+              '基本物件辨識喺手機處理，唔會儲存或上傳普通辨識畫面。沒有播報唔等於安全。繼續使用白杖或平常嘅助行工具。',
+              'Basic detection runs on this phone. Ordinary recognition frames are not saved or uploaded. Silence does not mean the way is clear. Keep using your usual mobility aid, such as a white cane.',
+            ),
+          ),
+          (
+            t('已錄路線同收藏', 'Recorded routes and favourites'),
+            t(
+              '錄路時收集嘅定位、已確認相片同地標會隨路線加密保存喺手機。收藏只存喺本機。普通地圖搜尋及計劃步行路線要連網，地圖服務會處理搜尋地點或路線起終點。',
+              'Recorded locations, confirmed photos and landmarks are stored with the encrypted route on this phone. Favourites stay on this phone. Map search and walking directions need a connection; the map service processes the place query or route endpoints.',
+            ),
+          ),
+          (
+            t('雲端 AI 同離線讀字', 'Cloud AI and offline reading'),
+            t(
+              '有網絡時，按「送出」或「AI 讀相片」先會傳送相關問題、有限對話內容及已加入嘅相片。可能計入額度。冇網絡時可在手機讀相片文字。場景描述如已配置，要你同意及開啟後，先會按需要傳相片；改資訊量唔會啟用 AI。助手語音輸入只填草稿；如裝置未能離線聽寫，App 會先問你是否使用 Apple 網上聽寫。',
+              'When online, Send or Read photo with AI shares relevant questions, limited conversation context and attached photos. This may use your allowance. Photo text can be read on this phone offline. If configured, scene description sends frames as needed only after you consent and enable it. Changing detail does not activate AI. Assistant dictation only fills a draft. If offline dictation is unavailable, the app asks before using Apple online dictation.',
+            ),
+          ),
+          (
+            t('帳戶同緊急聯絡人', 'Account and emergency contact'),
+            t(
+              '基本辨識唔需要登入。已配置帳戶服務時，登入及緊急聯絡資料由 Firebase 保存。聯絡資料唔作模型訓練。個人模型相片要另外同意及配置。',
+              'Basic recognition does not require sign-in. When the account service is configured, Firebase stores sign-in and emergency contact information. Contacts are not used for model training. Personal-model photos require separate configuration and consent.',
+            ),
+          ),
+          (
+            t('問題回饋', 'Feedback'),
+            t(
+              '回饋係自選。今版已儲存嘅回饋留喺本機。覆核時可查看有冇位置、相片或語音備註，再決定保留或刪除。',
+              'Feedback is optional. Saved feedback stays on this phone in this version. Review whether it includes locations, photos or voice notes before choosing to keep or delete it.',
+            ),
+          ),
+        ]) ...[
+          Semantics(
+            header: true,
+            child: Text(
+              item.$1,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(item.$2),
+          const SizedBox(height: 18),
+        ],
+      ],
+    );
+  }
+
+  bool get _sceneConfigured =>
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.iOS &&
+      const bool.fromEnvironment("SCENE_DESCRIPTION_ENABLED");
+  void _scene() {
+    final copy = RecognitionCopy(settings.language);
+    final configured = _sceneConfigured;
+    _open(
+      copy.sceneDetail,
+      (ctx) => [
+        Text(
+          configured
+              ? t(
+                  '此版本已配置場景描述。仍要服務可用同取得你同意先可用。',
+                  'This version is configured for scene description. It still requires an available service and your consent.',
+                )
+              : t(
+                  '此版本未啟用場景描述。你可以預設資訊量。',
+                  'Scene description is not enabled in this version. You can still set a detail preference.',
+                ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          t(
+            '呢個設定只改描述長短。唔會啟用服務、影相或傳相。',
+            'This changes the length of a description. It does not enable the service, take a photo or send one.',
+          ),
+        ),
+        const SizedBox(height: 12),
+        for (final detail in SceneDetail.values)
+          ListTile(
+            key: ValueKey('settings-scene-${detail.name}'),
+            title: Text(copy.detailChoice(detail)),
+            selected: settings.sceneDetail == detail,
+            trailing: settings.sceneDetail == detail
+                ? const Icon(Icons.check)
+                : null,
+            onTap: () async {
+              await settings.setSceneDetail(detail);
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+          ),
+      ],
+    );
+  }
+
+  List<Widget> _accountRows() {
+    final account = AccountScope.of(context);
+    final contact = account.contact;
+    return [
+      if (contact != null && !account.deletionPending) ...[
+        Semantics(
+          button: true,
+          enabled: account.canCallContact,
+          excludeSemantics: true,
+          onTap: account.canCallContact ? account.callContact : null,
+          label: t(
+            "聯絡 ${contact.name}，電話 ${contact.phone}，開啟系統撥號",
+            "Contact ${contact.name}, ${contact.phone}, open the system dialler",
+          ),
+          child: ListTile(
+            key: const ValueKey("call-emergency-contact"),
+            minTileHeight: 50,
+            title: Text(t("聯絡緊急聯絡人", "Call emergency contact")),
+            subtitle: Text(contact.name),
+            trailing: const Icon(Icons.phone_outlined),
+            enabled: account.canCallContact,
+            onTap: account.canCallContact ? account.callContact : null,
+          ),
+        ),
+        if (account.message?.contains("撥號") ?? false)
+          Semantics(liveRegion: true, child: AppText(account.message!)),
+      ],
+      _row(
+        "manage-account",
+        t("帳號與緊急聯絡人", "Account and emergency contact"),
+        widget.onAccount!,
+      ),
+    ];
+  }
+
+  Widget _row(
+    String key,
+    String title,
+    VoidCallback onTap, {
+    String? value,
+    String? semantics,
+  }) {
+    final large = MediaQuery.textScalerOf(context).scale(16) > 22;
+    final trailing = const Icon(
+      Icons.chevron_right_rounded,
+      color: AppColors.textMuted,
+      size: 22,
+    );
+    final tile = ListTile(
+      key: ValueKey(key),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+      minTileHeight: 50,
+      title: Text(title),
+      subtitle: large && value != null ? Text(value) : null,
+      trailing: !large && value != null
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(value, style: Theme.of(context).textTheme.bodyMedium),
+                const SizedBox(width: 3),
+                trailing,
+              ],
+            )
+          : trailing,
+      onTap: onTap,
+    );
+    return semantics == null
+        ? MergeSemantics(child: tile)
+        : Semantics(
+            button: true,
+            label: semantics,
+            excludeSemantics: true,
+            onTap: onTap,
+            child: tile,
+          );
+  }
+
   @override
   Widget build(BuildContext context) {
     return SafeArea(
       child: AnimatedBuilder(
         animation: settings,
-        builder: (context, _) => ListView(
-          key: const ValueKey('settings-page'),
-          padding: const EdgeInsets.fromLTRB(20, 22, 20, 28),
-          children: <Widget>[
-            Row(
+        builder: (context, _) {
+          final copy = RecognitionCopy(settings.language);
+          return SingleChildScrollView(
+            key: const ValueKey('settings-page'),
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (widget.onBack != null)
-                  IconButton(
-                    tooltip: context.tr('返回首頁'),
-                    onPressed: widget.onBack,
-                    icon: const Icon(Icons.arrow_back),
-                  ),
-                Expanded(
-                  child: AppText(
-                    '設定',
-                    style: Theme.of(context).textTheme.headlineMedium,
-                  ),
-                ),
-                PopupMenuButton<AppLanguage>(
-                  key: const ValueKey('app-language'),
-                  tooltip: context.tr('語言 / Language'),
-                  icon: const Icon(Icons.language),
-                  initialValue: settings.language,
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(
-                      value: AppLanguage.chinese,
-                      child: Text('繁體中文（香港）'),
-                    ),
-                    PopupMenuItem(
-                      value: AppLanguage.english,
-                      child: Text('English'),
+                Row(
+                  children: [
+                    if (widget.onBack != null)
+                      IconButton(
+                        tooltip: context.tr('返回首頁'),
+                        onPressed: widget.onBack,
+                        icon: const Icon(Icons.arrow_back),
+                      ),
+                    Expanded(
+                      child: Semantics(
+                        header: true,
+                        child: AppText(
+                          '設定',
+                          style: Theme.of(context).textTheme.headlineMedium,
+                        ),
+                      ),
                     ),
                   ],
-                  onSelected: settings.setLanguage,
                 ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            AppText(
-              '調整語言及語速，查看帳號、教學和私隱。',
-              style: Theme.of(context).textTheme.bodyMedium,
-            ),
-            const SizedBox(height: 16),
-            OutlinedButton.icon(
-              onPressed: () => showUsageGuide(context),
-              icon: const Icon(Icons.help_outline),
-              label: const AppText('使用教學'),
-            ),
-            const SizedBox(height: 16),
-            _NativeSettingsSection(
-              title: '語音及辨識',
-              children: <Widget>[
-                _NativeSettingsRow(
-                  key: const ValueKey<String>('speech-speed-row'),
-                  icon: Icons.volume_up_rounded,
-                  title: '播報速度',
-                  value: settings.speechSpeed.label,
-                  semanticLabel: settings.language == AppLanguage.english
-                      ? 'Speech speed, currently ${context.tr(settings.speechSpeed.label)}'
-                      : '播報速度，目前為 ${settings.speechSpeed.label}',
-                  onTap: () => _showSpeechSpeedPicker(context),
-                ),
-                SwitchListTile(
-                  key: const ValueKey('settings-object-speech'),
-                  title: Text(RecognitionCopy(settings.language).objects),
-                  subtitle: Text(
-                    RecognitionCopy(settings.language).objectsHint,
-                  ),
-                  value: settings.objectSpeech,
-                  onChanged: settings.setObjectSpeech,
-                ),
-                SwitchListTile(
-                  key: const ValueKey('settings-walking-recognition'),
-                  title: Text(RecognitionCopy(settings.language).navigation),
-                  subtitle: Text(
-                    RecognitionCopy(settings.language).navigationHint,
-                  ),
-                  value: settings.navigationRecognition,
-                  onChanged: settings.setNavigationRecognition,
-                ),
-                ListTile(
-                  title: Text(RecognitionCopy(settings.language).sceneDetail),
-                  subtitle: DropdownButton<SceneDetail>(
-                    isExpanded: true,
-                    value: settings.sceneDetail,
-                    onChanged: (value) {
-                      if (value != null) {
-                        unawaited(settings.setSceneDetail(value));
-                      }
-                    },
-                    items: [
-                      for (final detail in SceneDetail.values)
-                        DropdownMenuItem(
-                          value: detail,
-                          child: Text(
-                            RecognitionCopy(settings.language)
-                                .detailChoice(detail),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            if (widget.onAccount != null) ...[
-              const SizedBox(height: 16),
-              _NativeSettingsSection(
-                title: '帳戶及緊急聯絡人',
-                children: [AccountEntry(onManage: widget.onAccount!)],
-              ),
-            ],
-            if (widget.onLocalRoutes != null) ...[
-              const SizedBox(height: 16),
-              _NativeSettingsSection(
-                title: '本機資料',
-                children: [
-                  ListTile(
-                    onTap: widget.onLocalRoutes,
-                    leading: const Icon(Icons.folder_outlined),
-                    title: Text(
-                      settings.language == AppLanguage.english
-                          ? 'Record & manage routes (companion)'
-                          : '錄路及管理（同行者）',
+                const SizedBox(height: 8),
+                _NativeSettingsSection(
+                  title: t('使用偏好', 'Preferences'),
+                  children: [
+                    _row(
+                      'app-language',
+                      t('語言', 'Language'),
+                      _language,
+                      value: t('繁體中文（香港）', 'English'),
                     ),
+                    _row(
+                      'speech-speed-row',
+                      copy.speed,
+                      () => _showSpeechSpeedPicker(context),
+                      value: context.tr(settings.speechSpeed.label),
+                      semantics: t(
+                        '播報速度，目前為 ${settings.speechSpeed.label}',
+                        'Speech speed, currently ${context.tr(settings.speechSpeed.label)}',
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                _NativeSettingsSection(
+                  title: t('語音及辨識', 'Speech and recognition'),
+                  children: [
+                    SwitchListTile(
+                      key: const ValueKey('settings-object-speech'),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                      ),
+                      title: Text(copy.objects),
+                      subtitle: Text(
+                        t(
+                          '即時辨識同導航都適用。冇播報唔代表安全。',
+                          'For recognition and navigation. Silence does not mean the way is clear.',
+                        ),
+                      ),
+                      value: settings.objectSpeech,
+                      onChanged: settings.setObjectSpeech,
+                    ),
+                    SwitchListTile(
+                      key: const ValueKey('settings-walking-recognition'),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                      ),
+                      title: Text(copy.navigation),
+                      subtitle: Text(
+                        t(
+                          '關閉仍保留導航提示同定位相機。',
+                          'Turning this off keeps directions and the positioning camera.',
+                        ),
+                      ),
+                      value: settings.navigationRecognition,
+                      onChanged: settings.setNavigationRecognition,
+                    ),
+                    if (!settings.objectSpeech ||
+                        !settings.navigationRecognition)
+                      Padding(
+                        padding: const EdgeInsets.all(10),
+                        child: Text(
+                          copy.blockedSpeech(
+                            objectsOn: settings.objectSpeech,
+                            navigationOn: settings.navigationRecognition,
+                          )!,
+                        ),
+                      ),
+                    _row(
+                      'settings-scene-row',
+                      copy.sceneDetail,
+                      _scene,
+                      value: _sceneConfigured
+                          ? t(
+                              '預設：${copy.detailChoice(settings.sceneDetail)}',
+                              'Preset: ${copy.detailChoice(settings.sceneDetail)}',
+                            )
+                          : t('未啟用', 'Not enabled'),
+                    ),
+                  ],
+                ),
+                if (widget.onAccount != null) ...[
+                  const SizedBox(height: 10),
+                  _NativeSettingsSection(
+                    title: t('帳戶及安全', 'Account and safety'),
+                    children: _accountRows(),
                   ),
                 ],
-              ),
-            ],
-            const SizedBox(height: 12),
-            Semantics(header: true, child: const AppText('問題回饋')),
-            SwitchListTile(
-              title: Text(
-                settings.language == AppLanguage.english
-                    ? 'Record feedback'
-                    : '記錄回饋',
-              ),
-              subtitle: Text(
-                settings.language == AppLanguage.english
-                    ? 'Keep a short local event history. Save a clip with one tap.'
-                    : '只喺本機短暫保留事件，可以一撳記低。',
-              ),
-              value: settings.feedbackEnabled,
-              onChanged: settings.setFeedbackEnabled,
-            ),
-            OutlinedButton(
-              onPressed: () => Navigator.of(context).push<void>(
-                MaterialPageRoute(
-                  builder: (_) => FeedbackPage(settings: settings),
-                ),
-              ),
-              child: Text(
-                settings.language == AppLanguage.english
-                    ? 'Saved feedback'
-                    : '待處理回饋',
-              ),
-            ),
-            const _NativeSettingsSection(
-              title: '私隱',
-              children: <Widget>[
-                _NativeSettingsRow(
-                  icon: Icons.shield_outlined,
-                  title: '私隱保障',
-                  value: '辨識在裝置處理',
-                  semanticLabel:
-                      '私隱保障，基本辨識在裝置處理；場景模式使用雲端分析；登入與聯絡資料由 Firebase 保存',
-                  detail: '基本辨識不儲存或上傳畫面。若裝置提供場景模式，經你同意並開啟後，App 會在需要更新描述時取相上傳作雲端分析。個人模型照片須另行配置及同意；聯絡資料不加入訓練。',
+                const SizedBox(height: 10),
+                _NativeSettingsSection(
+                  title: t('資料與支援', 'Data and support'),
+                  children: [
+                    if (widget.onLocalRoutes != null)
+                      _row(
+                        'settings-routes-row',
+                        t('錄路及管理（同行者）', 'Record & manage routes (companion)'),
+                        widget.onLocalRoutes!,
+                      ),
+                    _row(
+                      'settings-feedback-row',
+                      t('問題回饋', 'Feedback'),
+                      _feedback,
+                      value: onOff(settings.feedbackEnabled),
+                    ),
+                    _row(
+                      'settings-guide-row',
+                      context.tr('使用教學'),
+                      () => showUsageGuide(context, settings: settings),
+                    ),
+                    _row('settings-privacy-row', context.tr('私隱保障'), _privacy),
+                    if (widget.onDeveloperTesting != null)
+                      _row(
+                        'settings-developer-row',
+                        context.tr('開發測試'),
+                        widget.onDeveloperTesting!,
+                      ),
+                  ],
                 ),
               ],
             ),
-            if (widget.onDeveloperTesting != null) ...[
-              const SizedBox(height: 24),
-              OutlinedButton.icon(
-                onPressed: widget.onDeveloperTesting,
-                icon: const Icon(Icons.science_outlined),
-                label: const AppText('開發測試'),
-              ),
-              const AppText('相機試驗、合成樣例及診斷工具；不提供室內導航。'),
-            ],
-          ],
-        ),
+          );
+        },
       ),
     );
   }
@@ -831,12 +1086,15 @@ class _NativeSettingsSection extends StatelessWidget {
       children: <Widget>[
         Padding(
           padding: const EdgeInsets.only(left: 4, bottom: 8),
-          child: AppText(
-            title,
-            style: const TextStyle(
-              color: AppColors.textMuted,
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
+          child: Semantics(
+            header: true,
+            child: AppText(
+              title,
+              style: const TextStyle(
+                color: AppColors.textMuted,
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
         ),
@@ -861,106 +1119,6 @@ class _NativeSettingsSection extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-class _NativeSettingsRow extends StatelessWidget {
-  const _NativeSettingsRow({
-    super.key,
-    required this.icon,
-    required this.title,
-    required this.value,
-    required this.semanticLabel,
-    this.detail,
-    this.onTap,
-  });
-
-  final IconData icon;
-  final String title;
-  final String value;
-  final String semanticLabel;
-  final String? detail;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final interactive = onTap != null;
-    return Semantics(
-      button: interactive,
-      label: context.tr(semanticLabel),
-      excludeSemantics: true,
-      onTap: onTap,
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: onTap,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 60),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: <Widget>[
-                  Icon(icon, color: AppColors.primary, size: 21),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    flex: 5,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        AppText(
-                          title,
-                          style: const TextStyle(
-                            color: AppColors.text,
-                            fontSize: 17,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        if (detail != null) ...<Widget>[
-                          const SizedBox(height: 3),
-                          AppText(
-                            detail!,
-                            style: const TextStyle(
-                              color: AppColors.textMuted,
-                              fontSize: 12,
-                              height: 1.3,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Flexible(
-                    flex: 4,
-                    child: AppText(
-                      value,
-                      textAlign: TextAlign.end,
-                      style: TextStyle(
-                        color: value == '開發中'
-                            ? AppColors.warning
-                            : AppColors.textMuted,
-                        fontSize: 15,
-                        height: 1.2,
-                      ),
-                    ),
-                  ),
-                  if (interactive) ...<Widget>[
-                    const SizedBox(width: 3),
-                    const Icon(
-                      Icons.chevron_right_rounded,
-                      color: AppColors.textMuted,
-                      size: 25,
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

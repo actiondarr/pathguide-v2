@@ -58,7 +58,7 @@ void main() {
               h.l('停止取景，揀沿路相片', 'Stop capture and choose route photos'),
             );
             final manual = find.bySemanticsLabel(
-              h.l('拍攝接近相片', 'Capture approach photo'),
+              h.l('拍攝到達前嘅畫面', 'Photograph the view before arrival'),
             );
             expect(stop.hitTestable(), findsOneWidget);
             expect(manual.hitTestable(), findsOneWidget);
@@ -107,10 +107,7 @@ void main() {
               h.l('到達已錄位置後繼續', 'Continue after reaching a recorded position'),
             );
             final finish = find.bySemanticsLabel(
-              h.l(
-                '完成錄製，檢查路線',
-                'Finish recording and review route',
-              ),
+              h.l('完成錄製，檢查路線', 'Finish recording and review route'),
             );
             final fromHere = find.bySemanticsLabel(
               h.l('由目前位置繼續錄路', 'Continue recording from here'),

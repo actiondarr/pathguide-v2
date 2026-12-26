@@ -274,10 +274,10 @@ void main() {
         await t.pump(const Duration(milliseconds: 16));
       }
       expect(find.byType(OutdoorRoutePreviewPage), findsOneWidget);
-      expect(find.text('撤銷缺口 1 接駁註記'), findsOneWidget);
+      expect(find.text('移除接駁 1 嘅步行註記'), findsOneWidget);
       await tap(t, first);
       await tap(t, confirm);
-      expect(find.text('手動接駁缺口 1'), findsOneWidget);
+      expect(find.text('標記接駁 1 已行過'), findsOneWidget);
       expect((await disk(t, store.list)).routes, hasLength(1));
       final copySave = find.byKey(
         const ValueKey('outdoor-manual-gap-save-copy'),
