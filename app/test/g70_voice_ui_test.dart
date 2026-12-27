@@ -26,14 +26,14 @@ class _RouteService extends gps.Services {
   }
 }
 
-WalkingRoute _doubleCorner() => WalkingRoute(
+WalkingRoute _doubleCorner([String entering = '左轉第二街']) => WalkingRoute(
   provider: MapProvider.apple,
   id: 'two-corners',
   polyline: [gps.point(0), gps.point(20), gps.point(20, 40), gps.point(60, 40)],
   steps: [
     RouteStep(instructions: '沿第一街前進', polyline: [gps.point(0), gps.point(20)]),
     RouteStep(
-      instructions: '左轉第二街',
+      instructions: entering,
       polyline: [gps.point(20), gps.point(20, 40)],
     ),
     RouteStep(
@@ -211,6 +211,70 @@ class _Harness {
 }
 
 void main() {
+  for (final reader in [false, true]) {
+    testWidgets(
+      'G71-5 actual current UI/replay rejects consumed unknown wording reader=$reader',
+      (t) async {
+        const old = '向左轉第二街';
+        final h = _Harness(t, _RouteService(_doubleCorner(old)), (
+          english: false,
+          large: false,
+          reader: reader,
+          announce: true,
+        ));
+        try {
+          await h.open();
+          await h.fix(0);
+          await h.fix(0);
+          for (var x = 2; x <= 20; x += 2) {
+            await h.fix(x.toDouble());
+          }
+          for (var y = 2; y <= 40; y += 2) {
+            await h.fix(20, y.toDouble());
+          }
+          for (final x in [22.0, 24.0, 26.0, 28.0, 29.0]) {
+            await h.fix(x, 40);
+          }
+          expect(h.nav.hasDirection, isTrue);
+          expect(h.nav.progress!.stepIndex, 2);
+          for (final x in [27.0, 25.0, 23.0, 22.0]) {
+            await h.fix(x, 40);
+          }
+          await h.fix(22, 40, 50);
+          expect(h.nav.hasDirection, isFalse);
+          final base = h.all.length;
+          await h.fix(20, 23, 3, 8);
+          expect(h.nav.hasDirection, isFalse);
+          await h.fix(20, 23);
+          await h.fix(20, 23);
+          expect(h.nav.hasDirection, isTrue);
+          expect(h.nav.progress!.stepIndex, 1);
+          final card = h.card;
+          final arrow = t.widget<GuideStatus>(find.byType(GuideStatus)).icon;
+          final before = h.all.length;
+          await h.replay();
+          final replay = h.all.skip(before).toList();
+          debugPrint(
+            'G71-5 UI recovery card=$card arrow=${arrow.codePoint} replay=$replay auto=${h.all.skip(base).toList()}',
+          );
+          expect(card, isNot(contains(old)));
+          expect(arrow, isNot(Icons.turn_left_rounded));
+          expect(h.all.skip(base).where((line) => line.contains(old)), isEmpty);
+          expect(replay, isNotEmpty);
+          for (var y = 25; y <= 39; y += 2) {
+            await h.fix(20, y.toDouble());
+          }
+          expect(h.card, contains('右轉第三街'));
+          expect(
+            t.widget<GuideStatus>(find.byType(GuideStatus)).icon,
+            Icons.turn_right_rounded,
+          );
+        } finally {
+          await h.close();
+        }
+      },
+    );
+  }
   for (final cfg in [
     (english: false, large: false, reader: false, announce: true),
     (english: true, large: true, reader: true, announce: true),

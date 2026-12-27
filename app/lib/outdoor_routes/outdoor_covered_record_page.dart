@@ -43,6 +43,7 @@ class OutdoorCoveredRecordPage extends StatefulWidget {
     this.unverifiedForm,
     this.previewBuilder,
     this.heading,
+    this.wallClock,
     this.existingImages = const {},
     this.existingFeatures = const {},
   });
@@ -54,6 +55,7 @@ class OutdoorCoveredRecordPage extends StatefulWidget {
   final List<OutdoorPoint> Function(DateTime) entryWitnesses;
   final WidgetBuilder? previewBuilder;
   final Future<CoveredHeading?> Function()? heading;
+  final DateTime Function()? wallClock;
   final Set<String> existingImages, existingFeatures;
 
   @override
@@ -64,7 +66,7 @@ class OutdoorCoveredRecordPage extends StatefulWidget {
 class _OutdoorCoveredRecordPageState extends State<OutdoorCoveredRecordPage>
     with WidgetsBindingObserver {
   static const _navigation = MethodChannel('hk.pathguide/navigation');
-  final _camera = MallCamera();
+  late final _camera = MallCamera(wallClock: widget.wallClock);
   final _name = TextEditingController(),
       _level = TextEditingController(),
       _facing = TextEditingController();

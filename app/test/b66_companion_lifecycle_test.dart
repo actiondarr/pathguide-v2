@@ -21,6 +21,7 @@ import 'outdoor_route_page_test.dart' show TestLocation, RecordingSpeaker;
 import 'g64_d3_outdoor_history_test.dart' show HistoryFixture, realTap, visible;
 import 'support/g15_capture.dart';
 import 'support/outdoor_preview_scroll.dart';
+import 'support/g71_test_events.dart';
 
 class AuditStack extends NavigatorObserver {
   final active = <Route<dynamic>>[], popped = <Route<dynamic>>[];
@@ -34,12 +35,16 @@ class AuditStack extends NavigatorObserver {
 
 class DelayedHistoryStore extends OutdoorRouteStore {
   DelayedHistoryStore(super.store);
-  final requested = Completer<void>(), release = Completer<void>();
+  final requested = Completer<void>(), release = Completer<void>(), returned = Completer<void>();
   @override
   Future<RouteSnapshot> readHistorical(RouteLibraryEntry e, int v) async {
     requested.complete();
     await release.future;
-    return super.readHistorical(e, v);
+    try {
+      return await super.readHistorical(e, v);
+    } finally {
+      returned.complete();
+    }
   }
 }
 
@@ -213,16 +218,15 @@ void main() {
       );
       await visible(t, find.byType(OutdoorRoutePreviewPage));
       await realTap(t, find.byKey(const ValueKey('outdoor-history')));
-      await realTap(t, find.byKey(const ValueKey('outdoor-history-version-1')));
-      await t.runAsync(
-        () => delayed.requested.future.timeout(const Duration(seconds: 3)),
-      );
-      await t.pageBack();
-      await visible(t, name);
-      delayed.release.complete();
-      await t.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 150)),
-      );
+      await boundedPress(t, find.byKey(const ValueKey('outdoor-history-version-1')));
+      try {
+        await pumpToEvent(t, () => delayed.requested.isCompleted, 'history read entered');
+        await t.pageBack();
+        await visible(t, name);
+      } finally {
+        if (!delayed.release.isCompleted) delayed.release.complete();
+      }
+      await pumpToEvent(t, () => delayed.returned.isCompleted, 'actual historical read returned');
       await t.pumpAndSettle();
       expect(find.byType(OutdoorRecordingHistoryPage), findsNothing);
       expect(find.byType(OutdoorRoutePreviewPage), findsNothing);

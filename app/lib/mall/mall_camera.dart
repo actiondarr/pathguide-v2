@@ -15,7 +15,7 @@ import 'mall_recording.dart';
 /// Uses the shared route-camera lease. Operations from a stopped session
 /// cannot deliver a reference photograph or observation to the Flutter page.
 class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
-  MallCamera() {
+  MallCamera({this.wallClock}) {
     WidgetsBinding.instance.addObserver(this);
     if (_source.supported) {
       _events = _source.events.listen(
@@ -31,6 +31,8 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  // Optional capture wall time. Frame age continues to use the monotonic clock.
+  final DateTime Function()? wallClock;
   final _source = RouteObservationSource();
   final _analyzer = RouteLandmarkClient();
   final _entranceLayouts = <String, MallEntranceAlignment>{};
@@ -310,7 +312,7 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
       }
       final analysis = await _analyzer.analyze(frame, includeText: readText);
       if (!active()) return null;
-      final value = await use(MallCapture(frame, analysis), capturedAt);
+      final value = await use(MallCapture(frame, analysis, capturedAt: wallClock?.call()), capturedAt);
       if ((navigation || candidate) &&
           !await observationStillCurrent(frame, capturedAt)) {
         return null;

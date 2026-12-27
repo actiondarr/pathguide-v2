@@ -200,6 +200,19 @@ void main() {
     expect(saved.coveredPassages.single.usableFor(saved), isFalse);
     expect(saved.hasGap, isTrue);
   });
+  test('entry GPS pair expires only beyond 12000 ms on the capture clock', () {
+    final recorder = OutdoorRecorder();
+    for (final (t, x) in [(0, 0), (3, 6), (6, 12), (9, 18), (12, 24)]) {
+      recorder.fix(fix(t, x, 0), elapsed(t), at(t));
+    }
+    for (final t in [15, 17]) {
+      recorder.fix(fix(t, 24, 0, speed: 0), elapsed(t), at(t));
+    }
+    recorder.beginCovered(elapsed(18));
+    final limit = at(29);
+    expect(recorder.entryWitnesses(limit).map((p) => p.time), [at(15), at(17)]);
+    expect(recorder.entryWitnesses(limit.add(const Duration(milliseconds: 1))), isEmpty);
+  });
   test('GPS unavailable before entrance preserves real visual evidence without fabricated seam', () {
     for (final hadGps in [false, true]) {
       final recorder = OutdoorRecorder();

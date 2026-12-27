@@ -80,8 +80,28 @@ typedef _VerifiedOutdoorCue = ({
 // Before its actual submission, newer verified distance information on the
 // same turn and the same advance/near phase may replace the pending words.
 // After submission it becomes the same exact evidence-bound cue as replay.
+enum _TurnOutputState {
+  eligible,
+  pending,
+  preparing,
+  submitted,
+  accepted,
+  completed,
+  cancelled,
+  superseded,
+  failed,
+}
+
 class _AutomaticTurnOutput {
-  _AutomaticTurnOutput(this.resolve);
+  _AutomaticTurnOutput(this.resolve, {this.failureRetries = 0});
+  final int failureRetries;
+  var state = _TurnOutputState.eligible;
+  bool get sent => _submitted != null;
+  _AutomaticTurnOutput freshAttempt({bool afterFailure = false}) =>
+      _AutomaticTurnOutput(
+        resolve,
+        failureRetries: failureRetries + (afterFailure ? 1 : 0),
+      );
   final _VerifiedOutdoorCue? Function() resolve;
   _VerifiedOutdoorCue? _submitted;
   String prefix = '';
@@ -94,7 +114,38 @@ class _AutomaticTurnOutput {
     return cue == null ? null : '$prefix${cue.displayed}';
   }
 
-  void submitted() => _submitted = _eligible;
+  void submitted() {
+    _submitted = _eligible;
+    state = _TurnOutputState.submitted;
+  }
+
+  void end(_TurnOutputState terminal) {
+    if (state == _TurnOutputState.completed ||
+        state == _TurnOutputState.failed ||
+        state == _TurnOutputState.cancelled ||
+        state == _TurnOutputState.superseded) {
+      return;
+    }
+    state = terminal;
+  }
+
+  void playback(TtsPlaybackEvent event) {
+    if (state != _TurnOutputState.submitted &&
+        state != _TurnOutputState.accepted) {
+      return;
+    }
+    switch (event) {
+      case TtsPlaybackEvent.completed:
+        end(_TurnOutputState.completed);
+      case TtsPlaybackEvent.cancelled:
+        end(_TurnOutputState.cancelled);
+      case TtsPlaybackEvent.failed:
+        end(_TurnOutputState.failed);
+      case TtsPlaybackEvent.started:
+        // Native playback started: stronger evidence than merely submitting.
+        state = _TurnOutputState.accepted;
+    }
+  }
 }
 
 class NavigationPage extends StatefulWidget {
@@ -164,7 +215,11 @@ class _NavigationPageState extends State<NavigationPage>
       widget.speaker ??
       FlutterTtsSpeaker(
         speechRate: widget.settings.speechSpeed.rate,
-        onPlaybackEvent: _feedback.playback,
+        onPlaybackEvent: (event) {
+          _feedback.playback(event);
+          _submittedNativeTurn?.playback(event);
+          if (event != TtsPlaybackEvent.started) _submittedNativeTurn = null;
+        },
       );
   late final _feedback = FeedbackTrace(widget.settings, 'outdoorNavigation');
   final _query = TextEditingController();
@@ -217,7 +272,10 @@ class _NavigationPageState extends State<NavigationPage>
   // voice setup can finish after a fix expires, even before the next timer.
   bool Function()? _navigationOutputCurrent;
   bool Function()? _locationCueCurrent;
-  _AutomaticTurnOutput? _pendingAutomaticTurn;
+  _AutomaticTurnOutput? _pendingAutomaticTurn, _submittedNativeTurn;
+  // Only retained on an explicitly withdrawn, not-yet-delivered offer.
+  // Keep its proof supplier, never its old text or a permission to move.
+  ({_AutomaticTurnOutput prior, LocationFix? failedFix})? _retryableTurn;
   bool get _canRepeatCue =>
       !_blocked &&
       !_stationaryScene &&
@@ -1108,6 +1166,13 @@ class _NavigationPageState extends State<NavigationPage>
     // direction. Do not stop a healthy camera, detector or unrelated speech.
     final oldCue = _locationCueCurrent;
     if (oldCue != null && !oldCue()) {
+      final old = _pendingAutomaticTurn;
+      if (old != null) {
+        if (!old.sent && old.state != _TurnOutputState.failed) {
+          _retryableTurn = (prior: old, failedFix: null);
+        }
+        old.end(_TurnOutputState.cancelled);
+      }
       _locationCueCurrent = null;
       _navigationOutputCurrent = null;
       _pendingAutomaticTurn = null;
@@ -1180,6 +1245,9 @@ class _NavigationPageState extends State<NavigationPage>
     }
     _syncRecognition();
     if (_lastAnnouncement != _nav.announcementId) {
+      // A new controller receipt can supersede the entire old route/phase.
+      _retryableTurn = null;
+      _pendingAutomaticTurn?.end(_TurnOutputState.superseded);
       _lastAnnouncement = _nav.announcementId;
       final text = _nav.announcement;
       if (text == null) {
@@ -1246,12 +1314,43 @@ class _NavigationPageState extends State<NavigationPage>
           ),
         );
       }
+    } else if (_retryableTurn case final retry? when !_blocked) {
+      final cue = retry.prior.resolve();
+      if (cue != null &&
+          (retry.failedFix == null || _hasNewTurnFix(retry.failedFix!))) {
+        _retryableTurn = null;
+        final turn = retry.prior.freshAttempt(
+          afterFailure: retry.failedFix != null,
+        );
+        unawaited(
+          _say(
+            cue.displayed,
+            startCue: true,
+            proof: () => turn.current,
+            automaticTurn: turn,
+            visibleLiveCue: true,
+          ),
+        );
+      }
     }
     _updateArrivalOffer();
     setState(() {});
   }
 
+  // An object rebuilt from the same native sample is not a new opportunity.
+  bool _hasNewTurnFix(LocationFix previous) {
+    final latest = _nav.fix;
+    if (latest == null) return false;
+    final sample = latest.sampledAt;
+    final oldSample = previous.sampledAt;
+    return sample != null && oldSample != null
+        ? sample.isAfter(oldSample)
+        : latest.receivedAt > previous.receivedAt;
+  }
+
   Future<void> _stop() async {
+    _retryableTurn = null;
+    _pendingAutomaticTurn?.end(_TurnOutputState.cancelled);
     ++_outputGeneration;
     _locationCueCurrent = null;
     _navigationOutputCurrent = null;
@@ -1309,8 +1408,25 @@ class _NavigationPageState extends State<NavigationPage>
         (proof?.call() ?? true);
     _locationCueCurrent = proof;
     _navigationOutputCurrent = current;
+    if (!identical(_pendingAutomaticTurn, automaticTurn)) {
+      _pendingAutomaticTurn?.end(_TurnOutputState.superseded);
+    }
+    // Manual speech (for example replay) replaces a waiting automatic action.
+    _retryableTurn = null;
     _pendingAutomaticTurn = automaticTurn;
+    if (automaticTurn != null) automaticTurn.state = _TurnOutputState.pending;
     await _voiceOutput.speakNavigation(text, isCurrent: current);
+    // Native setup may give up on expired evidence between controller ticks.
+    // Keep the offer eligible, but never carry the old words across that wait.
+    if (mounted &&
+        automaticTurn != null &&
+        identical(_pendingAutomaticTurn, automaticTurn) &&
+        !automaticTurn.sent &&
+        (automaticTurn.state == _TurnOutputState.pending ||
+            automaticTurn.state == _TurnOutputState.preparing)) {
+      automaticTurn.end(_TurnOutputState.cancelled);
+      _retryableTurn = (prior: automaticTurn, failedFix: null);
+    }
     if (mounted) _announceCameraNotice();
   }
 
@@ -1323,6 +1439,7 @@ class _NavigationPageState extends State<NavigationPage>
     final automaticTurn = _voiceOutput.owner == SpeechChannel.navigation
         ? _pendingAutomaticTurn
         : null;
+    if (automaticTurn != null) automaticTurn.state = _TurnOutputState.preparing;
     final trip = _nav.destination;
     final start =
         _voiceOutput.owner == SpeechChannel.navigation &&
@@ -1338,6 +1455,7 @@ class _NavigationPageState extends State<NavigationPage>
         (!start || (identical(trip, _nav.destination) && _nav.hasTask));
     void submitted(bool voiceOver, String actualText) {
       automaticTurn?.submitted();
+      if (!voiceOver) _submittedNativeTurn = automaticTurn;
       if (start) _announcedTrip = trip;
       _feedback.submitted(actualText, voiceOver: voiceOver);
     }
@@ -1400,9 +1518,22 @@ class _NavigationPageState extends State<NavigationPage>
           if (latest == null || !current()) return;
           submitted(false, latest);
           await tts.speak(latest);
+          automaticTurn?.end(_TurnOutputState.completed);
         }
       }
-    } catch (_) {
+    } catch (error) {
+      if (automaticTurn != null &&
+          identical(_pendingAutomaticTurn, automaticTurn)) {
+        automaticTurn.end(_TurnOutputState.failed);
+        // A definite native refusal or setup failure may retry once, on fresh
+        // evidence. An ambiguous error after submission must not double-speak.
+        if (automaticTurn.failureRetries == 0 &&
+            (!automaticTurn.sent || error is TtsSubmissionRejected) &&
+            automaticTurn.resolve() != null &&
+            _nav.fix != null) {
+          _retryableTurn = (prior: automaticTurn, failedFix: _nav.fix);
+        }
+      }
       if (mounted) setState(() => _speechStatus = '未能朗讀，可用讀屏或畫面查看指示。');
     }
   }

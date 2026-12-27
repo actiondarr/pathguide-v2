@@ -48,6 +48,18 @@ ProgressUpdate tick(
   );
 }
 
+// G71-5 separates the confirmed leg identity from a provider's already
+// executed entering instruction. The old fixture label 'leg 1' remains
+// unchanged in the route; checking both identity and safe output is stronger
+// than equating that label with an executable current instruction.
+void expectEnteredLeg(RouteProgress p, ProgressUpdate update, int leg) {
+  expect(update.uncertain, isFalse);
+  expect(p.stepIndex, leg);
+  expect(p.route.steps[leg].instructions, 'leg $leg');
+  expect(update.message, '沿目前路線前進。');
+  expect(p.instruction, '沿目前路線前進。');
+}
+
 RouteProgress straight() => path([at(0), at(250)]);
 RouteProgress corner() => path([at(0), at(100), at(100, 100)], starts: [0, 1]);
 
@@ -219,7 +231,7 @@ void main() {
         expect(tick(p, 100, 10, 50000).awaitingTurnConfirmation, isTrue);
         expect(tick(p, 100, 10, 61000).awaitingTurnConfirmation, isTrue);
         expect(p.stepIndex, 0);
-        expect(tick(p, 100, 10, 62000).message, 'leg 1');
+        expectEnteredLeg(p, tick(p, 100, 10, 62000), 1);
       },
     );
     test(
@@ -283,7 +295,7 @@ void main() {
           } else {
             expect(second.uncertain, isFalse);
             expect(p.stepIndex, 1);
-            expect(second.message, 'leg 1');
+            expectEnteredLeg(p, second, 1);
           }
         },
       );
@@ -314,7 +326,7 @@ void main() {
       expect(before.pendingStepIndex, isNull);
       expect(p.stepIndex, 0);
       expect(tick(p, 100, 9, 52000).awaitingTurnConfirmation, isTrue);
-      expect(tick(p, 100, 10, 53000).message, 'leg 1');
+      expectEnteredLeg(p, tick(p, 100, 10, 53000), 1);
     });
   });
 }

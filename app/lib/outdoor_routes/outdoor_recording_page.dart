@@ -132,6 +132,7 @@ class _OutdoorRecordingPageState
                 ),
             previewBuilder: widget.coveredPreviewBuilder,
             heading: widget.coveredHeading,
+            wallClock: widget.wallClock,
             existingImages: _coveredViews.map((v) => v.imageSha).toSet(),
             existingFeatures: _coveredViews.map((v) => v.featureSha!).toSet(),
           ),

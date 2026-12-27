@@ -9,6 +9,11 @@ import '../settings/app_settings.dart';
 
 enum TtsPlaybackEvent { started, completed, cancelled, failed }
 
+/// Native returned 0, rather than failing with delivery unknown.
+class TtsSubmissionRejected extends StateError {
+  TtsSubmissionRejected() : super('語音服務未接受播報');
+}
+
 /// 基于 `flutter_tts` 的粤语扬声器。
 ///
 /// ## 粤语在两端不是一回事
@@ -63,7 +68,9 @@ class FlutterTtsSpeaker implements Speaker {
   Completer<void>? _pendingSpeech;
 
   void _finishSpeech([TtsPlaybackEvent? event]) {
-    if (event != null && _pendingSpeech != null) onPlaybackEvent?.call(event);
+    if (event != null && _pendingSpeech != null) {
+      onPlaybackEvent?.call(event);
+    }
     final pending = _pendingSpeech;
     _pendingSpeech = null;
     if (pending != null && !pending.isCompleted) pending.complete();
@@ -236,7 +243,7 @@ class FlutterTtsSpeaker implements Speaker {
       onActualSubmit?.call(utterance);
       await Future.wait<void>([
         _tts.speak(utterance).then((result) {
-          if (result == 0) throw StateError('語音服務未接受播報');
+          if (result == 0 || result == false) throw TtsSubmissionRejected();
         }),
         pending.future,
       ], eagerError: true);
@@ -246,7 +253,9 @@ class FlutterTtsSpeaker implements Speaker {
       }
       rethrow;
     } finally {
-      if (identical(_pendingSpeech, pending)) _pendingSpeech = null;
+      if (identical(_pendingSpeech, pending)) {
+        _pendingSpeech = null;
+      }
     }
   }
 

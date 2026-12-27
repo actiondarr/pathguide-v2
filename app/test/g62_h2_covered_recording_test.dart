@@ -54,13 +54,29 @@ DateTime utcNow() => DateTime.fromMillisecondsSinceEpoch(
   isUtc: true,
 );
 
+Future<void> _withRecordingSemantics(
+  WidgetTester tester,
+  Future<void> Function() run,
+) async {
+  final semantics = tester.ensureSemantics();
+  try {
+    await run();
+  } finally {
+    try {
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    } finally {
+      semantics.dispose();
+    }
+  }
+}
+
 void main() {
   for (final compact in [false, true]) {
     testWidgets(
       'actual covered recording, owned encrypted reopen and historical same-ID version ${compact ? "compact" : "normal"}',
-      (t) async {
+      (t) => _withRecordingSemantics(t, () async {
         captureRecordingMap();
-        final semantics = t.ensureSemantics();
         void checkpoint(String stage) {
           final error = t.takeException();
           expect(error, isNull, reason: 'H4 actual UI checkpoint $stage');
@@ -159,7 +175,10 @@ void main() {
           () => native.messenger.setMockMethodCallHandler(landmark, null),
         );
         // No Firebase call in this local companion operation.
-        var wall = utcNow().subtract(const Duration(seconds: 22));
+        // One synthetic capture/GPS time line. Host speed and screenshot
+        // rendering must never age the recorded evidence in this scenario.
+        final start = DateTime.utc(2026, 11, 27, 12);
+        var wall = start.subtract(const Duration(seconds: 22));
         var clock = Duration.zero;
         final theme = await g15CaptureTheme(t);
         t.view.devicePixelRatio = 1;
@@ -192,7 +211,7 @@ void main() {
                         openStore: () async => store,
                         coveredPreviewBuilder: (_) => Image.memory(grid),
                         coveredHeading: () async =>
-                            (degrees: recordedHeading, sampledAt: utcNow()),
+                            (degrees: recordedHeading, sampledAt: wall),
                       ),
                     ),
                   ),
@@ -233,12 +252,12 @@ void main() {
         await go(
           24,
           speed: 0,
-          sample: utcNow().subtract(const Duration(seconds: 3)),
+          sample: start.subtract(const Duration(seconds: 3)),
         );
         await go(
           24,
           speed: 0,
-          sample: utcNow().subtract(const Duration(seconds: 1)),
+          sample: start.subtract(const Duration(seconds: 1)),
         );
         await press(
           t,
@@ -378,6 +397,10 @@ void main() {
           checkpoint("recorded visual anchor $name");
         }
 
+        wall = start; // one second after the last stationary witness
+        if (const bool.fromEnvironment('G71_TEST_STALL_RENDERER')) {
+          await t.runAsync(() => Future<void>.delayed(const Duration(seconds: 13)));
+        }
         await anchor('Gate east', 'Ground');
         t.state<ScrollableState>(scrollable).position.jumpTo(0);
         await t.pump();
@@ -386,9 +409,9 @@ void main() {
           findsOneWidget,
         );
         await captureG15(t, 'g62-h2-${compact ? 'compact' : 'normal'}-entry');
-        await go(39, accuracy: 25, sample: utcNow());
+        await go(39, accuracy: 25, sample: start.add(const Duration(seconds: 3)));
         await anchor('Bridge pillar', 'Bridge level', left: true);
-        await go(45, accuracy: 3, sample: utcNow());
+        await go(45, accuracy: 3, sample: start.add(const Duration(seconds: 6)));
         recordedHeading = 0.0;
         await anchor('West exit', 'Ground', exit: true);
         t.state<ScrollableState>(scrollable).position.jumpTo(0);
@@ -406,7 +429,7 @@ void main() {
           t,
           'g62-h2-${compact ? 'compact' : 'normal'}-exit-gps-wait',
         );
-        final firstExit = utcNow().add(const Duration(milliseconds: 50));
+        final firstExit = wall.add(const Duration(milliseconds: 50));
         await go(60, speed: 0, sample: firstExit);
         await go(
           60,
@@ -471,7 +494,7 @@ void main() {
         final edited = track.withManualGapConnection(
           0,
           connected: true,
-          confirmedAt: utcNow(),
+          confirmedAt: wall.add(const Duration(seconds: 1)),
         );
         final next = await disk(
           t,
@@ -801,10 +824,7 @@ void main() {
           'g62-h4-${compact ? 'compact' : 'normal'}-gps-return',
         );
         expect(cloudCalls, isEmpty);
-        await t.pumpWidget(const SizedBox());
-        await t.pumpAndSettle();
-        semantics.dispose();
-      },
+      }),
       variant: const TargetPlatformVariant({TargetPlatform.iOS}),
     );
   }

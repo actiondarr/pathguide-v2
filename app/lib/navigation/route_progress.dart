@@ -289,16 +289,15 @@ class RouteProgress {
   int? _reversalCandidate;
 
   String get instruction {
-    final step = route.steps[stepIndex];
-    final completedTurn =
-        _completedManeuverSteps.contains(stepIndex) &&
-        (step.maneuver.toUpperCase().contains('TURN') ||
-            RegExp(
-              r'^(?:(?:最後)?(?:左轉|右轉|掉頭|轉左|轉右)|(?:turn|bear|keep)\s+(?:slightly\s+)?(?:left|right)|make a u-turn)',
-              caseSensitive: false,
-            ).hasMatch(step.instructions.trim()));
-    if (!completedTurn) return _text(stepIndex);
-    final notice = step.notice.trim();
+    // Provider text describes entering a leg. Once the incoming maneuver has
+    // been executed and the leg verified, that text is not an instruction to
+    // execute the maneuver a second time. Apple and other sources can have
+    // unknown maneuver kinds, translated text or arbitrary phrase order.
+    // Track the completed route step identity, never infer completion from
+    // strings. Raw text remains available for a genuinely upcoming step and
+    // in the route preview. Preserve the step's separate advisory notice.
+    if (!_completedManeuverSteps.contains(stepIndex)) return _text(stepIndex);
+    final notice = route.steps[stepIndex].notice.trim();
     return '沿目前路線前進。${notice.isEmpty ? '' : ' $notice'}';
   }
 
@@ -494,6 +493,21 @@ class RouteProgress {
           p.distance <= fix.accuracy;
       return priorAmbiguity || bothPlausible;
     });
+    // The closest projection can be the short connector of a hairpin. In
+    // that case neither arm conflicts with the connector's shared endpoints,
+    // even though the two possible travel directions conflict with EACH OTHER.
+    // Inspect every pair within the same measured uncertainty radius. This
+    // does not change the corridor, progress window or near-tie rules.
+    final plausible = candidates
+        .where((p) => p.distance <= fix.accuracy)
+        .toList(growable: false);
+    for (var i = 0; i < plausible.length; i++) {
+      for (var j = i + 1; j < plausible.length; j++) {
+        if (_conflictingLegs(plausible[i], plausible[j])) {
+          return _hold(RouteMatchIssue.ambiguous);
+        }
+      }
+    }
     if (ambiguousNear(best)) return _hold(RouteMatchIssue.ambiguous);
     final selected = candidates.where(inWindow).firstOrNull;
     // A route can be close enough to avoid recalculation while still too

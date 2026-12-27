@@ -33,6 +33,103 @@ enum NavigationHoldReason {
   permission,
 }
 
+// Travel budgets are upper bounds, not estimated distance walked. No position
+// is ever manufactured. Each later *measured* fix is compared with earlier
+// compatible evidence before it can vote for any direction, arrival or replan.
+class _MotionVetoes {
+  static const _walking = 3.0;
+  final _bounds = <({LocationFix fix, double budget})>[];
+  // Weakly keyed: retain the budget of the first pair vote without keeping
+  // a growing history of raw GPS readings after the votes are discarded.
+  var _budgets = Expando<double>();
+  Duration? _lastTime;
+  bool? _sourceClock;
+  bool _lastStill = false;
+  double _budget = 0;
+
+  void clear() {
+    _bounds.clear();
+    _budgets = Expando<double>();
+    _lastTime = null;
+    _sourceClock = null;
+    _lastStill = false;
+    _budget = 0;
+  }
+
+  bool allows(LocationFix value, Duration at, Duration maxGap) {
+    final raw = value.sampledAt != null;
+    if (_sourceClock == true && !raw) return false;
+    if (_sourceClock != null && raw != _sourceClock) clear();
+    _sourceClock = raw;
+    final last = _lastTime;
+    final still = RouteProgress.reliablyStationary(value);
+    if (last != null) {
+      final elapsed = at - last;
+      if (elapsed <= Duration.zero) return false;
+      // Only independent adjacent measurements with reliable speed on BOTH
+      // ends can tighten this interval. An unobserved gap or missing speed
+      // means unknown, not stationary. A contradictory coordinate does not
+      // erase independently measured speed or become the next position.
+      final speed = still && _lastStill && elapsed <= maxGap
+          ? RouteProgress.stationaryUpperSpeed
+          : _walking;
+      _budget +=
+          elapsed.inMicroseconds / Duration.microsecondsPerSecond * speed;
+    }
+    _lastStill = still;
+    _lastTime = at;
+    for (final bound in _bounds) {
+      if (bound.fix.coordinate.distanceTo(value.coordinate) >
+          bound.fix.accuracy + value.accuracy + (_budget - bound.budget)) {
+        return false;
+      }
+    }
+    _budgets[value] = _budget;
+    // The first observation may veto impossible travel; it never authorizes
+    // a location or direction by itself. No rejected packet moves this bound.
+    if (_bounds.isEmpty) _bounds.add((fix: value, budget: _budget));
+    return true;
+  }
+
+  bool permitsPair(LocationFix first, LocationFix second) {
+    final a = _budgets[first], b = _budgets[second];
+    return a != null &&
+        b != null &&
+        b >= a &&
+        first.coordinate.distanceTo(second.coordinate) <=
+            first.accuracy + second.accuracy + (b - a);
+  }
+
+  // Storing a candidate here only adds a veto. It must never be used to
+  // authorize a direction or as a planning origin. Remove mathematically
+  // redundant disks even during a long succession of unconfirmed votes.
+  void rememberConstraint(LocationFix value) {
+    final budget = _budgets[value];
+    if (budget == null) return;
+    if (_bounds.any(
+      (old) =>
+          budget >= old.budget &&
+          old.fix.coordinate.distanceTo(value.coordinate) +
+                  old.fix.accuracy +
+                  (budget - old.budget) <=
+              value.accuracy,
+    )) {
+      return; // An existing constraint already implies this new constraint.
+    }
+    // The triangle inequality guarantees that the new uncertainty disk
+    // entirely inside an old bound implies that old bound in every future
+    // comparison. This is not moving an origin: the set of coordinates
+    // permitted by the intersection can only shrink when adding a bound.
+    _bounds.removeWhere(
+      (old) =>
+          budget >= old.budget &&
+          old.fix.coordinate.distanceTo(value.coordinate) + value.accuracy <=
+              old.fix.accuracy + (budget - old.budget),
+    );
+    _bounds.add((fix: value, budget: budget));
+  }
+}
+
 class NavigationController extends ChangeNotifier {
   NavigationController({
     required this.searchService,
@@ -134,6 +231,9 @@ class NavigationController extends ChangeNotifier {
   // route projection and of the displayed reading. Even an off-route or
   // imprecise observation has a finite acquisition lifetime.
   LocationFix? _latestStreamObservation;
+  // A real timestamp does not make an impossible coordinate plausible.
+  // Track the last motion-eligible deadline separately from raw observations.
+  LocationFix? _lastMotionEligible;
   LocationFix? _firstMatch;
   int? _firstStep;
   bool _authorized = false, _replanUsed = false, _streamEnded = false;
@@ -149,7 +249,10 @@ class NavigationController extends ChangeNotifier {
   // old route's movement checks. Retain motion anchors over the full
   // deviation interval, independently of the direction/turn match votes.
   final _unmatchedMotion = <({LocationFix fix, Duration at})>[];
-  LocationFix? _stationaryReplanAnchor, _latestStationaryFix;
+  final _motionVetoes = _MotionVetoes();
+  Duration _motionTime(LocationFix value) => value.sampledAt == null
+      ? _sampleMono(value)
+      : Duration(microseconds: value.sampledAt!.microsecondsSinceEpoch);
   bool _recoveryRequested = false,
       _autoRefreshUsed = false,
       _permissionLost = false;
@@ -357,6 +460,10 @@ class NavigationController extends ChangeNotifier {
     _explicitRouteChoice = false;
     if (!identical(destination, place)) _clearFamiliar();
     destination = place;
+    _motionVetoes.clear();
+    _lastMotionEligible = null;
+    _latestStreamObservation =
+        null; // A different trip has no old stream lease.
     _newGate();
     _replanUsed = false;
     route = null;
@@ -730,8 +837,8 @@ class NavigationController extends ChangeNotifier {
     _quietSince = clock();
     _autoRefreshUsed = false;
     _permissionLost = false;
-    _latestStreamObservation = null;
-    _stationaryReplanAnchor = _latestStationaryFix = null;
+    // A retry/route change withdraws votes but does not erase their expiry.
+    // Only an independent valid acquisition can replace that deadline.
     _withdraw();
     _epochMono = clock();
     _epochUTC = wallClock().toUtc();
@@ -807,8 +914,8 @@ class NavigationController extends ChangeNotifier {
     final mono = elapsedBoundary ?? clock();
     if (_epochUTC == null || utc.isAfter(_epochUTC!)) _epochUTC = utc;
     if (_epochMono == null || mono > _epochMono!) _epochMono = mono;
-    _latestStreamObservation = null;
-    _stationaryReplanAnchor = _latestStationaryFix = null;
+    // Leave the acquisition deadline intact when a vote is lost. Do not
+    // let a future, duplicate or invalid packet erase or extend that lease.
     _withdraw();
   }
 
@@ -828,6 +935,7 @@ class NavigationController extends ChangeNotifier {
     // that acquisition epoch. Planning-only fixes do not establish walking
     // evidence, and their expiry must not create a new stream boundary.
     if (_latestStreamObservation != null ||
+        _lastMotionEligible != null ||
         _authorized ||
         _firstMatch != null) {
       _lostEvidence(
@@ -835,19 +943,36 @@ class NavigationController extends ChangeNotifier {
         elapsedBoundary: now - overdue,
       );
     }
+    if (identical(expired, _lastMotionEligible) ||
+        (identical(expired, _latestStreamObservation) &&
+            _lastMotionEligible != null &&
+            !_timeFresh(_lastMotionEligible!))) {
+      _lastMotionEligible = null;
+    }
+    if (identical(expired, _latestStreamObservation)) {
+      _latestStreamObservation = null; // Expiry consumed exactly once.
+    }
     fix = null;
     _setHold(NavigationHoldReason.stale);
     if (!_permissionLost) unawaited(_mode(true));
   }
 
+  LocationFix? get _expiredObservation {
+    final last = _latestStreamObservation ?? fix,
+        eligible = _lastMotionEligible;
+    if (last != null && !_timeFresh(last)) return last;
+    if (eligible != null && !_timeFresh(eligible)) return eligible;
+    return null;
+  }
+
   LocationFix? get _expiredEvidence {
-    final first = _previousWalkingFix, last = _latestStreamObservation ?? fix;
+    final expired = _expiredObservation, first = _previousWalkingFix;
+    if (expired != null) return expired;
     if (state == NavigationState.nearby &&
         first != null &&
         !_timeFresh(first)) {
       return first;
     }
-    if (last != null && !_timeFresh(last)) return last;
     return null;
   }
 
@@ -1058,50 +1183,18 @@ class NavigationController extends ChangeNotifier {
     _changed();
   }
 
-  // A reliable sequence of stationary speed readings gives a tighter
-  // displacement veto. Keep its original anchor across mismatched geometry,
-  // rejected replans and repeated reports. Missing speed or a real gap never
-  // proves stationarity. This check cannot establish a location by itself.
-  bool _stationaryReplanPlausible(LocationFix value) {
-    if (!RouteProgress.reliablyStationary(value)) {
-      _stationaryReplanAnchor = _latestStationaryFix = null;
-      return true;
-    }
-    Duration elapsedFrom(LocationFix earlier) => value.sampledAt != null
-        ? value.sampledAt!.difference(earlier.sampledAt!)
-        : _sampleMono(value) - _sampleMono(earlier);
-    final last = _latestStationaryFix;
-    if (last == null ||
-        (last.sampledAt == null) != (value.sampledAt == null) ||
-        elapsedFrom(last) > rules.maxAge ||
-        elapsedFrom(last) <= Duration.zero) {
-      _stationaryReplanAnchor = value;
-    }
-    _latestStationaryFix = value;
-    final anchor = _stationaryReplanAnchor!;
-    final elapsed = elapsedFrom(anchor);
-    return anchor.coordinate.distanceTo(value.coordinate) <=
-        anchor.accuracy +
-            value.accuracy +
-            elapsed.inMicroseconds /
-                Duration.microsecondsPerSecond *
-                RouteProgress.stationaryUpperSpeed;
-  }
-
   /// The evidence has to consistently disagree in the same way. An ambiguous
   /// projection, stale/duplicate timestamp or imprecise fix cannot buy a replan.
   bool _qualifiesForReplan(
     RouteMatchIssue? issue,
     LocationFix f, {
     int? pendingStep,
-    required bool stationaryMotionPlausible,
   }) {
-    if (!stationaryMotionPlausible ||
-        !(issue == RouteMatchIssue.offRoute ||
-            issue == RouteMatchIssue.outsideCorridor ||
-            issue == RouteMatchIssue.outsideProgressWindow ||
-            issue == RouteMatchIssue.progressJump ||
-            issue == RouteMatchIssue.pendingTurn)) {
+    if (!(issue == RouteMatchIssue.offRoute ||
+        issue == RouteMatchIssue.outsideCorridor ||
+        issue == RouteMatchIssue.outsideProgressWindow ||
+        issue == RouteMatchIssue.progressJump ||
+        issue == RouteMatchIssue.pendingTurn)) {
       _clearUnmatched();
       return false;
     }
@@ -1131,10 +1224,7 @@ class NavigationController extends ChangeNotifier {
       bool plausible(LocationFix previous, Duration at) {
         final elapsed = now - at;
         return elapsed > Duration.zero &&
-            previous.coordinate.distanceTo(f.coordinate) <=
-                previous.accuracy +
-                    f.accuracy +
-                    elapsed.inMicroseconds / 1000000 * 3;
+            _motionVetoes.permitsPair(previous, f);
       }
 
       if (!plausible(last, lastTime) ||
@@ -1173,10 +1263,7 @@ class NavigationController extends ChangeNotifier {
         : _sampleMono(second) - _sampleMono(first);
     return elapsed > Duration.zero &&
         elapsed <= rules.maxAge &&
-        first.coordinate.distanceTo(second.coordinate) <=
-            first.accuracy +
-                second.accuracy +
-                elapsed.inMilliseconds / 1000 * 3;
+        _motionVetoes.permitsPair(first, second);
   }
 
   void _update(LocationFix value) {
@@ -1189,8 +1276,8 @@ class NavigationController extends ChangeNotifier {
     // A new live sample may replace the oldest arrival vote when the latest
     // vote remains fresh. With no new sample the timer withdraws the first
     // expired vote, and the getter never exposes the gap to a caller.
-    final expired = _latestStreamObservation ?? fix;
-    if (expired != null && !_timeFresh(expired)) _expireEvidence(expired);
+    final expired = _expiredObservation;
+    if (expired != null) _expireEvidence(expired);
     if (_permissionLost) return;
     final invalid = _validateIdentity(value);
     if (invalid != null) {
@@ -1206,9 +1293,8 @@ class NavigationController extends ChangeNotifier {
       } else {
         _withdraw();
       }
-      if (invalid == NavigationHoldReason.precision && _timeFresh(value)) {
-        _latestStreamObservation = value;
-      }
+      // A poor-accuracy observation can explain the hold to the user; it
+      // does not extend the lifetime of the last eligible observation.
       final noise =
           invalid == NavigationHoldReason.duplicate ||
           invalid == NavigationHoldReason.outOfOrder ||
@@ -1221,7 +1307,18 @@ class NavigationController extends ChangeNotifier {
     }
     fix = value;
     _latestStreamObservation = value;
-    final stationaryMotionPlausible = _stationaryReplanPlausible(value);
+    // Apply the SAME acquisition and physical-evidence gate before a fix
+    // can vote for a turn, a new route, arrival, replay or an indoor handoff.
+    // Withdrawing route votes or changing route IDs does not erase this
+    // trip's movement history. Only a real sample can restore direction.
+    if (!_motionVetoes.allows(value, _motionTime(value), rules.maxAge)) {
+      fix = null; // Do not geocode a physically contradictory coordinate.
+      _withdraw();
+      _setHold(NavigationHoldReason.outsideProgress);
+      unawaited(_mode(true));
+      return;
+    }
+    _lastMotionEligible = value;
     final tracker = progress!;
     final update = tracker.observeForNavigation(
       value,
@@ -1237,11 +1334,11 @@ class NavigationController extends ChangeNotifier {
         issue,
         value,
         pendingStep: update.pendingStepIndex,
-        stationaryMotionPlausible: stationaryMotionPlausible,
       );
       _withdraw(geometry: false, clearUnmatched: false);
       if (issue == RouteMatchIssue.pendingTurn &&
           update.pendingStepIndex != null) {
+        _motionVetoes.rememberConstraint(value);
         _firstMatch = value;
         _firstStep = update.pendingStepIndex;
       }
@@ -1277,6 +1374,7 @@ class NavigationController extends ChangeNotifier {
       final first = _firstMatch;
       if (!_mutuallyConsistent(first, value) ||
           _firstStep != (update.candidateStepIndex ?? tracker.stepIndex)) {
+        _motionVetoes.rememberConstraint(value);
         _firstMatch = value;
         _firstStep = update.candidateStepIndex ?? tracker.stepIndex;
         _setHold(NavigationHoldReason.firstMatch);
@@ -1284,6 +1382,7 @@ class NavigationController extends ChangeNotifier {
         return;
       }
       _previousWalkingFix = first;
+      _motionVetoes.rememberConstraint(first!);
       _firstMatch = null;
       _firstStep = null;
       _authorized = true;
@@ -1298,6 +1397,7 @@ class NavigationController extends ChangeNotifier {
     } else {
       _previousWalkingFix = _lastWalkingFix;
     }
+    _motionVetoes.rememberConstraint(value);
     _lastWalkingFix = value;
     state = update.nearby ? NavigationState.nearby : NavigationState.navigating;
     message = update.nearby ? '已接近目的地，請確認入口。' : '導航中。';

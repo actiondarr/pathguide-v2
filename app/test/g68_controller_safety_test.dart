@@ -195,6 +195,14 @@ void main() {
       sample(1010, east: 20, accuracy: 2);
       noCue();
       sample(2200, east: 20, accuracy: 2);
+      // G71: a second report at the rejected coordinate cannot turn a
+      // physically impossible 20m jump into a walking origin in 1.2s.
+      noCue();
+      // Keep the original positive recovery assertion on a genuine pair
+      // after 2m + 2m + 3m/s * elapsed permits the measured 20m.
+      sample(7000, east: 20, accuracy: 2);
+      noCue();
+      sample(8000, east: 20, accuracy: 2);
       expect(nav.hasDirection, isTrue);
     },
   );
