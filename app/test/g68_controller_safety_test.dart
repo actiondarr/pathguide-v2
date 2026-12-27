@@ -46,6 +46,9 @@ class RecoveryFixture extends f.Services
   }
 }
 
+// GPS-only fixtures keep the original route-position gate separate from
+// G72 movement authority. True walking-course tests use explicit device
+// measurement metadata in g72_facing_controller_test.dart.
 void main() {
   late f.Services gps;
   late NavigationController nav;
@@ -88,6 +91,7 @@ void main() {
   }
 
   void noCue() {
+    expect(nav.hasRouteMatch, isFalse);
     expect(nav.hasDirection, isFalse);
     expect(nav.nextInstruction(), isNot(contains('測試街')));
     expect(nav.canConfirmEntrance, isFalse);
@@ -101,8 +105,12 @@ void main() {
     sample(1000);
     noCue();
     sample(2000);
-    expect(nav.hasDirection, isTrue);
-    expect(nav.nextInstruction(), contains('測試街'));
+    expect(nav.hasRouteMatch, isTrue);
+    // The same two position votes match a road; without measured travel
+    // course they cannot authorize the old walking cue.
+    expect(nav.progress!.instruction, contains('測試街'));
+    expect(nav.hasDirection, isFalse);
+    expect(nav.nextInstruction(), isNot(contains('測試街')));
   });
   test('one receipt replayed 100 times never votes/refreshes an entrance or direction', () {
     sample(1000);
@@ -115,7 +123,7 @@ void main() {
     sample(2000);
     noCue();
     sample(3000);
-    expect(nav.hasDirection, isTrue);
+    expect(nav.hasRouteMatch, isTrue);
   });
   test('retry retains original route/session; queued before retry cannot unlock it', () async {
     sample(1000, lateral: 20);
@@ -130,7 +138,7 @@ void main() {
     sample(7000);
     noCue();
     sample(8000);
-    expect(nav.hasDirection, isTrue);
+    expect(nav.hasRouteMatch, isTrue);
     expect(gps.calculations, calls);
   });
   test(
@@ -146,14 +154,14 @@ void main() {
   test('matched pair expires; after loss require a new pair, no old repeat or old remaining', () async {
     sample(1000);
     sample(2000);
-    expect(nav.hasDirection, isTrue);
+    expect(nav.hasRouteMatch, isTrue);
     sample(3000, lateral: 22);
     noCue();
     sample(4000);
     noCue();
     expect(await nav.currentPosition(), isNot(contains('路線剩餘')));
     sample(5000);
-    expect(nav.hasDirection, isTrue);
+    expect(nav.hasRouteMatch, isTrue);
     expect(nav.entranceFixes, hasLength(2));
   });
   test('sustained 13m lateral mismatch is held; only one replan during unresolved episode', () async {
@@ -185,7 +193,7 @@ void main() {
     sample(3000);
     noCue();
     sample(4000);
-    expect(nav.hasDirection, isTrue);
+    expect(nav.hasRouteMatch, isTrue);
   });
 
   test(
@@ -203,15 +211,16 @@ void main() {
       sample(7000, east: 20, accuracy: 2);
       noCue();
       sample(8000, east: 20, accuracy: 2);
-      expect(nav.hasDirection, isTrue);
+      expect(nav.hasRouteMatch, isTrue);
     },
   );
 
   test('pause and restart reject late samples from the former walk', () async {
     sample(1000);
     sample(2000);
-    expect(nav.hasDirection, isTrue);
+    expect(nav.hasRouteMatch, isTrue);
     await nav.pause();
+    expect(nav.hasRouteMatch, isFalse);
     expect(nav.hasDirection, isFalse);
     expect(nav.hasCurrentPosition, isFalse);
     gps.now = const Duration(seconds: 4);
@@ -221,7 +230,7 @@ void main() {
     sample(5000);
     noCue();
     sample(6000);
-    expect(nav.hasDirection, isTrue);
+    expect(nav.hasRouteMatch, isTrue);
   });
 
   test('fresh but beyond old route window never gives a direction upon automatic replan', () async {
@@ -326,6 +335,7 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         int refreshes() => source.modeCalls.where((c) => c.refresh).length;
         expect(refreshes(), denied ? 0 : 1);
+        expect(c.hasRouteMatch, isFalse);
         expect(c.hasDirection, isFalse);
         source.now = const Duration(seconds: 46);
         timer.fire();
@@ -343,6 +353,7 @@ void main() {
           expect(source.starts, 2);
           expect(source.subscriptions, hasLength(2));
           expect(refreshes(), 1);
+          expect(c.hasRouteMatch, isFalse);
           expect(c.hasDirection, isFalse);
         }
         await c.pause();

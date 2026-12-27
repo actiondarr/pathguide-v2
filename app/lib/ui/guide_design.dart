@@ -108,6 +108,10 @@ class GuideRoundAction extends StatelessWidget {
               'Ask about the view' => 'Ask',
               '問目前畫面' => '問畫面',
               '選擇我身處嘅位置' => '選擇位置',
+              '暫停導航' || '暫停室內導航' => '暫停',
+              '繼續導航' => '繼續',
+              '更多操作' => '更多',
+              '重新定位並繼續' => '定位',
               'Pause navigation' ||
               'Pause indoor navigation' ||
               'Pause recognition' => 'Pause',
@@ -224,6 +228,32 @@ class GuideRoundAction extends StatelessWidget {
   );
 }
 
+/// The same primary repeat control is used by all three navigation modes.
+class GuideRepeatAction extends StatelessWidget {
+  const GuideRepeatAction({
+    super.key,
+    required this.english,
+    required this.direction,
+    required this.onPressed,
+    this.arrival = false,
+  });
+  final bool english, direction, arrival;
+  final VoidCallback? onPressed;
+  @override
+  Widget build(BuildContext context) => GuideRoundAction(
+    key: const ValueKey('guide-repeat'),
+    icon: Icons.volume_up_rounded,
+    label: arrival
+        ? (english ? 'Repeat arrival message' : '重聽到達提示')
+        : direction
+        ? (english ? 'Repeat next instruction' : '重聽下一步')
+        : (english ? 'Repeat current status' : '重聽目前狀態'),
+    visibleLabel: english ? 'Repeat' : '重聽',
+    boldLabel: true,
+    onPressed: onPressed,
+  );
+}
+
 class GuideStatus extends StatelessWidget {
   const GuideStatus({
     super.key,
@@ -232,12 +262,14 @@ class GuideStatus extends StatelessWidget {
     this.tone = GuideTone.blue,
     this.announce = false,
     this.navigationCard = false,
+    this.semanticMessage,
   });
 
   final String message;
   final IconData icon;
   final GuideTone tone;
   final bool announce, navigationCard;
+  final String? semanticMessage;
 
   @override
   Widget build(BuildContext context) => Semantics(
@@ -272,8 +304,11 @@ class GuideStatus extends StatelessWidget {
             Expanded(
               child: Text(
                 message,
+                semanticsLabel: semanticMessage,
                 style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  fontSize: navigationCard ? 21 : null,
+                  fontSize: navigationCard
+                      ? (_GuideControlDensity.of(context) ? 16 : 21)
+                      : null,
                   fontWeight: navigationCard ? FontWeight.w800 : null,
                 ),
               ),
@@ -462,7 +497,7 @@ class GuideCameraStage extends StatelessWidget {
                   flex: compact ? 3 : 1,
                   child: Align(
                     alignment: Alignment.topRight,
-                    child: ordered(8, help!),
+                    child: ordered(navigationStyle ? 2.5 : 8, help!),
                   ),
                 )
               else

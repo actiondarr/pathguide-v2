@@ -73,16 +73,22 @@ void main() {
           int receipt, {
           int? measured,
           double north = 0,
+          double east = 0,
+          double? course,
         }) async {
           final stamp = Duration(milliseconds: measured ?? receipt);
           source.now = Duration(milliseconds: receipt);
           source.stream.add(
             LocationFix(
-              coordinate: f.point(0, north),
+              coordinate: f.point(east, north),
               accuracy: 5,
               sampledAt: epoch.add(stamp),
               receivedAt: source.now,
               ageSeconds: (source.now - stamp).inMicroseconds / 1e6,
+              course: course,
+              courseAccuracy: course == null ? null : 3,
+              speed: course == null ? null : 1,
+              speedAccuracy: course == null ? null : .2,
             ),
           );
           await t.pumpAndSettle();
@@ -97,7 +103,12 @@ void main() {
           await t.pumpAndSettle();
           await send(1000);
           await send(2000);
-          expect(controller.hasDirection, isTrue);
+          expect(controller.hasRouteMatch, true);
+          expect(controller.hasDirection, false);
+          await send(2300, east: .2, course: 90);
+          expect(controller.hasDirection, false);
+          await send(2700, east: .6, course: 90);
+          expect(controller.hasDirection, true);
           await send(3000, north: 22);
           expect(controller.hasDirection, isFalse);
           source.now = const Duration(milliseconds: 13001);
@@ -120,6 +131,11 @@ void main() {
           await send(14000);
           expect(controller.hasDirection, false);
           await send(15000);
+          expect(controller.hasRouteMatch, true);
+          expect(controller.hasDirection, false);
+          await send(16000, east: 1, course: 90);
+          expect(controller.hasDirection, false);
+          await send(17000, east: 2, course: 90);
           expect(controller.hasDirection, true);
           expect(
             t.widget<GuideStatus>(find.byType(GuideStatus)).message,

@@ -213,6 +213,34 @@ class MallNavigation {
   late MallCue _cue;
   MallCue get cue => _cue;
 
+  // Reaching the lift ends the walking lease. Only the verified wait
+  // frame can authorize the transfer announcement, never a walking cue.
+  Duration? _liftWaitAt;
+
+  /// Side-effect-free check for a queued direction at the native speech
+  /// publication boundary. Uses the existing position lease, not the timer.
+  bool committedCueCurrentAt(MallCue expected, Duration now) {
+    if (expected.kind == MallCueKind.lift) {
+      final wait = _liftWaitAt;
+      return !_ended &&
+          checkingLift &&
+          _cue == expected &&
+          wait != null &&
+          now >= wait &&
+          now - wait <= maximumFrameAge;
+    }
+    final seen = _lastSeenAt;
+    return !_ended &&
+        !_requiresAnchor &&
+        _cue == expected &&
+        seen != null &&
+        now >= seen &&
+        now - seen <= positionValidity &&
+        (!isOutward ||
+            expected.kind != MallCueKind.arrived ||
+            exitConfirmed(now));
+  }
+
   MallNode? get lastConfirmed =>
       _incomingId == null ? null : _map.anchorNode(_incomingId!);
   List<MallSegment>? get plan =>
@@ -235,6 +263,10 @@ class MallNavigation {
 
   void tick(Duration now) {
     if (_ended) return;
+    if (cue.kind == MallCueKind.lift && !committedCueCurrentAt(cue, now)) {
+      _liftWaitAt = null;
+      _set(MallCueKind.checkExit);
+    }
     if (cue.kind == MallCueKind.seeking) {
       final started = _seekingSince ??= now;
       if (now - started >= alignmentDelay) {
@@ -671,6 +703,7 @@ class MallNavigation {
         when ride.lift.waitId == anchor) {
       _riding = ride;
       _requireNewAnchor();
+      _liftWaitAt = frame.capturedAt;
       _set(MallCueKind.lift, landmark: lastConfirmed?.name);
       return;
     }
@@ -954,6 +987,7 @@ class MallNavigation {
   }
 
   void _requireNewAnchor() {
+    _liftWaitAt = null;
     _entryCandidate = null;
     _exitCandidate = null;
     _stationaryCandidate = null;

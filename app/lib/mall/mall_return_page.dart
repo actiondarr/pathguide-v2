@@ -13,6 +13,7 @@ import '../route_memory/route_package.dart';
 import '../settings/app_settings.dart';
 import '../ui/guide_start_action.dart';
 import 'mall_guidance_page.dart';
+import 'mall_camera.dart';
 import 'mall_map.dart';
 import 'mall_recording.dart';
 import 'mall_store.dart';
@@ -147,6 +148,7 @@ class MallReturnPage extends StatefulWidget {
     this.openOutdoorStore,
     this.mapPageBuilder,
     this.recordedPageBuilder,
+    this.exitCameraFactory,
   });
 
   final AppSettings settings;
@@ -157,6 +159,8 @@ class MallReturnPage extends StatefulWidget {
   final WidgetBuilder? previewBuilder;
   final DestinationStore? destinationStore;
   final Future<OutdoorRouteStore> Function()? openOutdoorStore;
+  // Test seam: control the same real exit camera clock without a second lease.
+  final MallCamera Function()? exitCameraFactory;
   // Test/host seams retain explicit selection and finish contracts.
   final Widget Function(
     Place place,
@@ -360,7 +364,11 @@ class _MallReturnPageState extends State<MallReturnPage> {
           (_outdoor == null || await selected.refresh(_outdoor!) == null)) {
         throw StateError('Return approval changed');
       }
-      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      if (!mounted ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
       var completed = false;
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
@@ -371,7 +379,8 @@ class _MallReturnPageState extends State<MallReturnPage> {
             startId: path.startId,
             exitId: path.exit.id,
             previewBuilder: widget.previewBuilder,
-            onExitVerified: (exitContext, actual) async {
+            sharedCamera: widget.exitCameraFactory?.call(),
+            onExitVerified: (exitContext, actual, claimTransfer) async {
               if (completed) return;
               if (actual.id != path.exit.id ||
                   actual.gateStartId != path.exit.gateStartId ||
@@ -381,20 +390,31 @@ class _MallReturnPageState extends State<MallReturnPage> {
                 throw StateError('Verified exit changed');
               }
               final gate = saved.map.gates[actual.gateStartId]!;
+              if (!await widget.store.isCurrent(saved)) {
+                throw StateError('Mall exit changed before outdoor launch');
+              }
               RouteSnapshot? actualRoute;
               if (selected.recorded) {
                 actualRoute = await selected.refresh(_outdoor!);
                 if (actualRoute == null || !selected.acceptsGate(gate)) {
                   throw StateError('Outdoor return changed');
                 }
-              }
-              if (!await widget.store.isCurrent(saved)) {
-                throw StateError('Mall exit changed before outdoor launch');
+                // File reads for the linked recording may take time. The
+                // mall's path-scoped synchronous invalidations withdraw the
+                // exit proof; read the authenticated active mall again last.
+                if (!await widget.store.isCurrent(saved)) {
+                  throw StateError('Mall exit changed during return read');
+                }
+                // OutdoorReplayPage independently reopens this exact reverse
+                // approval before GPS can start, so no old track directs.
               }
               if (!exitContext.mounted ||
-                  ModalRoute.of(exitContext)?.isCurrent != true) {
-                return;
+                  ModalRoute.of(exitContext)?.isCurrent != true ||
+                  !claimTransfer()) {
+                throw StateError('Exit proof expired before outdoor launch');
               }
+              // No await between claiming the original exit proof and push.
+              // The next phase still has to acquire and verify fresh GPS.
               var finalArrival = false;
               if (actualRoute != null) {
                 final snapshot = actualRoute;

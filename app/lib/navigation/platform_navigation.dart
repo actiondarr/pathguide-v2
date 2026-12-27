@@ -9,6 +9,7 @@ import 'package:flutter/widgets.dart';
 import '../menu/menu_reader.dart';
 import '../platform/app_attestation.dart';
 import 'navigation_models.dart';
+import 'navigation_facing.dart';
 import 'navigation_services.dart';
 
 final _elapsed = Stopwatch()..start();
@@ -181,20 +182,24 @@ class NativeNavigationServices
     }
   }
 
+  static double? _optionalNumber(Object? value) =>
+      value is num ? value.toDouble() : null;
+
   LocationFix _fix(Map m) => LocationFix(
     coordinate: Coordinate.fromMap(m['coordinate'] as Map),
     accuracy: (m['accuracy'] as num).toDouble(),
     receivedAt: navigationNow(),
     ageSeconds: (m['ageSeconds'] as num).toDouble(),
-    course: (m['course'] as num?)?.toDouble(),
+    course: _optionalNumber(m['course']),
+    courseAccuracy: _optionalNumber(m['courseAccuracy']),
     sampledAt: m['sampledAtMillis'] == null
         ? null
         : DateTime.fromMillisecondsSinceEpoch(
             m['sampledAtMillis'] as int,
             isUtc: true,
           ),
-    speed: (m['speed'] as num?)?.toDouble(),
-    speedAccuracy: (m['speedAccuracy'] as num?)?.toDouble(),
+    speed: _optionalNumber(m['speed']),
+    speedAccuracy: _optionalNumber(m['speedAccuracy']),
   );
   @override
   Future<LocationFix> current() async =>
@@ -308,13 +313,130 @@ class NativeNavigationServices
 /// The optional capability means a *real Apple acquisition timestamp* is
 /// required. Do not advertise it for recording, replay or the Android service.
 class _OrdinaryAppleNavigationServices extends NativeNavigationServices
-    implements NavigationRecoveryLocationService {
+    implements
+        NavigationRecoveryLocationService,
+        NavigationCameraFacingService {
   _OrdinaryAppleNavigationServices(MethodChannel channel)
     : super._(MapProvider.apple, channel, false);
 
   static int _sessionSequence = 0;
 
   String? _pendingFix;
+  static const _facingEvents = EventChannel('hk.pathguide/navigation/facing');
+  static String? _facingEventOwner;
+  void Function()? _closeFacing;
+
+  @override
+  Stream<CameraFacingReading?> watchCameraFacing(String requestId) {
+    final token = _hardwareToken;
+    if (token == null || requestId.isEmpty || requestId.length > 128) {
+      return Stream<CameraFacingReading?>.value(null);
+    }
+    final owner = '$token/$requestId';
+    StreamSubscription<dynamic>? underlying;
+    Timer? deadline;
+    int? highestSample;
+    late StreamController<CameraFacingReading?> controller;
+    void release() {
+      if (_facingEventOwner == owner) {
+        _facingEventOwner = null;
+        _closeFacing = null;
+      }
+    }
+
+    void stopFacing() {
+      if (_facingEventOwner != owner || controller.isClosed) return;
+      deadline?.cancel();
+      controller.add(null);
+      final subscription = underlying;
+      underlying =
+          null; // close the consumer even if native cancel never replies
+      final cancelled = subscription?.cancel();
+      release();
+      if (cancelled != null) unawaited(cancelled);
+      unawaited(controller.close());
+    }
+
+    controller = StreamController<CameraFacingReading?>(
+      onListen: () {
+        if (_facingEventOwner != null || _hardwareToken != token) {
+          controller.add(null);
+          unawaited(controller.close());
+          return;
+        }
+        _facingEventOwner = owner;
+        _closeFacing = stopFacing;
+        // MethodChannel listen errors or a hung platform must not leave a
+        // permanent owner or an apparently live bearing. Native is bounded
+        // at six seconds; this second bound also covers a lost reply.
+        deadline = Timer(const Duration(seconds: 7), stopFacing);
+        underlying = _facingEvents
+            .receiveBroadcastStream({
+              'navigationSession': token,
+              'requestId': requestId,
+            })
+            .listen(
+              (dynamic event) {
+                if (_facingEventOwner != owner ||
+                    _hardwareToken != token ||
+                    event is! Map ||
+                    event['navigationSession'] != token ||
+                    event['requestId'] != requestId) {
+                  return;
+                }
+                final degrees = event['degrees'],
+                    timestamp = event['sampledAtMillis'];
+                if (event['valid'] != true ||
+                    event['source'] != 'cameraOpticalTrueNorth' ||
+                    degrees is! num ||
+                    timestamp is! int ||
+                    (highestSample != null && timestamp <= highestSample!)) {
+                  controller.add(null);
+                  return;
+                }
+                try {
+                  final reading = CameraFacingReading(
+                    requestId: requestId,
+                    degrees: degrees.toDouble(),
+                    sampledAt: DateTime.fromMillisecondsSinceEpoch(
+                      timestamp,
+                      isUtc: true,
+                    ),
+                    receivedAt: navigationNow(),
+                  );
+                  if (!reading.fresh(DateTime.now().toUtc(), navigationNow())) {
+                    controller.add(null);
+                    return;
+                  }
+                  highestSample = timestamp;
+                  controller.add(reading);
+                } catch (_) {
+                  controller.add(null);
+                }
+              },
+              onError: (Object _) {
+                // Sensor unavailable: do not alter the location subscription.
+                if (_facingEventOwner == owner) controller.add(null);
+              },
+              onDone: () {
+                deadline?.cancel();
+                underlying = null;
+                release();
+                unawaited(controller.close());
+              },
+            );
+      },
+      onCancel: () {
+        deadline?.cancel();
+        // Clear the current handler before waiting for platform acknowledgement.
+        // The native handler validates the request token on late cancellation.
+        final stopped = underlying?.cancel();
+        release();
+        return stopped;
+      },
+    );
+    return controller.stream;
+  }
 
   @override
   Future<LocationFix> current() async {
@@ -349,6 +471,7 @@ class _OrdinaryAppleNavigationServices extends NativeNavigationServices
 
   @override
   Future<void> stop() async {
+    _closeFacing?.call();
     final token = _hardwareToken;
     final fixToken = _pendingFix;
     _hardwareToken = null;

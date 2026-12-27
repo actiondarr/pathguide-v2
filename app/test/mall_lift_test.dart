@@ -110,6 +110,19 @@ void main() {
         r.see(wait.approachViewId, 9);
         r.see(wait.endViewId, 12);
         expect(r.navigation.cue.kind, MallCueKind.lift);
+        final lift = r.navigation.cue;
+        bool validAt(int ms) => r.navigation.committedCueCurrentAt(
+          lift,
+          r.now + Duration(milliseconds: ms),
+        );
+        expect(validAt(-1), isFalse);
+        expect(validAt(0), isTrue);
+        expect(validAt(2000), isTrue);
+        expect(validAt(2001), isFalse);
+        r.navigation.tick(r.now + const Duration(milliseconds: 2001));
+        expect(r.navigation.cue.kind, MallCueKind.checkExit);
+        expect(r.navigation.cue.direction, isNull);
+        expect(r.navigation.checkingLift, isTrue);
         r.now += const Duration(seconds: 45);
         r.navigation.tick(r.now);
         r.see(

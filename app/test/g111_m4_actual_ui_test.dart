@@ -512,7 +512,8 @@ void main() {
         expect(h.directional, isFalse);
         expect(find.text('My location').hitTestable(), findsOneWidget);
         expect(
-          find.byTooltip('Recognition settings').hitTestable(),
+          // Recognition settings is now checked inside More by h5OpenAndClose.
+          find.byTooltip('Repeat current status').hitTestable(),
           findsOneWidget,
         );
         expect(

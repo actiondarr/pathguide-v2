@@ -95,7 +95,12 @@ void main() {
         await t.ensureVisible(start);
         await t.tap(start);
         await t.pumpAndSettle();
-        Future<void> fix(double east, {double accuracy = 3}) async {
+        Future<void> fix(
+          double east, {
+          double accuracy = 3,
+          double? course,
+          double speed = 1,
+        }) async {
           svc.now += const Duration(seconds: 1);
           svc.stream.add(
             LocationFix(
@@ -104,6 +109,10 @@ void main() {
               sampledAt: base.add(svc.now),
               receivedAt: svc.now,
               ageSeconds: 0,
+              course: course,
+              courseAccuracy: course == null ? null : 6,
+              speed: course == null ? null : speed,
+              speedAccuracy: course == null ? null : .1,
             ),
           );
           await t.pumpAndSettle();
@@ -113,7 +122,11 @@ void main() {
         // Jumping 20 m per second is a separate negative (G69 R07),
         // and must never establish a normal walking cue just to set up R01.
         for (final m in [0, 1, for (var x = 3; x < 99; x += 2) x, 99]) {
-          await fix(m.toDouble());
+          await fix(
+            m.toDouble(),
+            course: m == 0 ? null : 90,
+            speed: m <= 1 ? 1 : 2,
+          );
         }
         expect(
           nav.hasDirection,
@@ -135,6 +148,16 @@ void main() {
           reason: 'The first recovery fix is not sufficient.',
         );
         await fix(80);
+        expect(nav.hasRouteMatch, isTrue);
+        expect(nav.hasDirection, isFalse);
+        expect(nav.progress!.nextDistance, closeTo(20, 1));
+        expect(
+          t.widget<GuideStatus>(find.byType(GuideStatus)).message,
+          isNot(contains('左轉')),
+        );
+        await fix(78, course: 270, speed: 2);
+        await fix(79, course: 90);
+        await fix(80, course: 90);
         final card = t.widget<GuideStatus>(find.byType(GuideStatus)).message;
         final published = [
           card,
@@ -165,17 +188,10 @@ void main() {
           );
         }
         await captureG15(t, 'g69-r01-$name');
-        final more = find.bySemanticsLabel(
-          cfg.english ? 'More actions' : '更多操作',
+        final repeat = find.bySemanticsLabel(
+          cfg.english ? 'Repeat next instruction' : '重聽下一步',
         );
-        await t.ensureVisible(more);
-        await t.tap(more);
-        await t.pumpAndSettle();
-        final repeat = find.widgetWithText(
-          OutlinedButton,
-          appText('重播下一步', lang),
-        );
-        expect(t.widget<OutlinedButton>(repeat).onPressed, isNotNull);
+        expect(repeat, findsOneWidget);
         final beforeRepeatVoice = voice.words.length;
         final beforeRepeatAx = ax.length;
         await t.ensureVisible(repeat);

@@ -440,7 +440,14 @@ void main() {
       final jpeg = File('test/fixtures/route_camera/synthetic-detail-grid.jpg')
           .readAsBytesSync();
       final navCalls = <String>[], cloudCalls = <Object?>[];
-      messenger.setMockMethodCallHandler(menu, (_) async => null);
+      final speechNetworkPermissions = <Object?>[];
+      messenger.setMockMethodCallHandler(menu, (call) async {
+        if (call.method == 'listenMenuQuery') {
+          speechNetworkPermissions.add((call.arguments as Map)['allowNetwork']);
+          return {'outcome': 'finalText', 'text': '測試商場'};
+        }
+        return null;
+      });
       messenger.setMockMethodCallHandler(connectivity, (_) async => ['none']);
       messenger.setMockMethodCallHandler(legacy, (c) async {
         cloudCalls.add(c.method);
@@ -531,13 +538,24 @@ void main() {
       const locationWire = MethodChannel('hk.pathguide/navigation/location');
       messenger.setMockMethodCallHandler(locationWire, (_) async => null);
       addTearDown(() => messenger.setMockMethodCallHandler(locationWire, null));
+      const facingWire = MethodChannel('hk.pathguide/navigation/facing');
+      // No optical alignment observations are injected by this role. The
+      // actual native channel is mocked to remain available for cancellation,
+      // not to automatically confirm the direction of a stationary user.
+      messenger.setMockMethodCallHandler(facingWire, (_) async => null);
+      addTearDown(() => messenger.setMockMethodCallHandler(facingWire, null));
       // All observations below enter the real application's location-event
       // channel, including the production receive clock. The original replay
       // delivered four metres after 5ms of wall time; that is not a walking
       // observation. Retain the entire route and every UI assertion while
       // spacing actual synthetic native samples at a plausible walking rate.
       DateTime? lastOutdoorSample;
-      Future<void> gpsFix(double x, double y, {double accuracy = 5}) async {
+      Future<void> gpsFix(
+        double x,
+        double y, {
+        double accuracy = 5,
+        double? measuredCourse,
+      }) async {
         final meters = gps.point(latestX, latestY).distanceTo(gps.point(x, y));
         final interval = Duration(
           milliseconds: (meters / 2.5 * 1000).ceil() + 50,
@@ -549,14 +567,27 @@ void main() {
         if (remaining > Duration.zero) {
           await t.runAsync(() => Future<void>.delayed(remaining));
         }
+        // A course is explicitly supplied by the scenario only for actual
+        // synthetic walking. It must never be inferred from the expected route,
+        // added to stationary samples, or used as a shortcut for GPS evidence.
+        if (measuredCourse != null) {
+          expect(meters, greaterThan(0));
+          expect(accuracy, lessThanOrEqualTo(15));
+        }
         latestX = x;
         latestY = y;
         lastOutdoorSample = DateTime.now();
         ServicesBinding.instance.channelBuffers.push(
           locationWire.name,
-          const StandardMethodCodec().encodeSuccessEnvelope(
-            fixMap(x, y, accuracy),
-          ),
+          const StandardMethodCodec().encodeSuccessEnvelope({
+            ...fixMap(x, y, accuracy),
+            if (measuredCourse != null) ...{
+              'course': measuredCourse,
+              'courseAccuracy': 8.0,
+              'speed': 2.0,
+              'speedAccuracy': 0.15,
+            },
+          }),
           (_) {},
         );
         await t.pump();
@@ -813,9 +844,9 @@ void main() {
       await shot('10a-recent-walk-shortcut');
       await revealHub(find.text('搜尋目的地'), delta: -125);
       await tap(find.text('搜尋目的地'));
-      await t.enterText(find.byType(TextField).first, '測試商場');
-      await tap(find.text('搜尋'));
+      await tap(find.text('講出目的地'));
       await wait(find.text('測試商場'));
+      expect(speechNetworkPermissions, [false]);
       expect(navCalls, contains('searchPlaces'));
       await shot('11-outdoor-search-mocked-place');
 
@@ -838,28 +869,79 @@ void main() {
       await gpsFix(0, 0);
       expect(card(), isNot(contains('沿通道向前')));
       await gpsFix(0, 0);
+      // Same Build71 stationary GPS inputs still confirm the location; Build72
+      // must not infer walking direction until separately measured evidence.
+      expect(card(), isNot(contains('沿通道向前')));
+      await shot('g72-13-stationary-position-only');
+      final stoppedSpeechIndex = speechCalls.length;
+      await tap(find.bySemanticsLabel('重聽目前狀態'));
+      expect(
+        speechCalls
+            .skip(stoppedSpeechIndex)
+            .where((c) => c.method == 'speak')
+            .map((c) => c.arguments.toString()),
+        everyElement(isNot(contains('沿通道向前'))),
+      );
+      await gpsFix(2, 0, measuredCourse: 90);
+      await gpsFix(4, 0, measuredCourse: 90);
       expect(card(), contains('沿通道向前'));
-      await shot('g69-13-stationary-recovery');
-      for (var x = 4; x <= 76; x += 4) {
-        await gpsFix(x.toDouble(), 0);
+      await shot('g72-13b-measured-walking-direction');
+      await tap(find.bySemanticsLabel('重聽下一步'));
+      expect(card(), contains('沿通道向前'));
+      await gpsFix(8, 0, measuredCourse: 90);
+      await gpsFix(12, 0, measuredCourse: 90);
+      await tap(find.bySemanticsLabel('暫停導航'));
+      await wait(find.bySemanticsLabel('繼續導航'));
+      await shot('g72-13c-paused');
+      await tap(find.bySemanticsLabel('繼續導航'));
+      await gpsFix(12, 0);
+      await gpsFix(12, 0);
+      expect(card(), isNot(contains('沿通道向前')));
+      await gpsFix(14, 0, measuredCourse: 90);
+      await gpsFix(16, 0, measuredCourse: 90);
+      expect(card(), contains('沿通道向前'));
+      await shot('g72-13d-resume-with-new-course');
+      // Real iOS lifecycle order; no stale course survives the background.
+      for (final lifecycle in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        t.binding.handleAppLifecycleStateChanged(lifecycle);
+        await t.pump();
+      }
+      await wait(find.bySemanticsLabel('繼續導航'));
+      await shot('g72-13e-background-return-paused');
+      await tap(find.bySemanticsLabel('繼續導航'));
+      await gpsFix(16, 0);
+      await gpsFix(16, 0);
+      expect(card(), isNot(contains('沿通道向前')));
+      await gpsFix(18, 0, measuredCourse: 90);
+      await gpsFix(20, 0, measuredCourse: 90);
+      expect(card(), contains('沿通道向前'));
+      for (var x = 24; x <= 76; x += 4) {
+        await gpsFix(x.toDouble(), 0, measuredCourse: 90);
       }
       await gpsFix(78, 0, accuracy: 45);
       expect(card(), isNot(contains('沿通道向前')));
       await gpsFix(78, 2);
       await gpsFix(78, 2);
-      await gpsFix(78, 6);
-      await gpsFix(78, 10);
-      await gpsFix(78, 14);
-      await gpsFix(78, 18);
+      await gpsFix(78, 6, measuredCourse: 0);
+      await gpsFix(78, 10, measuredCourse: 0);
+      await gpsFix(78, 14, measuredCourse: 0);
+      await gpsFix(78, 18, measuredCourse: 0);
       await shot('g69-14-after-covered-corner');
       for (var y = 22; y <= 30; y += 4) {
-        await gpsFix(78, y.toDouble());
+        await gpsFix(78, y.toDouble(), measuredCourse: 0);
       }
       for (var x = 80; x <= 200; x += 4) {
-        await gpsFix(x.toDouble(), 30);
+        await gpsFix(x.toDouble(), 30, measuredCourse: 90);
       }
       for (var y = 28; y >= 0; y -= 4) {
-        await gpsFix(200, y.toDouble());
+        await gpsFix(200, y.toDouble(), measuredCourse: 180);
       }
       await gpsFix(200, 0);
       await gpsFix(200, 0);
@@ -970,31 +1052,45 @@ void main() {
       );
       await gpsFix(200, 0);
       await gpsFix(200, 0);
+      expect(card(), isNot(contains('沿回程通道向前')));
+      await shot('g72-21-return-stationary-position-only');
+      await gpsFix(200, 2, measuredCourse: 0);
+      await gpsFix(200, 4, measuredCourse: 0);
       expect(card(), contains('沿回程通道向前'));
       await shot('g69-21-outdoor-return-directions');
-      for (var y = 4; y <= 28; y += 4) {
-        await gpsFix(200, y.toDouble());
+      for (var y = 8; y <= 28; y += 4) {
+        await gpsFix(200, y.toDouble(), measuredCourse: 0);
       }
-      await gpsFix(200, 30);
+      await gpsFix(200, 30, measuredCourse: 0);
       for (var x = 196; x >= 80; x -= 4) {
-        await gpsFix(x.toDouble(), 30);
+        await gpsFix(x.toDouble(), 30, measuredCourse: 270);
       }
-      await gpsFix(78, 30);
+      await gpsFix(78, 30, measuredCourse: 270);
       for (var y = 28; y >= 0; y -= 4) {
-        await gpsFix(78, y.toDouble());
+        await gpsFix(78, y.toDouble(), measuredCourse: 180);
       }
       for (var x = 76; x >= 0; x -= 4) {
-        await gpsFix(x.toDouble(), 0);
+        await gpsFix(x.toDouble(), 0, measuredCourse: 270);
       }
       await gpsFix(0, 0);
       await gpsFix(0, 0);
-      await waitFor(t, find.byTooltip('確認入口並結束'));
-      await tap(find.byTooltip('確認入口並結束'));
+      await waitFor(t, find.byTooltip('完成戶外導航'));
+      expect(card(), contains('實際入口尚未核對'));
+      await tap(find.byTooltip('完成戶外導航'));
+      await wait(find.text('完成戶外導航？'));
+      // The user explicitly finishes the map journey. The ordinary map pin
+      // itself never certifies a physical entrance. Newly arriving stationary
+      // samples must still satisfy the independent position/route gates.
+      await gpsFix(0, 0);
+      await gpsFix(0, 0);
+      await wait(find.text('完成導航'));
+      expect(find.textContaining('完成只代表結束今次導航'), findsOneWidget);
+      await shot('g72-22a-ordinary-completion-not-entrance-confirmation');
       await tap(find.text('完成導航'));
       await waitFor(t, find.text('即時物件辨識'));
       await t.pumpAndSettle();
       expect(find.byType(NavigationPage), findsNothing);
-      await shot('g69-22-final-park-arrival-confirmed');
+      await shot('g72-22-ordinary-map-destination-completed');
 
       expect(cloudCalls, isEmpty);
 

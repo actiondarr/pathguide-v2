@@ -1,0 +1,482 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pathguide/l10n/app_language.dart';
+import 'package:pathguide/navigation/navigation_controller.dart';
+import 'package:pathguide/navigation/navigation_models.dart';
+import 'package:pathguide/navigation/navigation_page.dart';
+import 'package:pathguide/settings/app_settings.dart';
+import 'package:pathguide/ui/guide_design.dart';
+
+import 'navigation_test.dart' as gps;
+import 'support/g15_capture.dart';
+
+final _epoch = DateTime.utc(2030);
+
+class _RouteService extends gps.Services {
+  _RouteService(this.path);
+  final WalkingRoute path;
+  @override
+  Future<WalkingRoute> calculate(Coordinate origin, Place destination) async {
+    calculations++;
+    return path;
+  }
+}
+
+WalkingRoute _realLeft() => WalkingRoute(
+  provider: MapProvider.apple,
+  id: 'real-left',
+  polyline: [gps.point(0), gps.point(100), gps.point(100, 100)],
+  steps: [
+    RouteStep(instructions: '沿測試街前進', polyline: [gps.point(0), gps.point(100)]),
+    RouteStep(
+      instructions: '左轉進入測試路',
+      polyline: [gps.point(100), gps.point(100, 100)],
+    ),
+  ],
+  distance: 200,
+  duration: 180,
+);
+
+class _Harness {
+  _Harness(this.t, this.service, this.cfg, {this.compactNormal = false});
+  final bool compactNormal;
+  late AppSettings settings;
+  final WidgetTester t;
+  final _RouteService service;
+  final ({bool english, bool large, bool reader, bool announce}) cfg;
+  late final nav = NavigationController(
+    searchService: service,
+    routeService: service,
+    location: service,
+    store: gps.MemoryStore(),
+    clock: () => service.now,
+    wallClock: () => _epoch.add(service.now),
+  );
+  final words = <String>[], ax = <String>[];
+  final platform =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  final voice = gps.RecordingNavigationSpeaker();
+  final nativeCalls = <MethodCall>[];
+  Completer<void>? nativeDelay;
+  bool delayNextRate = false, delayNextAudio = false;
+  bool delayNextStop = false;
+  int rejectTurns = 0;
+  final refused = <String>[];
+  AppLanguage get lang =>
+      cfg.english ? AppLanguage.english : AppLanguage.chinese;
+  String get card => t.widget<GuideStatus>(find.byType(GuideStatus)).message;
+
+  Future<void> open({bool methodChannelVoice = false}) async {
+    final theme = await g15CaptureTheme(t);
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = (cfg.large || compactNormal)
+        ? const Size(320, 568)
+        : const Size(430, 932);
+    addTearDown(t.view.reset);
+    platform.setMockDecodedMessageHandler<dynamic>(
+      SystemChannels.accessibility,
+      (msg) async {
+        if (msg is Map && msg['type'] == 'announce') {
+          ax.add(msg['data']['message'] as String);
+        }
+        return null;
+      },
+    );
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() {
+      platform.setMockDecodedMessageHandler<dynamic>(
+        SystemChannels.accessibility,
+        null,
+      );
+      platform.setMockMethodCallHandler(
+        const MethodChannel('flutter_tts'),
+        null,
+      );
+      debugDefaultTargetPlatformOverride = null;
+    });
+    if (methodChannelVoice) {
+      platform.setMockMethodCallHandler(const MethodChannel('flutter_tts'), (
+        c,
+      ) async {
+        nativeCalls.add(c);
+        if ((c.method == 'setSpeechRate' && delayNextRate) ||
+            (c.method == 'setSharedInstance' && delayNextAudio) ||
+            (c.method == 'stop' && delayNextStop)) {
+          delayNextRate = false;
+          delayNextAudio = false;
+          delayNextStop = false;
+          await (nativeDelay = Completer<void>()).future;
+        }
+        if (c.method == 'getLanguages') return ['zh-HK', 'en-US'];
+        if (c.method == 'speak') {
+          final utterance = c.arguments as String;
+          if (utterance.contains('左轉進入測試路') && rejectTurns > 0) {
+            rejectTurns--;
+            refused.add(utterance);
+            return 0;
+          }
+          words.add(utterance);
+          scheduleMicrotask(() {
+            platform.handlePlatformMessage(
+              'flutter_tts',
+              const StandardMethodCodec().encodeMethodCall(
+                const MethodCall('speak.onComplete'),
+              ),
+              (_) {},
+            );
+          });
+        }
+        return 1;
+      });
+    }
+    settings = AppSettings.memory(language: lang);
+    await settings.setNavigationRecognition(false);
+    await t.pumpWidget(
+      AppLanguageScope(
+        language: lang,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: theme,
+          builder: (ctx, child) => MediaQuery(
+            data: MediaQuery.of(ctx).copyWith(
+              textScaler: TextScaler.linear(cfg.large ? 2 : 1),
+              accessibleNavigation: cfg.reader,
+              supportsAnnounce: cfg.announce,
+            ),
+            child: child!,
+          ),
+          home: Scaffold(
+            body: NavigationPage(
+              settings: settings,
+              controller: nav,
+              speech: gps.SilentSpeech(),
+              speaker: methodChannelVoice ? null : voice,
+              mapBuilder: (_, _) => const SizedBox(),
+            ),
+          ),
+        ),
+      ),
+    );
+    final place = Place(
+      provider: MapProvider.apple,
+      id: 'destination-test',
+      name: '測試目的地',
+      address: '香港測試位置',
+      coordinate: service.path.polyline.last,
+    );
+    await nav.select(place);
+    await t.pumpAndSettle();
+    final start = find.byKey(const ValueKey('outdoor-preview-start'));
+    await t.ensureVisible(start);
+    await t.tap(start);
+    await t.pumpAndSettle();
+  }
+
+  Future<void> fix(
+    double x, [
+    double y = 0,
+    double accuracy = 3,
+    int sec = 1,
+  ]) async {
+    service.now += Duration(seconds: sec);
+    service.stream.add(
+      LocationFix(
+        coordinate: gps.point(x, y),
+        accuracy: accuracy,
+        ageSeconds: 0,
+        sampledAt: _epoch.add(service.now),
+        receivedAt: service.now,
+      ),
+    );
+    await t.pump();
+    await t.pumpAndSettle();
+  }
+
+  Future<void> walk(
+    double x,
+    double y, {
+    required double heading,
+    double speed = 1,
+    int sec = 1,
+    double accuracy = 3,
+  }) async {
+    service.now += Duration(seconds: sec);
+    service.stream.add(
+      LocationFix(
+        coordinate: gps.point(x, y),
+        accuracy: accuracy,
+        receivedAt: service.now,
+        sampledAt: _epoch.add(service.now),
+        course: heading,
+        courseAccuracy: 6,
+        speed: speed,
+        speedAccuracy: .1,
+      ),
+    );
+    await t.pump();
+    await t.pumpAndSettle();
+  }
+
+  Future<void> close() async {
+    if (nativeDelay case final gate? when !gate.isCompleted) gate.complete();
+    await t.pumpWidget(const SizedBox());
+    await t.pumpAndSettle();
+    await service.stream.close();
+    debugDefaultTargetPlatformOverride = null;
+  }
+}
+
+void main() {
+  testWidgets(
+    'G72 direct repeat reads waiting status before any walking evidence',
+    (t) async {
+      final h = _Harness(t, _RouteService(gps.route()), (
+        english: false,
+        large: false,
+        reader: false,
+        announce: true,
+      ));
+      await h.open(methodChannelVoice: true);
+      final semantics = t.ensureSemantics();
+      final direct = find.bySemanticsLabel('重聽目前狀態');
+      expect(direct, findsOneWidget);
+      final before = h.words.length;
+      final node = t.getSemantics(direct);
+      t.semantics.tap(find.semantics.byPredicate((n) => n.id == node.id));
+      await t.pumpAndSettle();
+      final after = h.words.skip(before).toList();
+      expect(after, isNotEmpty);
+      expect(after.join(), contains('請企定'));
+      expect(after.where((w) => w.contains('左轉進入測試路')), isEmpty);
+      expect(h.nav.hasDirection, isFalse);
+      expect(
+        t.widget<GuideStatus>(find.byType(GuideStatus)).icon,
+        isNot(Icons.turn_left_rounded),
+      );
+      semantics.dispose();
+      await h.close();
+    },
+  );
+
+  for (final cfg in [
+    (english: false, large: false, reader: false, announce: true),
+    (english: true, large: true, reader: true, announce: true),
+    (english: false, large: true, reader: true, announce: false),
+    (english: true, large: false, reader: false, announce: true),
+    (english: false, large: true, reader: false, announce: true),
+  ]) {
+    final label = '${cfg.english}-${cfg.large}-${cfg.reader}-${cfg.announce}';
+    testWidgets(
+      'G72 matched still position is not walking authority; real left turn $label',
+      (t) async {
+        final h = _Harness(t, _RouteService(_realLeft()), cfg);
+        await h.open(methodChannelVoice: true);
+        await h.fix(0);
+        await h.fix(0);
+        expect(h.nav.hasRouteMatch, isTrue);
+        expect(h.nav.hasDirection, isFalse);
+        final all0 = [...h.words, ...h.ax];
+        expect(
+          all0.where((s) => s.contains('左轉進入測試路') || s.contains('沿測試街前進')),
+          isEmpty,
+        );
+        expect(h.card, isNot(contains('沿測試街前進')));
+        final status = cfg.english ? 'Repeat current status' : '重聽目前狀態';
+        final direction = cfg.english ? 'Repeat next instruction' : '重聽下一步';
+        final semantic = t.ensureSemantics();
+        final button = find.bySemanticsLabel(status);
+        expect(button, findsOneWidget);
+        final node = t.getSemantics(button);
+        t.semantics.tap(find.semantics.byPredicate((n) => n.id == node.id));
+        await t.pumpAndSettle();
+        expect(h.nav.hasDirection, isFalse);
+        await h.walk(1, 0, heading: 90);
+        expect(h.nav.hasDirection, isFalse);
+        await h.walk(2, 0, heading: 90);
+        expect(h.nav.hasDirection, isTrue);
+        expect(find.bySemanticsLabel(direction), findsOneWidget);
+        for (int i = 3; i <= 99; i++) {
+          await h.walk(i.toDouble(), 0, heading: 90);
+        }
+        final turns = (cfg.reader ? h.ax : h.words)
+            .where((s) => s.contains('左轉進入測試路'))
+            .toList();
+        debugPrint('G72 true left $label, turns=$turns; card=${h.card}');
+        expect(h.card, contains('1'));
+        if (cfg.announce || !cfg.reader) {
+          expect(turns, hasLength(2));
+          expect(turns.first, contains('49'));
+          expect(turns.last, contains('13'));
+        } else {
+          expect(h.ax, isEmpty);
+          expect(
+            t.getSemantics(find.text(h.card)).flagsCollection.isLiveRegion,
+            isTrue,
+          );
+        }
+        if (cfg.reader) expect(h.words, isEmpty);
+        await captureG15(t, 'g72-real-left-$label');
+        semantic.dispose();
+        await h.close();
+      },
+    );
+  }
+
+  testWidgets(
+    'G72 an actually submitted stage is not duplicated when travel briefly reverses',
+    (t) async {
+      final h = _Harness(t, _RouteService(_realLeft()), (
+        english: false,
+        large: false,
+        reader: false,
+        announce: true,
+      ));
+      await h.open(methodChannelVoice: true);
+      for (int i = 1; i <= 51; i++) {
+        await h.walk(i.toDouble(), 0, heading: 90);
+      }
+      expect(
+        h.words.where((s) => s.contains('左轉進入測試路')).single,
+        contains('49'),
+      );
+      await h.walk(48, 0, heading: 270, speed: 1.5, sec: 2);
+      expect(h.nav.hasDirection, isFalse);
+      await h.walk(49, 0, heading: 90);
+      await h.walk(50, 0, heading: 90);
+      await h.walk(51, 0, heading: 90);
+      for (int i = 52; i <= 99; i++) {
+        await h.walk(i.toDouble(), 0, heading: 90);
+      }
+      expect(h.words.where((s) => s.contains('左轉進入測試路')).toList(), [
+        '約 49 米後，左轉進入測試路',
+        '約 13 米後，左轉進入測試路',
+      ]);
+      await h.close();
+    },
+  );
+
+  for (final english in [false, true]) {
+    for (final form in ['430', '320', '320x2']) {
+      testWidgets(
+        'G72 screen and real semantics controls ${english ? 'en' : 'zh'}-$form',
+        (t) async {
+          final h = _Harness(t, _RouteService(_realLeft()), (
+            english: english,
+            large: form == '320x2',
+            reader: true,
+            announce: true,
+          ), compactNormal: form == '320');
+          final part = "g72-ux-${english ? 'en' : 'zh'}-$form";
+          await h.open(methodChannelVoice: true);
+          final semantics = t.ensureSemantics();
+          Future<void> tap(String label) async {
+            final button = find.bySemanticsLabel(label);
+            expect(button, findsOneWidget, reason: label);
+            final n = t.getSemantics(button);
+            t.semantics.tap(
+              find.semantics.byPredicate((value) => value.id == n.id),
+            );
+            await t.pumpAndSettle();
+          }
+
+          final repeatStatus = english ? 'Repeat current status' : '重聽目前狀態';
+          final repeat = english ? 'Repeat next instruction' : '重聽下一步';
+          final pause = english ? 'Pause navigation' : '暫停導航';
+          final resume = english ? 'Resume navigation' : '繼續導航';
+          final help = english ? 'Pause guidance and get help' : '暫停導航並求助';
+          final more = english ? 'More actions' : '更多操作';
+          final settingsLabel = english ? 'Recognition settings' : '辨識設定';
+          expect(find.bySemanticsLabel(repeatStatus), findsOneWidget);
+          expect(find.bySemanticsLabel(help), findsOneWidget);
+          await captureG15(t, '$part-waiting');
+          await h.fix(0);
+          await h.fix(0);
+          await captureG15(t, '$part-facing-unconfirmed');
+          for (int i = 1; i <= 51; i++) {
+            await h.walk(i.toDouble(), 0, heading: 90);
+          }
+          expect(h.nav.hasDirection, isTrue);
+          expect(find.bySemanticsLabel(repeat), findsOneWidget);
+          expect(find.bySemanticsLabel(pause), findsOneWidget);
+          expect(find.bySemanticsLabel(help), findsOneWidget);
+          expect(find.bySemanticsLabel(settingsLabel), findsNothing);
+          final viewport = t.getRect(
+            find.byKey(const ValueKey('guide-camera-scroll')),
+          );
+          final turnText = t.getRect(find.text(h.card));
+          expect(
+            turnText.bottom,
+            lessThanOrEqualTo(viewport.bottom),
+            reason: 'The whole current turn must fit above the fixed camera controls',
+          );
+          await captureG15(t, '$part-turn');
+          // More and its nested settings remain accessible, not a second
+          // navigation page. Closing must restore the original action focus.
+          await tap(more);
+          await tap(settingsLabel);
+          final done = find.byKey(const ValueKey('runtime-recognition-done'));
+          expect(done, findsOneWidget);
+          final toggle = find.byKey(const ValueKey('runtime-trip-recognition'));
+          expect(toggle, findsOneWidget);
+          await captureG15(t, '$part-settings');
+          await t.ensureVisible(done);
+          await t.tap(done);
+          await t.pumpAndSettle();
+          final settingsButton = find.widgetWithText(
+            OutlinedButton,
+            settingsLabel,
+          );
+          expect(settingsButton, findsOneWidget);
+          expect(
+            t.widget<OutlinedButton>(settingsButton).focusNode?.hasFocus,
+            isTrue,
+          );
+          final close = find.widgetWithText(
+            OutlinedButton,
+            english ? 'Close' : '關閉',
+          );
+          // The secondary, noncritical More menu scrolls vertically at 2x.
+          // The main camera controls remain fixed without any scrolling.
+          if (close.evaluate().isEmpty) {
+            await t.scrollUntilVisible(
+              close,
+              160,
+              scrollable: find.byType(Scrollable).last,
+            );
+          }
+          await t.ensureVisible(close);
+          await t.tap(close);
+          await t.pumpAndSettle();
+          expect(find.bySemanticsLabel(repeat), findsOneWidget);
+          await tap(pause);
+          expect(find.bySemanticsLabel(resume), findsOneWidget);
+          expect(find.bySemanticsLabel(repeatStatus), findsOneWidget);
+          await tap(repeatStatus);
+          expect(h.nav.hasDirection, isFalse);
+          expect(find.bySemanticsLabel(help), findsOneWidget);
+          await captureG15(t, '$part-paused');
+          await tap(help);
+          final closeHelp = find.text(english ? 'Close help' : '關閉求助');
+          expect(closeHelp, findsOneWidget);
+          await t.ensureVisible(closeHelp);
+          await t.tap(closeHelp);
+          await t.pumpAndSettle();
+          expect(h.nav.hasDirection, isFalse);
+          expect(find.bySemanticsLabel(resume), findsOneWidget);
+          expect(t.takeException(), isNull);
+          expect(
+            h.words,
+            isEmpty,
+            reason: 'AX mode must not also run native TTS',
+          );
+          semantics.dispose();
+          await h.close();
+        },
+      );
+    }
+  }
+}

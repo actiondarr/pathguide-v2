@@ -47,7 +47,13 @@ class _Run {
     }
   }
 
-  void put(double x, double y, {int seconds = 1, double accuracy = 3}) {
+  void put(
+    double x,
+    double y, {
+    int seconds = 1,
+    double accuracy = 3,
+    double? course,
+  }) {
     gps.now += Duration(seconds: seconds);
     gps.stream.add(
       LocationFix(
@@ -55,11 +61,16 @@ class _Run {
         accuracy: accuracy,
         receivedAt: gps.now,
         sampledAt: epoch.add(gps.now),
+        course: course,
+        courseAccuracy: course == null ? null : 3,
+        speed: course == null ? null : 2,
+        speedAccuracy: course == null ? null : 0.2,
       ),
     );
   }
 
   void hold() {
+    expect(nav.hasRouteMatch, isFalse);
     expect(nav.hasDirection, isFalse);
     expect(nav.entranceFixes, isEmpty);
     expect(nav.canConfirmEntrance, isFalse);
@@ -69,7 +80,7 @@ class _Run {
     put(0, 0);
     put(0, 0);
     for (var i = 2; i <= x; i += 2) {
-      put(i.toDouble(), 0);
+      put(i.toDouble(), 0, course: 90);
     }
   }
 }
@@ -153,28 +164,34 @@ void main() {
         await _Run(twoCorners(entering)).run((r) async {
           r.walkedTo(20);
           for (var y = 2; y <= 40; y += 2) {
-            r.put(20, y.toDouble());
+            r.put(20, y.toDouble(), course: 0);
           }
           for (final x in [22.0, 24.0, 26.0, 28.0, 29.0]) {
-            r.put(x, 40);
+            r.put(x, 40, course: 90);
           }
           expect(r.nav.hasDirection, isTrue);
           expect(r.nav.progress!.stepIndex, 2);
           final recordedHigh = r.nav.progress!.furthestConfirmedAlong;
           for (final x in [27.0, 25.0, 23.0, 22.0]) {
-            r.put(x, 40);
+            r.put(x, 40, course: 270);
           }
           r.put(22, 40, accuracy: 50);
           r.hold();
           r.put(20, 23, seconds: 8);
           r.hold();
           r.put(20, 23);
-          if (!r.nav.hasDirection) {
+          if (!r.nav.hasRouteMatch) {
             r.hold();
           }
           r.put(20, 23);
-          expect(r.nav.hasDirection, isTrue);
+          expect(r.nav.hasRouteMatch, isTrue);
+          expect(r.nav.hasDirection, isFalse);
           expect(r.nav.progress!.stepIndex, 1);
+          // The original three stationary samples cannot open walking
+          // direction. Follow with explicit newly measured northward course.
+          r.put(20, 24, course: 0);
+          r.put(20, 25, course: 0);
+          expect(r.nav.hasDirection, isTrue);
           final current = r.nav.nextInstruction();
           debugPrintSynchronously(
             'G71-5 recovered [$entering] with next=$current',
@@ -183,8 +200,8 @@ void main() {
           expect(current, isNot(contains(entering)));
           expect(r.nav.progress!.furthestConfirmedAlong, recordedHigh);
           // The same physical upcoming right turn is legitimate on rewalking.
-          for (var y = 25; y <= 39; y += 2) {
-            r.put(20, y.toDouble());
+          for (var y = 27; y <= 39; y += 2) {
+            r.put(20, y.toDouble(), course: 0);
           }
           expect(r.nav.hasDirection, isTrue);
           expect(r.nav.nextInstruction(), contains('右轉第三街'));
@@ -229,7 +246,8 @@ void main() {
           r.hold();
           r.put(90, 1, seconds: 20, accuracy: 3);
           r.put(90, 1, accuracy: 3);
-          expect(r.nav.hasDirection, isTrue);
+          expect(r.nav.hasRouteMatch, isTrue);
+          expect(r.nav.hasDirection, isFalse);
           expect(r.nav.progress!.along, closeTo(90, .1));
         });
       },
@@ -260,27 +278,33 @@ void main() {
           ],
         );
         await _Run(route).run((r) async {
-          void fix(double x, double y, {int sec = 1, double acc = 3}) =>
-              r.put(x * mirror, y, seconds: sec, accuracy: acc);
+          void fix(
+            double x,
+            double y, {
+            int sec = 1,
+            double acc = 3,
+            double? course,
+          }) =>
+              r.put(x * mirror, y, seconds: sec, accuracy: acc, course: course);
           fix(0, 0);
           fix(0, 0);
           expect(r.nav.progress!.instruction, '首段普通路名');
           for (var x = 2; x <= 20; x += 2) {
-            fix(x.toDouble(), 0);
+            fix(x.toDouble(), 0, course: mirror > 0 ? 90 : 270);
           }
           for (var y = 2; y <= 40; y += 2) {
-            fix(20, y.toDouble());
+            fix(20, y.toDouble(), course: 0);
           }
           for (var x = 22; x <= 60; x += 2) {
-            fix(x.toDouble(), 40);
+            fix(x.toDouble(), 40, course: mirror > 0 ? 90 : 270);
           }
           for (final y in [42.0, 44.0, 46.0, 48.0, 49.0]) {
-            fix(60, y);
+            fix(60, y, course: 0);
           }
           expect(r.nav.progress!.stepIndex, 3);
           expect(r.nav.hasDirection, isTrue);
           for (final y in [47.0, 45.0, 43.0, 42.0]) {
-            fix(60, y);
+            fix(60, y, course: 180);
           }
           fix(60, 42, acc: 50);
           r.hold();
@@ -288,12 +312,16 @@ void main() {
           r.hold();
           fix(43, 40);
           fix(43, 40);
-          expect(r.nav.hasDirection, isTrue);
+          expect(r.nav.hasRouteMatch, isTrue);
+          expect(r.nav.hasDirection, isFalse);
           expect(r.nav.progress!.stepIndex, 2);
+          fix(44, 40, course: mirror > 0 ? 90 : 270);
+          fix(45, 40, course: mirror > 0 ? 90 : 270);
+          expect(r.nav.hasDirection, isTrue);
           expect(r.nav.progress!.instruction, isNot(contains(second)));
           expect(r.nav.nextInstruction(), isNot(contains(second)));
-          for (var x = 45; x <= 59; x += 2) {
-            fix(x.toDouble(), 40);
+          for (var x = 47; x <= 59; x += 2) {
+            fix(x.toDouble(), 40, course: mirror > 0 ? 90 : 270);
           }
           expect(r.nav.hasDirection, isTrue);
           expect(r.nav.nextInstruction(), contains(third));
@@ -301,15 +329,16 @@ void main() {
         // Independent new task can still execute the SAME maneuver text. There
         // is no global text blacklist, and the first ordinary road label stays.
         await _Run(route).run((r) async {
-          void fix(double x, double y) => r.put(x * mirror, y);
+          void fix(double x, double y, {double? course}) =>
+              r.put(x * mirror, y, course: course);
           fix(0, 0);
           fix(0, 0);
           expect(r.nav.progress!.instruction, '首段普通路名');
           for (var x = 2; x <= 20; x += 2) {
-            fix(x.toDouble(), 0);
+            fix(x.toDouble(), 0, course: mirror > 0 ? 90 : 270);
           }
           for (var y = 2; y <= 36; y += 2) {
-            fix(20, y.toDouble());
+            fix(20, y.toDouble(), course: 0);
           }
           expect(r.nav.hasDirection, isTrue);
           expect(r.nav.nextInstruction(), contains(second));
@@ -343,7 +372,7 @@ void main() {
       r.put(0, 0);
       r.put(0, 0);
       for (var x = 1; x <= 30; x++) {
-        r.put(x.toDouble(), x.toDouble());
+        r.put(x.toDouble(), x.toDouble(), course: 45);
       }
       expect(r.nav.hasDirection, isTrue);
       final old = r.nav.progress!.along;

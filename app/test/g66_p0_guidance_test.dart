@@ -200,7 +200,9 @@ class _ActualIndoorHost {
         return reply;
       };
     native.attach();
-    native.messenger.setMockMethodCallHandler(RouteNativeFixture.events, (call) async {
+    native.messenger.setMockMethodCallHandler(RouteNativeFixture.events, (
+      call,
+    ) async {
       if (call.method == 'listen') cameraListens++;
       if (call.method == 'cancel') cameraCancels++;
       return null;
@@ -304,11 +306,20 @@ class _ActualIndoorHost {
     await t.pump(const Duration(milliseconds: 350));
   }
 
-  Future<void> more() async {
-    final button = find.byTooltip('更多操作');
-    expect(button.hitTestable(), findsOneWidget);
-    await t.tap(button);
-    await t.pumpAndSettle();
+  /// Tap the actual current primary repeat action before advancing the fake
+  /// wall clock. This is deliberately a real UI tap, even if the current
+  /// published action is about to be invalidated by an expired frame or map.
+  Future<void> repeatDirect({required bool direction}) async {
+    final label = direction ? '重聽下一步' : '重聽目前狀態';
+    final tooltip = find.byTooltip(label);
+    final control = tooltip.evaluate().isNotEmpty ? tooltip : find.text(label);
+    expect(
+      control.hitTestable(),
+      findsOneWidget,
+      reason: 'Current repeat action: $label',
+    );
+    await t.tap(control.hitTestable());
+    await t.pump(const Duration(milliseconds: 350));
   }
 
   Future<void> frame(
@@ -362,18 +373,34 @@ class _ActualIndoorHost {
     final completed = Completer<void>();
     // Start the real disk operation from the widget zone just like the app.
     // Its continuations and the visible page then share a scheduler.
-    unawaited(Future.sync(operation).then<void>(
-      (v) { value = v; },
-      onError: (Object e, StackTrace s) { error = e; stack = s; },
-    ).whenComplete(completed.complete));
+    unawaited(
+      Future.sync(operation)
+          .then<void>(
+            (v) {
+              value = v;
+            },
+            onError: (Object e, StackTrace s) {
+              error = e;
+              stack = s;
+            },
+          )
+          .whenComplete(completed.complete),
+    );
     if (whenPending != null) await whenPending();
-    await pumpToEvent(t, () => completed.isCompleted, 'authenticated disk operation returned');
+    await pumpToEvent(
+      t,
+      () => completed.isCompleted,
+      'authenticated disk operation returned',
+    );
     if (error != null) Error.throwWithStackTrace(error!, stack!);
     return value;
   }
 
-  Future<void> until(bool Function() condition, String event, {bool runWidgetTimers = false}) =>
-      pumpToEvent(t, condition, event, runWidgetTimers: runWidgetTimers);
+  Future<void> until(
+    bool Function() condition,
+    String event, {
+    bool runWidgetTimers = false,
+  }) => pumpToEvent(t, condition, event, runWidgetTimers: runWidgetTimers);
 
   Future<void> close() async {
     // A failure midway through a paused trip must not leave the next test
@@ -382,7 +409,11 @@ class _ActualIndoorHost {
     if (checks.hold case final gate? when !gate.isCompleted) gate.complete();
     await t.pumpWidget(const SizedBox());
     await t.pumpAndSettle();
-    await pumpToEvent(t, () => cameraCancels == cameraListens, 'all native camera listeners cancelled');
+    await pumpToEvent(
+      t,
+      () => cameraCancels == cameraListens,
+      'all native camera listeners cancelled',
+    );
     if (leases > 0) {
       expect(cameraListens, greaterThan(0));
       expect(native.calls, contains('stop'));
@@ -486,7 +517,7 @@ void main() {
             expect(find.textContaining(h.chosenShop.name), findsWidgets);
             await captureG15(t, 'g66-$scenario-stopped');
             final n = log.length;
-            await h.tap('重聽下一步');
+            await h.repeatDirect(direction: false);
             await t.pumpAndSettle();
             expect(log.skip(n).any((m) => m.contains('左轉')), isFalse);
             expect(log.skip(n).any((m) => m.contains('路網')), isTrue);
@@ -506,8 +537,7 @@ void main() {
           clock.valueMs = start + 1500 + 5001;
         }
         final n = log.length;
-        await h.more();
-        await h.tap('重聽下一步', within: find.byType(BottomSheet));
+        await h.repeatDirect(direction: h.directional);
         await t.pumpAndSettle();
         for (var i = 0; i < 100 && log.length == n; i++) {
           await t.runAsync(
@@ -530,30 +560,34 @@ void main() {
       }
     }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));
   }
-  testWidgets('early failure in a paused trip drains camera before fixture detach', (t) async {
-    final h = _ActualIndoorHost(t);
-    await h.setup(layers: true);
-    final sentinel = StateError('deliberate test-body interruption');
-    Object? observed;
-    try {
+  testWidgets(
+    'early failure in a paused trip drains camera before fixture detach',
+    (t) async {
+      final h = _ActualIndoorHost(t);
+      await h.setup(layers: true);
+      final sentinel = StateError('deliberate test-body interruption');
+      Object? observed;
       try {
-        await h.openWithClock(_ControlledMallCamera(), auto: false);
-        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-        await t.pump();
-        throw sentinel;
-      } finally {
-        await h.close();
+        try {
+          await h.openWithClock(_ControlledMallCamera(), auto: false);
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+          await t.pump();
+          throw sentinel;
+        } finally {
+          await h.close();
+        }
+      } catch (failure) {
+        observed = failure;
       }
-    } catch (failure) {
-      observed = failure;
-    }
-    // Cleanup failures (including missing plugin cancel) must not be swallowed.
-    expect(observed, same(sentinel));
-    expect(t.binding.lifecycleState, AppLifecycleState.resumed);
-    expect(h.cameraListens, greaterThan(0));
-    expect(h.cameraCancels, h.cameraListens);
-    expect(t.takeException(), isNull);
-  }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));
+      // Cleanup failures (including missing plugin cancel) must not be swallowed.
+      expect(observed, same(sentinel));
+      expect(t.binding.lifecycleState, AppLifecycleState.resumed);
+      expect(h.cameraListens, greaterThan(0));
+      expect(h.cameraCancels, h.cameraListens);
+      expect(t.takeException(), isNull);
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+  );
 
   for (final mode in [
     'delayed-repeat-closed',
@@ -617,18 +651,19 @@ void main() {
             }
           });
           expect(rejected, isTrue);
-          await h.more();
-          await h.tap('重聽下一步', within: find.byType(BottomSheet));
-          await h.until(() => spoken.length > mark, 'replay of still-current direction');
+          await h.repeatDirect(direction: true);
+          await h.until(
+            () => spoken.length > mark,
+            'replay of still-current direction',
+          );
           expect(spoken.last, contains('左轉'));
           expect(h.directional, isTrue);
           return;
         }
         if (mode == 'delayed-repeat-closed') {
           final held = Completer<void>();
-          await h.more();
           h.checks.hold = held;
-          await h.tap('重聽下一步', within: find.byType(BottomSheet));
+          await h.repeatDirect(direction: true);
           await h.until(() => h.checks.held, 'obsolete read held before close');
           debugPrint('G66 $mode: old read held before closing');
           final changed = await h.whilePumping(
@@ -642,27 +677,40 @@ void main() {
           await t.pump();
           final entered = Completer<void>(), release = Completer<void>();
           final delay = mode == 'delayed-background-rollback';
-          final changed = await h.whilePumping(() async {
-            entered.complete();
-            if (delay) await release.future;
-            return other.rollback(h.saved, 1);
-          }, whenPending: !delay ? null : () async {
-            try {
-              await pumpToEvent(t, () => entered.isCompleted, 'delayed rollback entered');
-              // Even 161 pumps are not evidence that a disk write has finished.
-              for (var n = 0; n < 161; n++) { await t.pump(); }
-              expect(spoken.skip(mark).any((m) => m.contains('左轉')), isFalse);
-            } finally {
-              release.complete();
-            }
-          });
+          final changed = await h.whilePumping(
+            () async {
+              entered.complete();
+              if (delay) await release.future;
+              return other.rollback(h.saved, 1);
+            },
+            whenPending: !delay
+                ? null
+                : () async {
+                    try {
+                      await pumpToEvent(
+                        t,
+                        () => entered.isCompleted,
+                        'delayed rollback entered',
+                      );
+                      // Even 161 pumps are not evidence that a disk write has finished.
+                      for (var n = 0; n < 161; n++) {
+                        await t.pump();
+                      }
+                      expect(
+                        spoken.skip(mark).any((m) => m.contains('左轉')),
+                        isFalse,
+                      );
+                    } finally {
+                      release.complete();
+                    }
+                  },
+          );
           expect(changed.map.shops.containsKey(h.chosenShop.id), isFalse);
           t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
         } else {
           h.fixtureVault.readable = false;
           if (mode == 'unreadable-repeat') {
-            await h.more();
-            await h.tap('重聽下一步', within: find.byType(BottomSheet));
+            await h.repeatDirect(direction: h.directional);
           } else {
             await t.pump(
               const Duration(milliseconds: 801),
@@ -678,8 +726,11 @@ void main() {
         expect(find.textContaining(h.chosenShop.name), findsWidgets);
         expect(spoken.skip(mark).any((m) => m.contains('左轉')), isFalse);
         final stopped = spoken.length;
-        await h.tap('重聽下一步');
-        await h.until(() => spoken.length > stopped, 'stopped map replay delivered');
+        await h.repeatDirect(direction: false);
+        await h.until(
+          () => spoken.length > stopped,
+          'stopped map replay delivered',
+        );
         expect(spoken.last, contains('路網'));
         await captureG15(t, 'g66-$mode-normal');
         // One visible Back returns the original destination identity after
@@ -688,7 +739,10 @@ void main() {
         expect(back.hitTestable(), findsOneWidget);
         await t.tap(back);
         await t.pumpAndSettle();
-        await h.until(() => h.invalidExitShops.isNotEmpty, 'invalid route returned original shop');
+        await h.until(
+          () => h.invalidExitShops.isNotEmpty,
+          'invalid route returned original shop',
+        );
         expect(h.invalidExitShops, [h.chosenShop.id]);
       } finally {
         h.fixtureVault.readable = true;

@@ -63,11 +63,20 @@ void main() {
       final replay = OutdoorReplay(track);
       void walk(int t, int x, {double speed = 1.4, double accuracy = 3}) =>
           replay.fix(
-            fix(t, x, 0, course: 90, speed: speed, accuracy: accuracy),
+            fix(
+              t,
+              x,
+              0,
+              course: 90,
+              courseAccuracy: 4,
+              speed: speed,
+              accuracy: accuracy,
+            ),
             elapsed(t),
             at(t),
           );
       walk(0, 0, speed: 0);
+      walk(1, 2); // independent post-start measured course
       walk(3, 6);
       walk(6, 12);
       walk(9, 20);
@@ -155,6 +164,12 @@ void main() {
       expect(replay.positionMatched, false);
       expect(replay.canConfirmEnd, false);
       walk(33, 66);
+      expect(replay.positionMatched, false);
+      expect(replay.nextTurn, isNull);
+      walk(
+        34,
+        68,
+      ); // second independently measured course AFTER the visual seam
       expect(replay.positionMatched, true);
       expect(replay.canConfirmEnd, false);
       expect(track.segments.length, 2);

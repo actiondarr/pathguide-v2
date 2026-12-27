@@ -291,7 +291,9 @@ void main() {
           await t.pumpAndSettle();
           Future<void> walk(int sec, int x, {double speed = 1.4}) async {
             time = sec;
-            location.events.add(fix(sec, x, 0, course: 90, speed: speed));
+            location.events.add(
+              fix(sec, x, 0, course: 90, courseAccuracy: 6, speed: speed),
+            );
             await t.pump();
           }
 
@@ -519,6 +521,8 @@ void main() {
               .where((s) => s.contains('已對上實錄軌跡'))
               .length;
           await walk(25, 66);
+          expect(find.textContaining('已對上實錄軌跡'), findsNothing);
+          await walk(26, 68);
           await pollUntil(() => native.calls.contains('stop'));
           await pollUntil(
             () => ax

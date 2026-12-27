@@ -498,51 +498,90 @@ void main() {
       await services.stream.close();
     });
     DateTime syntheticWall() => DateTime.utc(2026, 1, 1).add(services.now);
-    void measured(double east, {double accuracy = 5}) {
+    void measured(double east, {double accuracy = 5, double? course}) {
       services.stream.add(
         LocationFix(
           coordinate: point(east),
           accuracy: accuracy,
           receivedAt: services.now,
           sampledAt: syntheticWall(),
+          course: course,
+          courseAccuracy: course == null ? null : 3,
+          speed: course == null ? null : 2,
+          speedAccuracy: course == null ? null : .2,
         ),
       );
     }
 
     void verifyCurrentLine() {
       expect(nav.state, NavigationState.locationPoor);
+      expect(nav.hasRouteMatch, isFalse);
       expect(nav.hasDirection, isFalse);
       services.now += const Duration(seconds: 1);
       measured(0);
+      expect(nav.hasRouteMatch, isFalse);
       expect(nav.hasDirection, isFalse);
       services.now += const Duration(seconds: 1);
       measured(0);
-      expect(nav.hasDirection, isTrue);
+      expect(nav.hasRouteMatch, isTrue);
+      expect(nav.hasDirection, isFalse);
     }
 
-    Future<void> walk(Iterable<int> positions) async {
+    Future<void> walk(
+      Iterable<int> positions, {
+      bool measuredTravel = false,
+    }) async {
       await nav.select(place());
       await nav.start();
+      int? previous;
       for (final east in positions) {
-        services.now += const Duration(seconds: 10);
-        services.emit(east.toDouble());
+        if (measuredTravel && previous != null) {
+          // Keep the original 10s samples, adding an independent actual
+          // synthetic travel-course sample midway (normal 1–2m/s steps).
+          services.now += const Duration(seconds: 5);
+          measured((previous + east) / 2, course: 90);
+          services.now += const Duration(seconds: 5);
+          measured(east.toDouble(), course: 90);
+        } else {
+          services.now += const Duration(seconds: 10);
+          if (measuredTravel) {
+            measured(east.toDouble(), course: 90);
+          } else {
+            services.emit(east.toDouble());
+          }
+        }
+        previous = east;
       }
     }
 
     test('repeat includes the announced turn with updated distance', () async {
-      await walk([0, 20, 40, 55, 60]);
+      await walk([0, 20, 40, 55, 60], measuredTravel: true);
       expect(nav.nextInstruction(), contains('左轉'));
+      var previous = 60;
+      var announced = false;
       for (final east in [80, 87, 90]) {
-        services.now += const Duration(seconds: 10);
-        services.emit(east.toDouble());
+        for (final x in [(previous + east) / 2, east.toDouble()]) {
+          services.now += const Duration(seconds: 5);
+          final before = nav.announcementId;
+          measured(x, course: 90);
+          if (nav.announcementId != before &&
+              (nav.announcement ?? '').contains('左轉')) {
+            announced = true;
+            // At the actual announcement, repeat is exactly today's turn,
+            // not the previous provider instruction.
+            expect(nav.nextInstruction(), nav.announcement);
+          }
+        }
+        previous = east;
       }
+      expect(announced, true);
       expect(nav.announcement, contains('左轉'));
-      expect(nav.nextInstruction(), nav.announcement);
+      expect(nav.nextInstruction(), contains('10 米後，左轉'));
       services.now += const Duration(seconds: 1);
-      services.emit(92);
+      measured(92, course: 90);
       expect(nav.nextInstruction(), contains('8 米後，左轉'));
       services.now += const Duration(seconds: 1);
-      services.emit(93, accuracy: 24);
+      measured(93, accuracy: 24, course: 90);
       expect(nav.nextInstruction(), isNot(contains('左轉')));
     });
 
@@ -668,10 +707,24 @@ void main() {
         services.now += const Duration(milliseconds: 400);
         measured(0);
         expect(nav.state, NavigationState.navigating);
-        expect(nav.announcement, contains('沿測試街前進'));
-        final spoken = nav.announcementId;
+        expect(nav.hasRouteMatch, true);
+        expect(nav.hasDirection, false);
+        expect(nav.announcement, contains('未能確認行走方向'));
+        final stationaryNotice = nav.announcementId;
         services.now = const Duration(seconds: 3);
         measured(1);
+        expect(nav.announcementId, stationaryNotice);
+        // A newly measured walking course now enables the same legitimate
+        // original direction and does not repeat it on the next good fix.
+        services.now = const Duration(seconds: 4);
+        measured(2, course: 90);
+        expect(nav.hasDirection, false);
+        services.now = const Duration(seconds: 5);
+        measured(3, course: 90);
+        expect(nav.announcement, contains('沿測試街前進'));
+        final spoken = nav.announcementId;
+        services.now = const Duration(seconds: 6);
+        measured(4, course: 90);
         expect(nav.announcementId, spoken);
       },
     );

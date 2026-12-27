@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import '../navigation/navigation_models.dart';
+import '../navigation/navigation_facing.dart';
 import '../navigation/route_progress.dart';
 import '../route_memory/route_package.dart';
 import 'outdoor_track.dart';
@@ -259,6 +260,12 @@ class OutdoorReplay {
           .skip(_index + 1)
           .fold(0.0, (sum, i) => sum + outdoorDistance(_track.segments[i]));
   bool get positionMatched => !_inGap && _engine.positionMatched;
+  // Two fresh fixes can separately confirm the recorded START while still
+  // waiting for direction. This never unlocks a gap or authorizes departure.
+  bool hasRouteMatchAt(Duration now) => !_inGap && _engine.hasRouteMatchAt(now);
+  // A precise route position is not a verified direction of travel.
+  bool get hasDirection => !_inGap && _engine.hasDirection;
+  bool hasDirectionAt(Duration now) => !_inGap && _engine.hasDirectionAt(now);
   int? get matchedSegment => _inGap ? null : _engine.matchedSegment;
   OutdoorMark? get nextLandmark => _inGap ? null : _engine.nextLandmark;
   bool get hasDepartureBearing => _engine.hasDepartureBearing;
@@ -266,6 +273,16 @@ class OutdoorReplay {
   OutdoorFacing? startFacing(double heading, Duration now) =>
       _engine.startFacing(heading, now);
   ({int metres, bool left})? get nextTurn => _inGap ? null : _engine.nextTurn;
+
+  /// Identity only, after the existing motion and matching gate. The UI
+  /// can refresh the distance of this turn without giving another turn its
+  /// authority. It cannot create or change any navigation evidence.
+  ({int recordedSegment, int turn})? get currentTurnIdentity =>
+      !_inGap && _engine._currentTurn != null
+      ? (recordedSegment: currentRecordedSegment, turn: _engine._currentTurn!)
+      : null;
+  DateTime? get lastMeasuredAt => _engine._lastSample;
+
   List<OutdoorMark> get nearbyMarks => _inGap ? const [] : _engine.nearbyMarks;
   List<OutdoorMark> takeNewMarks() =>
       _inGap ? const [] : _engine.takeNewMarks();
@@ -298,6 +315,7 @@ class OutdoorReplay {
     final sample = fix.sampledAt;
     if (sample == null ||
         (_lastSample != null && !sample.isAfter(_lastSample!))) {
+      _engine.revokeDirection();
       return;
     }
     _lastSample = sample;
@@ -518,10 +536,163 @@ class _OutdoorSegmentReplay {
   OutdoorReplayState state = OutdoorReplayState.waiting;
   bool _started = false;
   LocationFix? _startObservation;
+  LocationFix? _startPositionCandidate;
+  Duration? _startPositionUntil;
+
+  bool hasRouteMatchAt(Duration now) =>
+      (positionMatched &&
+          _lastFixAt != null &&
+          now >= _lastFixAt! &&
+          now - _lastFixAt! < outdoorReplayLoss) ||
+      (state == OutdoorReplayState.checkingDirection &&
+          _startPositionUntil != null &&
+          now <= _startPositionUntil!);
   double along = 0;
   DateTime? _lastSample, _lastProgress;
   Duration? _lastFixAt;
   LocationFix? _motionAnchor;
+  ({LocationFix fix, int run})? _courseCandidate;
+  WalkingCourseEvidence? _courseEvidence;
+  Duration? _courseUntil;
+
+  bool get hasDirection =>
+      state == OutdoorReplayState.following && _courseEvidence != null;
+  bool hasDirectionAt(Duration now) =>
+      hasDirection &&
+      _courseUntil != null &&
+      now <= _courseUntil! &&
+      now >= _courseEvidence!.latest.receivedAt;
+
+  // A geometric run is a contiguous piece of nearly the same directed axis,
+  // not the provider's wording or the phone heading. Never reuse a course
+  // candidate across a bend/reversal or a new replay section.
+  late final _runs = _routeRuns();
+  List<int> _routeRuns() {
+    final ids = <int>[];
+    int run = 0;
+    double? first;
+    for (var i = 1; i < geometry.points.length; i++) {
+      final a = geometry.points[i - 1], b = geometry.points[i];
+      if (a.distanceTo(b) < .01) {
+        ids.add(run);
+        continue;
+      }
+      final angle = outdoorBearing(a, b);
+      if (first != null && bearingDifference(first, angle) > 8) {
+        run++;
+        first = angle;
+      } else {
+        first ??= angle;
+      }
+      ids.add(run);
+    }
+    return ids;
+  }
+
+  void _forgetCourse() {
+    _courseCandidate = null;
+    _courseEvidence = null;
+    _courseUntil = null;
+  }
+
+  void revokeDirection() {
+    final active =
+        hasDirection || _currentTurn != null || nearbyMarks.isNotEmpty;
+    _forgetCourse();
+    _startPositionCandidate = null;
+    _startPositionUntil = null;
+    _clearCues();
+    if (active) cue++;
+  }
+
+  void _observeStartPosition(
+    LocationFix fix,
+    double startDistance,
+    double radius,
+    Duration now,
+    DateTime wallTime,
+  ) {
+    final prior = _startPositionCandidate;
+    _startPositionUntil = null;
+    if (startDistance > radius) {
+      _startPositionCandidate = null;
+      return;
+    }
+    _startPositionCandidate = fix;
+    if (prior == null || !usableOutdoorFix(prior, now, wallTime)) return;
+    final elapsed = fix.sampledAt!.difference(prior.sampledAt!);
+    if (elapsed <= Duration.zero ||
+        elapsed > outdoorFixAge ||
+        prior.coordinate.distanceTo(fix.coordinate) >
+            prior.accuracy +
+                fix.accuracy +
+                3 * elapsed.inMicroseconds / 1000000) {
+      return;
+    }
+    final left = _pairTimeLeft(prior, fix, now, wallTime);
+    if (!left.isNegative) _startPositionUntil = now + left;
+  }
+
+  Duration _pairTimeLeft(
+    LocationFix first,
+    LocationFix latest,
+    Duration now,
+    DateTime wallTime,
+  ) {
+    Duration remaining(LocationFix f) {
+      final raw = wallTime.difference(f.sampledAt!);
+      final receipt = now - f.receivedAt;
+      final reported =
+          Duration(microseconds: (f.ageSeconds * 1000000).round()) + receipt;
+      final age = raw > reported ? raw : reported;
+      return outdoorFixAge - age;
+    }
+
+    final a = remaining(first), b = remaining(latest);
+    return a < b ? a : b;
+  }
+
+  // Scope this pair only AFTER the original current-segment GPS projection
+  // passed every existing start, corridor, gap, accuracy and ambiguity gate.
+  void _observeCourse(
+    LocationFix fix,
+    RouteProjection projection,
+    double legBearing,
+    Duration now,
+    DateTime wallTime,
+  ) {
+    final previous = _courseCandidate;
+    final run = _runs[projection.segment];
+    final course = validatedWalkingCourse(fix);
+    _courseEvidence = null;
+    _courseUntil = null;
+    if (course == null ||
+        bearingDifference(course.degrees, legBearing) + course.accuracy > 55) {
+      _courseCandidate = null;
+      return;
+    }
+    _courseCandidate = (fix: fix, run: run);
+    if (previous == null ||
+        previous.run != run ||
+        !usableOutdoorFix(previous.fix, now, wallTime)) {
+      return;
+    }
+    final evidence = matchingWalkingCoursePair(
+      previous.fix,
+      fix,
+      legBearing,
+      now: now,
+      wallNow: wallTime,
+    );
+    if (evidence == null) return;
+    // Existing recorded-route freshness is five seconds, stricter than the
+    // shared ordinary GPS ten-second maximum. Neither sample renews the other.
+    final left = _pairTimeLeft(previous.fix, fix, now, wallTime);
+    if (left.isNegative) return;
+    _courseUntil = now + left;
+    _courseEvidence = evidence;
+  }
+
   int _nearEndFixes = 0;
 
   bool get positionMatched =>
@@ -535,7 +706,7 @@ class _OutdoorSegmentReplay {
   }
 
   OutdoorMark? get nextLandmark {
-    if (!positionMatched) return null;
+    if (!hasDirection) return null;
     ({double along, OutdoorMark mark})? next;
     for (final mark in _marks) {
       if (mark.along >= along && (next == null || mark.along < next.along)) {
@@ -606,9 +777,12 @@ class _OutdoorSegmentReplay {
     state = reason;
     _stationaryAtStart = false;
     _startObservation = null;
+    _startPositionCandidate = null;
+    _startPositionUntil = null;
     _motionAnchor = null;
     _lastFixAt = null;
     _nearEndFixes = 0;
+    _forgetCourse();
     _clearCues();
   }
 
@@ -623,6 +797,14 @@ class _OutdoorSegmentReplay {
     final last = _lastFixAt;
     if (last != null && now - last >= outdoorReplayLoss) {
       suspend(OutdoorReplayState.weak);
+    } else if (_courseUntil != null && now > _courseUntil!) {
+      // The oldest member expired, not necessarily the latest measured
+      // sample. Retain that independent candidate for a NEW pair, checking
+      // its original acquisition age against the next observation.
+      _courseEvidence = null;
+      _courseUntil = null;
+      _clearCues();
+      cue++;
     }
   }
 
@@ -642,6 +824,7 @@ class _OutdoorSegmentReplay {
       suspend(OutdoorReplayState.weak);
       return;
     }
+    final wasGuiding = hasDirection;
     _lastFixAt =
         now -
         Duration(
@@ -676,11 +859,19 @@ class _OutdoorSegmentReplay {
       _stationaryAtStart =
           fix.accuracy <= 8 &&
           startDistance <= 6 &&
-          (fix.speed == null ||
-              (validOutdoorSpeed(fix.speed!) && fix.speed! <= 0.3));
+          (fix.speed != null &&
+              validOutdoorSpeed(fix.speed!) &&
+              fix.speed! <= 0.3 &&
+              fix.speedAccuracy != null &&
+              fix.speedAccuracy!.isFinite &&
+              fix.speedAccuracy! >= 0 &&
+              fix.speedAccuracy! <= .5);
       final movement = origin.coordinate.distanceTo(fix.coordinate);
-      final course =
-          _walkingCourse(fix) ??
+      // The old coordinate-derived direction is a veto only. It may warn
+      // about reverse motion, but never authorize a departure.
+      final measured = validatedWalkingCourse(fix);
+      final reverseVeto =
+          measured?.degrees ??
           (movement >= math.max(5, (origin.accuracy + fix.accuracy) * 0.75)
               ? outdoorBearing(origin.coordinate, fix.coordinate)
               : null);
@@ -689,9 +880,9 @@ class _OutdoorSegmentReplay {
         _start.coordinate,
         geometry.points[firstLeg == -1 ? 1 : firstLeg],
       );
-      final deviation = course == null
+      final deviation = reverseVeto == null
           ? null
-          : outdoorTurn(startBearing, course).abs();
+          : outdoorTurn(startBearing, reverseVeto).abs();
       if (deviation != null && deviation > 105) {
         suspend(OutdoorReplayState.reverse);
         return;
@@ -700,8 +891,9 @@ class _OutdoorSegmentReplay {
         suspend(OutdoorReplayState.wrongStart);
         return;
       }
-      if (deviation == null ||
-          deviation > 55 ||
+      _observeStartPosition(fix, startDistance, nearTrack, now, wallTime);
+      _observeCourse(fix, best, startBearing, now, wallTime);
+      if (_courseEvidence == null ||
           movement < math.max(4, fix.accuracy * 0.7) ||
           best.along < 5) {
         return;
@@ -735,7 +927,7 @@ class _OutdoorSegmentReplay {
           motion != null &&
           distance >= math.max(5, fix.accuracy + motion.accuracy);
       final course =
-          _walkingCourse(fix) ??
+          validatedWalkingCourse(fix)?.degrees ??
           (displaced
               ? outdoorBearing(motion.coordinate, fix.coordinate)
               : null);
@@ -751,6 +943,7 @@ class _OutdoorSegmentReplay {
         return;
       }
       if (motion == null || displaced) _motionAnchor = fix;
+      _observeCourse(fix, best, heading, now, wallTime);
     }
 
     final regained = !positionMatched;
@@ -773,6 +966,7 @@ class _OutdoorSegmentReplay {
     final previousMarks = nearbyMarks;
     _updateCues(best.along, fix);
     if (regained ||
+        wasGuiding != hasDirection ||
         _currentTurn != previousTurn ||
         !_sameMarks(previousMarks)) {
       cue++;
@@ -787,7 +981,7 @@ class _OutdoorSegmentReplay {
     final active = _currentTurn;
     _currentTurn = null;
     nextTurn = null;
-    if (state == OutdoorReplayState.following) {
+    if (hasDirection) {
       for (var i = 0; i < _turns.length; i++) {
         final turn = _turns[i];
         final distance = turn.along - along;
@@ -801,6 +995,11 @@ class _OutdoorSegmentReplay {
         }
         if (distance > 18) break;
       }
+    }
+    if (!hasDirection) {
+      if (active != null) _spokenTurns.remove(active);
+      nearbyMarks = const [];
+      return;
     }
     nearbyMarks = [
       for (final mark in _marks)
@@ -824,22 +1023,6 @@ class _OutdoorSegmentReplay {
         candidate.distance <= uncertainty &&
         candidate.distance <= best.distance + uncertainty * 0.75,
   );
-
-  double? _walkingCourse(LocationFix fix) {
-    final speed = fix.speed, accuracy = fix.speedAccuracy, course = fix.course;
-    return speed != null &&
-            validOutdoorSpeed(speed) &&
-            accuracy != null &&
-            accuracy >= 0 &&
-            speed >= 0.8 &&
-            speed - accuracy >= 0.35 &&
-            course != null &&
-            course.isFinite &&
-            course >= 0 &&
-            course < 360
-        ? course
-        : null;
-  }
 
   bool get canConfirmEnd =>
       state == OutdoorReplayState.nearEnd && _nearEndFixes >= 2;

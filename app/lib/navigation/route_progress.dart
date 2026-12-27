@@ -134,6 +134,7 @@ class ProgressUpdate {
     this.issue,
     this.pendingStepIndex,
     this.candidateStepIndex,
+    this.candidateRun,
   });
   final RouteMatchIssue? issue;
   bool get awaitingTurnConfirmation => issue == RouteMatchIssue.pendingTurn;
@@ -143,6 +144,7 @@ class ProgressUpdate {
   // Leg of the current projection. The first independent match must be
   // compared with this candidate, not with a historical step index.
   final int? candidateStepIndex;
+  final int? candidateRun;
   final String? message;
   final bool deviated, nearby, uncertain;
 }
@@ -232,7 +234,24 @@ class RouteProgress {
         speed + accuracy <= stationaryUpperSpeed;
   }
 
-  void _commit(double value, Duration at, LocationFix fix) {
+  int? _confirmedRun;
+  double? _confirmedBearing;
+  int? get confirmedRun => _confirmedRun;
+  double? get confirmedBearing => _confirmedBearing;
+
+  // A run is one continuous, collinear stretch of the actual geometry, not
+  // a provider text step. A different turn or reversal has a different run.
+  // True north tangent describes the route itself, never the user's body.
+  void _commit(RouteProjection projection, Duration at, LocationFix fix) {
+    final value = projection.along;
+    _confirmedRun = geometry._runOfSegment[projection.segment];
+    final a = geometry.points[projection.segment];
+    final b = geometry.points[projection.segment + 1];
+    final east =
+        (b.longitude - a.longitude) *
+        math.cos((a.latitude + b.latitude) * math.pi / 360);
+    final north = b.latitude - a.latitude;
+    _confirmedBearing = (math.atan2(east, north) * 180 / math.pi + 360) % 360;
     _motionOrigin ??= at;
     final constraint =
         value +
@@ -319,7 +338,13 @@ class RouteProgress {
 
   String _turnText(int next) => '約 ${nextDistance.round()} 米後，${_text(next)}';
 
+  void withdrawMatchedRun() {
+    _confirmedRun = null;
+    _confirmedBearing = null;
+  }
+
   void resetEvidence() {
+    withdrawMatchedRun();
     _nextEvidence = _nearEvidence = _arrivalEvidence = _offEvidence = 0;
     _offSince = null;
     _previousAfterTurn = null;
@@ -617,6 +642,7 @@ class RouteProgress {
         uncertain: true,
         issue: RouteMatchIssue.pendingTurn,
         pendingStepIndex: stepIndex - leg == 1 ? leg : null,
+        candidateRun: geometry._runOfSegment[selected.segment],
       );
     }
     final commit =
@@ -658,7 +684,7 @@ class RouteProgress {
           ? beyond
           : null;
       if (commit && (_nextEvidence >= 2 || progressingOnNewLeg)) {
-        _commit(selected.along, observation, fix);
+        _commit(selected, observation, fix);
         stepIndex++;
         _completedManeuverSteps.add(stepIndex);
         _nextEvidence = _nearEvidence = _arrivalEvidence = 0;
@@ -672,10 +698,11 @@ class RouteProgress {
           uncertain: true,
           issue: RouteMatchIssue.pendingTurn,
           pendingStepIndex: turn,
+          candidateRun: geometry._runOfSegment[selected.segment],
         );
       }
     }
-    if (commit) _commit(selected.along, observation, fix);
+    if (commit) _commit(selected, observation, fix);
     final approach = linkedEntrance
         ? rules.linkedEntranceRadius
         : rules.arrivalRemaining;
@@ -698,7 +725,10 @@ class RouteProgress {
           starts[next] - selected.along <= rules.nearNotice) {
         _nearEvidence = 1;
       }
-      return ProgressUpdate(candidateStepIndex: leg);
+      return ProgressUpdate(
+        candidateStepIndex: leg,
+        candidateRun: geometry._runOfSegment[selected.segment],
+      );
     }
     if (next <= _lastGuidanceStep) {
       if (nextDistance <= rules.nearNotice &&

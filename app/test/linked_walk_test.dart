@@ -28,6 +28,7 @@ import 'route_camera_fixture.dart';
 import 'support/mall_fixture.dart';
 
 import 'support/g15_capture.dart';
+import 'support/g68_direction_fixture.dart';
 import 'support/pump_real_io.dart';
 
 // Every generated observation has a real source time on the same synthetic
@@ -301,7 +302,17 @@ void main() {
           service.now += const Duration(seconds: 1);
           service.emit(0);
           await t.pumpAndSettle();
-          expect(nav.hasDirection, isTrue);
+          expect(nav.hasRouteMatch, true);
+          expect(nav.hasDirection, false);
+          // The earlier two stationary samples don't grant direction.
+          service.now += const Duration(seconds: 1);
+          emitSyntheticTravel(service, 1, course: 90);
+          await t.pumpAndSettle();
+          expect(nav.hasDirection, false);
+          service.now += const Duration(seconds: 1);
+          emitSyntheticTravel(service, 2, course: 90);
+          await t.pumpAndSettle();
+          expect(nav.hasDirection, true);
           expect(nav.state, NavigationState.navigating);
           expect(startCount(), 1); // No second destination announcement.
         }
@@ -366,7 +377,13 @@ void main() {
             spoken.any((word) => word.contains('continue indoors')),
             isFalse,
           );
-          await tapLabel(t, 'Confirm entrance and finish');
+          debugPrint(
+            'G72 ENTRANCE ONLY state=${nav.state} matched=${nav.hasRouteMatch} near=${nav.isNearDestination} remaining=${nav.progress?.remaining} tooltips=${t.widgetList<IconButton>(find.byType(IconButton)).map((b) => b.tooltip)}',
+          );
+          final finish = find.byTooltip('Finish outdoor navigation');
+          expect(finish.hitTestable(), findsOneWidget);
+          await t.tap(finish);
+          await t.pumpAndSettle();
           expect(find.text('Finish navigation'), findsOneWidget);
           await t.pumpAndSettle();
           await captureG15(t, 'g16-entrance-only-finish-en');

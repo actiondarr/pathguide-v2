@@ -67,16 +67,23 @@ class NavigationHelpButton extends StatelessWidget {
       return Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          IconButton.filled(
-            key: key,
-            tooltip: label,
-            style: IconButton.styleFrom(
-              minimumSize: const Size.square(52),
-              backgroundColor: const Color(0xFF622C34),
-              foregroundColor: const Color(0xFFFFD3C7),
+          Semantics(
+            label: label,
+            button: true,
+            enabled: true,
+            onTap: () => _open(context),
+            excludeSemantics: true,
+            child: IconButton.filled(
+              key: key,
+              tooltip: label,
+              style: IconButton.styleFrom(
+                minimumSize: const Size.square(52),
+                backgroundColor: const Color(0xFF622C34),
+                foregroundColor: const Color(0xFFFFD3C7),
+              ),
+              onPressed: () => _open(context),
+              icon: const Icon(Icons.call_rounded),
             ),
-            onPressed: () => _open(context),
-            icon: const Icon(Icons.call_rounded),
           ),
           const SizedBox(height: 6),
           ExcludeSemantics(

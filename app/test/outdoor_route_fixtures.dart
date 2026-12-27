@@ -17,6 +17,7 @@ LocationFix fix(
   double? speed = 1.4,
   double? speedAccuracy = 0.2,
   double? course,
+  double? courseAccuracy,
   int? received,
   double ageSeconds = 0,
 }) => LocationFix(
@@ -27,6 +28,7 @@ LocationFix fix(
   speed: speed,
   speedAccuracy: speedAccuracy,
   course: course,
+  courseAccuracy: courseAccuracy,
   ageSeconds: ageSeconds,
 );
 

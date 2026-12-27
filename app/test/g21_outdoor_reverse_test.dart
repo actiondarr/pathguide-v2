@@ -136,12 +136,24 @@ void main() {
       int y, {
       double? course = 180,
       double speed = 1.4,
-    }) => r.fix(fix(t, x, y, course: course, speed: speed), elapsed(t), at(t));
+    }) => r.fix(
+      fix(
+        t,
+        x,
+        y,
+        course: course,
+        courseAccuracy: course == null ? null : 4,
+        speed: speed,
+      ),
+      elapsed(t),
+      at(t),
+    );
     walk(0, 30, 30, speed: 0);
     expect(r.state, OutdoorReplayState.checkingDirection);
     expect(r.positionMatched, isFalse);
     expect(r.startFacing(180, elapsed(0)), OutdoorFacing.aligned);
     expect(r.startFacing(0, elapsed(0)), OutdoorFacing.opposite);
+    walk(1, 30, 28);
     walk(3, 30, 24);
     expect(r.positionMatched, isTrue);
     walk(6, 30, 12);
@@ -170,9 +182,13 @@ void main() {
     expect(r.startCoordinate.distanceTo(metres(150, 0)), lessThan(.001));
     expect(r.endCoordinate.distanceTo(metres(0, 0)), lessThan(.001));
     expect(r.partial, isTrue);
-    void walk(int t, int x, {double speed = 1.4}) =>
-        r.fix(fix(t, x, 0, course: 270, speed: speed), elapsed(t), at(t));
+    void walk(int t, int x, {double speed = 1.4}) => r.fix(
+      fix(t, x, 0, course: 270, courseAccuracy: 4, speed: speed),
+      elapsed(t),
+      at(t),
+    );
     walk(0, 150, speed: 0);
+    walk(1, 148);
     walk(3, 144);
     walk(6, 135);
     walk(9, 126);
@@ -185,6 +201,7 @@ void main() {
     walk(15, 90);
     expect(r.inGap, isTrue);
     walk(18, 30, speed: 0);
+    walk(20, 26);
     walk(21, 24);
     expect(r.positionMatched, isTrue);
     expect(r.currentRecordedSegment, 0);
@@ -215,9 +232,13 @@ void main() {
       snapshot(repaired, approved: {0, 1, 2}),
       OutdoorReplayDirection.reverse,
     );
-    void walk(int t, int x, {double speed = 1.4}) =>
-        replay.fix(fix(t, x, 0, course: 270, speed: speed), elapsed(t), at(t));
+    void walk(int t, int x, {double speed = 1.4}) => replay.fix(
+      fix(t, x, 0, course: 270, courseAccuracy: 4, speed: speed),
+      elapsed(t),
+      at(t),
+    );
     walk(0, 90, speed: 0);
+    walk(1, 88);
     walk(3, 84);
     walk(6, 78);
     walk(9, 70);
@@ -231,6 +252,7 @@ void main() {
     expect(replay.inGap, isTrue);
     expect(replay.positionMatched, isFalse);
     expect(replay.nextTurn, isNull);
+    walk(20, 56);
     walk(21, 54);
     expect(replay.positionMatched, isTrue);
     expect(replay.inGap, isFalse);
@@ -242,6 +264,7 @@ void main() {
     expect(replay.inGap, isTrue);
     expect(replay.currentRecordedSegment, 0);
     walk(36, 30, speed: 0);
+    walk(38, 26);
     walk(39, 24);
     expect(replay.positionMatched, isTrue);
     expect(replay.currentRecordedSegment, 0);

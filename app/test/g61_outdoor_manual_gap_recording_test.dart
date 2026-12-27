@@ -48,9 +48,13 @@ void main() {
     final forward = OutdoorReplay(track);
     expect(forward.nextManualGapConnection, isTrue);
     expect(forward.atManualGapConnection, isFalse);
-    void walk(int t, int x, {double speed = 1.4}) =>
-        forward.fix(fix(t, x, 0, course: 90, speed: speed), elapsed(t), at(t));
+    void walk(int t, int x, {double speed = 1.4}) => forward.fix(
+      fix(t, x, 0, course: 90, courseAccuracy: 4, speed: speed),
+      elapsed(t),
+      at(t),
+    );
     walk(0, 0, speed: 0);
+    walk(1, 2); // independent post-start measured course
     for (final (t, x) in [(3, 6), (6, 12), (9, 20), (12, 25), (15, 29)]) {
       walk(t, x);
     }
@@ -61,6 +65,7 @@ void main() {
     expect(forward.nextTurn, isNull);
     walk(18, 42);
     walk(21, 60, speed: 0);
+    walk(22, 62);
     walk(24, 66);
     expect(forward.atManualGapConnection, isFalse);
     expect(forward.positionMatched, isTrue);

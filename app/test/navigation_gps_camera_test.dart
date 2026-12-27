@@ -12,7 +12,6 @@ import 'package:pathguide/vision/camera_health.dart';
 import 'package:pathguide/vision/vision_source.dart';
 
 import 'support/g68_direction_fixture.dart';
-import 'support/h5_runtime_controls.dart';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -56,10 +55,17 @@ void main() {
         location: services,
         store: fixture.MemoryStore(),
         clock: () => services.now,
+        wallClock: () => syntheticNavigationWall(services),
       );
       await nav.select(fixture.place());
       await nav.start();
-      confirmSyntheticDirection(services, nav);
+      confirmSyntheticDirection(
+        services,
+        nav,
+        course: 90,
+        firstEast: 1,
+        secondEast: 2,
+      );
       final speaker = fixture.RecordingNavigationSpeaker();
       SharedPreferences.setMockInitialValues({});
       final settings = await AppSettings.load();
@@ -151,12 +157,19 @@ void main() {
       await settings.setObjectSpeech(true);
       for (final accuracy in [26.0, 5.0, 26.0, 5.0]) {
         services.now += const Duration(seconds: 1);
-        services.emit(0, accuracy: accuracy);
+        emitSyntheticPosition(services, 0, accuracy: accuracy);
         if (accuracy == 5) {
           expect(nav.hasDirection, isFalse);
           expect(nav.holdReason, NavigationHoldReason.firstMatch);
           services.now += const Duration(seconds: 1);
-          services.emit(0, accuracy: accuracy);
+          emitSyntheticPosition(services, 0, accuracy: accuracy);
+          expect(nav.hasRouteMatch, true);
+          expect(nav.hasDirection, false);
+          services.now += const Duration(seconds: 1);
+          emitSyntheticTravel(services, 1, course: 90, accuracy: accuracy);
+          expect(nav.hasDirection, false);
+          services.now += const Duration(seconds: 1);
+          emitSyntheticTravel(services, 2, course: 90, accuracy: accuracy);
         }
         await tester.pumpAndSettle();
         await tester.runAsync(() => Future<void>.delayed(Duration.zero));
@@ -197,7 +210,7 @@ void main() {
       expect(nav.hasDirection, isTrue);
       expect(find.textContaining('手機偏離直向位置'), findsWidgets);
       services.now += const Duration(seconds: 1);
-      services.emit(0, accuracy: 5);
+      emitSyntheticTravel(services, 3, course: 90, accuracy: 5);
       await tester.pumpAndSettle();
       expect(nav.state, NavigationState.navigating);
       expect(nav.hasDirection, isTrue);
@@ -223,7 +236,7 @@ void main() {
       await tapText('精簡導航');
       expect(settings.navigationDetail, NavigationDetail.concise);
       await tapText('關閉');
-      await h5Repeat(tester, '重播下一步');
+      await repeatVerifiedNavigation(tester);
       expect(speaker.words.last, contains('距離下一步'));
       expect(speaker.words.last, isNot(contains('路線剩餘約')));
       expect(nav.hasDirection, isTrue);
@@ -231,7 +244,7 @@ void main() {
       await tester.pumpAndSettle();
       await tapText('詳細導航');
       await tapText('關閉');
-      await h5Repeat(tester, '重播下一步');
+      await repeatVerifiedNavigation(tester);
       expect(speaker.words.last, contains('路線剩餘約'));
       expect(cameras.length, starts);
       await tester.tap(find.byTooltip('更多操作'));
@@ -247,13 +260,19 @@ void main() {
       await disk.reload();
       expect(disk.getBool('navigationRecognition'), isFalse);
       expect(disk.getBool('objectSpeech'), isTrue);
-      services.emit(0, accuracy: 26);
-      services.emit(0);
+      emitSyntheticPosition(services, 0, accuracy: 26);
+      emitSyntheticPosition(services, 0);
       await tester.runAsync(() async {
         await nav.pause();
         await nav.start();
       });
-      confirmSyntheticDirection(services, nav);
+      confirmSyntheticDirection(
+        services,
+        nav,
+        course: 90,
+        firstEast: 1,
+        secondEast: 2,
+      );
       await tester.pumpAndSettle();
       expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
       expect(cameras, hasLength(starts));

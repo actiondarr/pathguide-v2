@@ -170,9 +170,13 @@ void main() {
       confirmedAt: date,
     );
     final replay = OutdoorReplay(track);
-    void walk(int t, int x, {double speed = 1.4}) =>
-        replay.fix(fix(t, x, 0, course: 90, speed: speed), elapsed(t), at(t));
+    void walk(int t, int x, {double speed = 1.4}) => replay.fix(
+      fix(t, x, 0, course: 90, courseAccuracy: 4, speed: speed),
+      elapsed(t),
+      at(t),
+    );
     walk(0, 0, speed: 0);
+    walk(1, 2); // independent post-start measured course
     walk(3, 6);
     expect(replay.positionMatched, isTrue);
     walk(6, 12);
@@ -191,6 +195,7 @@ void main() {
     expect(replay.state, OutdoorReplayState.gap);
     expect(replay.positionMatched, isFalse);
     walk(24, 60, speed: 0);
+    walk(25, 62);
     expect(replay.inGap, isTrue);
     walk(27, 66);
     expect(replay.inGap, isFalse);

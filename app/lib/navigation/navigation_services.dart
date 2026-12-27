@@ -1,5 +1,6 @@
 import '../menu/menu_reader.dart';
 import 'navigation_models.dart';
+import 'navigation_facing.dart';
 
 abstract interface class PlaceSearchService {
   MapProvider get provider;
@@ -36,6 +37,12 @@ abstract interface class LocationService {
 /// Stop, background, timeout, and a later tracking session invalidate the mode.
 abstract interface class NavigationRecoveryLocationService {
   Future<void> setRecoveryMode(bool enabled, {bool refresh = false});
+}
+
+/// Bounded optical rear-camera observation. Null or stream termination
+/// withdraws the sample. It is not a walking direction or a second camera.
+abstract interface class NavigationCameraFacingService {
+  Stream<CameraFacingReading?> watchCameraFacing(String requestId);
 }
 
 /// Shared speech contract; menu's existing native recognizer remains the iOS implementation.

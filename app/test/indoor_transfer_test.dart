@@ -16,6 +16,7 @@ import 'support/pump_real_io.dart';
 import 'captured_route_store_test.dart' show TestVault;
 import 'mall_page_test.dart' show tapLabel, waitFor, openPositionMenu;
 import 'navigation_phase_b_test.dart' show controller;
+import 'support/g68_direction_fixture.dart';
 import 'navigation_test.dart' as fixture;
 import 'recognition_session_test.dart' show Camera;
 import 'support/mall_fixture.dart';
@@ -35,7 +36,7 @@ Future<MallStore> recordedMall(WidgetTester tester, MallFork fork) async {
 void approach(fixture.Services gps) {
   for (int east = 0; east <= 190; east += 10) {
     gps.now += const Duration(seconds: 10);
-    gps.emit(east.toDouble());
+    emitSyntheticPosition(gps, east.toDouble());
   }
 }
 
@@ -213,7 +214,8 @@ void main() {
                 chooseIndoor: () async => plan,
                 onIndoor: (chosen, recognize) {
                   expect(recognize, enabled);
-                  expect(nav.state, NavigationState.idle);
+                  expect(nav.state, NavigationState.paused);
+                  expect(nav.destination!.id, fixture.place().id);
                   expect(gps.awake, isFalse);
                   expect(camera.disposed, 1);
                   transfers.add(chosen);
@@ -239,18 +241,31 @@ void main() {
         approach(gps);
         await tester.pumpAndSettle();
         expect(transfers, isEmpty);
-        expect(speaker.words.last, contains(plan.summary));
-        await h5Repeat(tester, '重播到達提示');
-        expect(speaker.words.last, contains('接續室內導航'));
+        expect(speaker.words.last, contains('實際入口尚未核對'));
+        await h5Repeat(tester, '重聽到達提示');
+        expect(speaker.words.last, contains('實際入口尚未核對'));
         expect(camera.events.hasListener, isTrue);
         expect(camera.disposed, 0);
         if (!enabled) {
-          await tapLabel(tester, '更多操作');
-          await tapLabel(tester, '導航時辨識');
+          await tester.tap(find.byTooltip('更多操作'));
+          await tester.pumpAndSettle();
+          await tapLabel(tester, '辨識設定');
+          final toggle = await h5RevealSwitch(
+            tester,
+            'runtime-trip-recognition',
+          );
+          expect(tester.widget<Switch>(toggle).value, isTrue);
+          await tester.tap(toggle);
+          await tester.pumpAndSettle();
+          await tester.tap(
+            find.byKey(const ValueKey('runtime-recognition-done')),
+          );
+          await tester.pumpAndSettle();
           await tapLabel(tester, '關閉');
           expect(camera.disposed, 1);
         }
-        await tapLabel(tester, '核對入口或結束');
+        await tester.tap(find.byTooltip('完成戶外導航'));
+        await tester.pumpAndSettle();
         expect(
           find.descendant(
             of: find.byType(AlertDialog),
@@ -260,14 +275,16 @@ void main() {
         );
         expect(transfers, isEmpty);
         await tester.runAsync(() async {
-          await tester.tap(find.text('已核對入口，繼續去店舖'));
+          await tester.tap(find.text('手動選擇室內路線'));
           await Future<void>.delayed(Duration.zero);
         });
         await tester.pumpAndSettle();
         await tester.runAsync(() => Future<void>.delayed(Duration.zero));
         await tester.pumpAndSettle();
         expect(transfers, [plan]);
-        expect(find.text(plan.summary), findsNothing);
+        expect(nav.state, NavigationState.paused);
+        expect(nav.destination!.id, fixture.place().id);
+        expect(find.textContaining('原戶外目的地已保留'), findsOneWidget);
         await tester.pumpWidget(const SizedBox());
         await camera.events.close();
         await gps.stream.close();
@@ -308,17 +325,18 @@ void main() {
       );
       await tester.tap(find.byTooltip('完成戶外導航'));
       await tester.pumpAndSettle();
-      expect(find.text('已核對入口，繼續去店舖'), findsNothing);
+      expect(find.text('手動選擇室內路線'), findsNothing);
       await tapLabel(tester, '繼續導航');
       expect(nav.state, NavigationState.nearby);
       expect(gps.awake, isTrue);
-      await tapLabel(tester, '更多操作');
-      await tapLabel(tester, '我已到商場入口，手動揀路線');
-      expect(find.text('已核對入口，繼續去店舖'), findsOneWidget);
-      gps.now += const Duration(seconds: 1);
-      gps.emit(40);
+      await tester.tap(find.byTooltip('更多操作'));
       await tester.pumpAndSettle();
-      expect(find.text('已核對入口，繼續去店舖'), findsNothing);
+      await tapLabel(tester, '手動選擇室內路線（未確認入口）');
+      expect(find.text('手動選擇室內路線'), findsOneWidget);
+      gps.now += const Duration(seconds: 1);
+      emitSyntheticPosition(gps, 40);
+      await tester.pumpAndSettle();
+      expect(find.text('手動選擇室內路線'), findsNothing);
       expect(find.textContaining('暫時不能繼續去店舖'), findsOneWidget);
       await tapLabel(tester, '繼續導航');
       expect(nav.state, NavigationState.locationPoor);

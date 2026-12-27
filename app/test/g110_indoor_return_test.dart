@@ -427,8 +427,10 @@ void main() {
                         recognize: false,
                         previewBuilder: (_) => const SizedBox(),
                         onFinished: () => finishes++,
-                        onExitVerified: (context, exit) async {
+                        onExitVerified: (context, exit, claimTransfer) async {
                           expect(native.calls.last, 'stop');
+                          expect(claimTransfer(), isTrue);
+                          expect(claimTransfer(), isFalse);
                           expect(exit.id, f.exit.id);
                           transfers++;
                           await Navigator.of(context).push<void>(

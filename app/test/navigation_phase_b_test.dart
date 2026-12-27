@@ -23,6 +23,7 @@ NavigationController controller(fixture.Services services) =>
       location: services,
       store: fixture.MemoryStore(),
       clock: () => services.now,
+      wallClock: () => syntheticNavigationWall(services),
     );
 
 Widget page(
@@ -64,7 +65,13 @@ void main() {
       final speaker = fixture.RecordingNavigationSpeaker();
       await nav.select(fixture.place());
       await nav.start();
-      confirmSyntheticDirection(services, nav);
+      confirmSyntheticDirection(
+        services,
+        nav,
+        course: 90,
+        firstEast: 1,
+        secondEast: 2,
+      );
       final boundaryKey = GlobalKey();
       await tester.pumpWidget(
         RepaintBoundary(
@@ -75,7 +82,7 @@ void main() {
       await tester.pumpAndSettle();
       final controls = find.byKey(const ValueKey('guide-primary-controls'));
       final before = tester.getRect(controls);
-      for (final name in ['辨識設定', '暫停導航', '更多操作', '結束導航']) {
+      for (final name in ['重聽下一步', '暫停導航', '更多操作', '結束導航', '暫停導航並求助']) {
         expect(find.byTooltip(name).hitTestable(), findsOneWidget);
         expect(find.bySemanticsLabel(name), findsOneWidget);
         expect(
@@ -95,8 +102,28 @@ void main() {
       expect(find.text('目前位置'), findsOneWidget);
       await tester.tap(find.text('關閉'));
       await tester.pumpAndSettle();
-      await h5OpenAndClose(tester);
-      await h5Repeat(tester, '重播下一步');
+      await tester.tap(find.byTooltip('更多操作'));
+      await tester.pumpAndSettle();
+      final recognitionEntry = find.widgetWithText(OutlinedButton, '辨識設定');
+      await tester.ensureVisible(recognitionEntry);
+      expect(recognitionEntry.hitTestable(), findsOneWidget);
+      await tester.tap(recognitionEntry);
+      await tester.pumpAndSettle();
+      await h5RevealSwitch(tester, 'runtime-object-speech');
+      final settingsDone = find.byKey(
+        const ValueKey('runtime-recognition-done'),
+      );
+      expect(settingsDone.hitTestable(), findsOneWidget);
+      await tester.tap(settingsDone);
+      await tester.pumpAndSettle();
+      expect(recognitionEntry.hitTestable(), findsOneWidget);
+      final closeMenu = find.text('關閉');
+      await tester.ensureVisible(closeMenu);
+      await tester.tap(closeMenu);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('更多操作').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await repeatVerifiedNavigation(tester);
       expect(speaker.words.last, contains('距離下一步'));
 
       const captureDir = String.fromEnvironment('NAVIGATION_TEST_CAPTURE_DIR');
@@ -116,19 +143,25 @@ void main() {
 
       // Stream cancellation can complete outside the widget test's fake clock.
       await tester.runAsync(() async {
-        await tester.tap(find.text('暫停導航'));
+        await tester.tap(find.byTooltip('暫停導航'));
         await Future<void>.delayed(Duration.zero);
       });
       await tester.pumpAndSettle();
       expect(nav.state, NavigationState.paused);
       expect(services.awake, false);
-      expect(find.text('繼續導航').hitTestable(), findsOneWidget);
+      expect(find.byTooltip('繼續導航').hitTestable(), findsOneWidget);
       await tester.runAsync(() async {
-        await tester.tap(find.text('繼續導航'));
+        await tester.tap(find.byTooltip('繼續導航'));
         await Future<void>.delayed(Duration.zero);
       });
       await tester.pumpAndSettle();
-      confirmSyntheticDirection(services, nav);
+      confirmSyntheticDirection(
+        services,
+        nav,
+        course: 90,
+        firstEast: 1,
+        secondEast: 2,
+      );
       await tester.pumpAndSettle();
       expect(nav.state, NavigationState.navigating);
       await tester.tap(find.byTooltip('結束導航'));
@@ -247,7 +280,13 @@ void main() {
       final speaker = fixture.RecordingNavigationSpeaker();
       await nav.select(fixture.place());
       await nav.start();
-      confirmSyntheticDirection(services, nav);
+      confirmSyntheticDirection(
+        services,
+        nav,
+        course: 90,
+        firstEast: 1,
+        secondEast: 2,
+      );
       final settings = AppSettings.memory();
       addTearDown(settings.dispose);
       await t.pumpWidget(
@@ -272,10 +311,15 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
-      final action = find.byTooltip('辨識設定');
+      final action = find.byTooltip('更多操作');
       expect(action.hitTestable(), findsOneWidget);
       await captureG15(t, 'h5-map-guidance-${compact ? 'compact' : 'normal'}');
       await t.tap(action);
+      await t.pumpAndSettle();
+      final settingsAction = find.widgetWithText(OutlinedButton, '辨識設定');
+      await t.ensureVisible(settingsAction);
+      expect(settingsAction.hitTestable(), findsOneWidget);
+      await t.tap(settingsAction);
       await t.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('runtime-trip-recognition')),
@@ -286,8 +330,26 @@ void main() {
       expect(done.hitTestable(), findsOneWidget);
       await t.tap(done);
       await t.pumpAndSettle();
+      expect(settingsAction.hitTestable(), findsOneWidget);
+      final closeMenu = find.text('關閉');
+      if (closeMenu.evaluate().isEmpty) {
+        await t.scrollUntilVisible(
+          closeMenu,
+          100,
+          scrollable: find
+              .descendant(
+                of: find.byType(BottomSheet),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+      }
+      await t.ensureVisible(closeMenu);
+      expect(closeMenu.hitTestable(), findsOneWidget);
+      await t.tap(closeMenu);
+      await t.pumpAndSettle();
       expect(action.hitTestable(), findsOneWidget);
-      await h5Repeat(t, '重播下一步');
+      await repeatVerifiedNavigation(t);
       expect(speaker.words.last, contains('距離下一步'));
       expect(t.takeException(), isNull);
       await t.pumpWidget(const SizedBox());

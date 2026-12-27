@@ -384,7 +384,15 @@ void main() {
       double? course,
       double? speed = 1.4,
     }) => replay.fix(
-      fix(time, x, y, accuracy: accuracy, course: course, speed: speed),
+      fix(
+        time,
+        x,
+        y,
+        accuracy: accuracy,
+        course: course,
+        courseAccuracy: course == null ? null : 4,
+        speed: speed,
+      ),
       elapsed(time),
       at(time),
     );
@@ -415,10 +423,10 @@ void main() {
       replay.tick(elapsed(8));
       expect(replay.state, OutdoorReplayState.weak);
       walk(9, 0, 0, accuracy: 10, speed: 0);
-      walk(12, 6, 0);
+      walk(12, 6, 0, course: 90);
       expect(replay.state, OutdoorReplayState.checkingDirection);
       expect(replay.along, 0);
-      walk(15, 11, 0);
+      walk(15, 11, 0, course: 90);
       expect(replay.state, OutdoorReplayState.following);
       expect(replay.along, closeTo(11, 0.1));
     });
@@ -436,6 +444,7 @@ void main() {
         expect(replay.along, 0);
         expect(replay.nextTurn, isNull);
         expect(replay.startFacing(90, elapsed(7)), isNull);
+        walk(7, 3, 0, course: 90); // independent measured course
         walk(8, 8, 0, course: 90);
         expect(replay.state, OutdoorReplayState.following);
         expect(replay.startFacing(180, elapsed(8)), isNull);
@@ -469,7 +478,7 @@ void main() {
     test('a parallel track outside the fix error is not a verified departure or turn', () {
       walk(0, 0, 7);
       expect(replay.state, OutdoorReplayState.wrongStart);
-      walk(1, 0, 0);
+      walk(1, 0, 0, course: 90);
       walk(5, 8, 0, course: 90);
       walk(10, 16, 7, course: 90);
       expect(replay.state, OutdoorReplayState.offRoute);
@@ -477,6 +486,8 @@ void main() {
       expect(replay.canConfirmEnd, isFalse);
       walk(13, 16, 0, course: 90);
       expect(replay.state, OutdoorReplayState.following);
+      expect(replay.nextTurn, isNull);
+      walk(14, 17, 0, course: 90);
       expect(replay.nextTurn?.left, isTrue);
     });
 
@@ -491,7 +502,7 @@ void main() {
     });
 
     test('matches departure and a recorded left turn, rejects deviation and recovers locally', () {
-      walk(1, 0, 0);
+      walk(1, 0, 0, course: 90);
       walk(5, 8, 0, course: 90);
       expect(replay.state, OutdoorReplayState.following);
       walk(9, 16, 0, course: 90);
@@ -513,7 +524,7 @@ void main() {
     test(
       'near endpoint needs independent fresh fixes and explicit confirmation',
       () {
-        walk(1, 0, 0);
+        walk(1, 0, 0, course: 90);
         walk(5, 8, 0, course: 90);
         walk(11, 22, 0, course: 90);
         walk(17, 30, 5, course: 0);
@@ -572,7 +583,7 @@ void main() {
             ],
           ),
         );
-        walk(1, 0, 0);
+        walk(1, 0, 0, course: 90);
         walk(5, 8, 0, course: 90);
         expect(replay.takeNewMarks().map((m) => m.kind), [
           OutdoorMarkKind.aheadLeft,

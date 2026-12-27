@@ -24,6 +24,8 @@ import 'navigation_phase_b_test.dart' show controller;
 import 'navigation_test.dart' as gps;
 import 'route_camera_fixture.dart';
 import 'support/g15_capture.dart';
+import 'support/g68_direction_fixture.dart';
+import 'support/g71_test_events.dart';
 import 'support/mall_fixture.dart';
 
 const venue = 'test-apple-official-venue';
@@ -328,8 +330,10 @@ void main() {
     'G69 R09 first entrance fix expires',
     'second map paired during choice',
     'second map paired before facing check',
+    'entrance GPS expires during facing check',
     'retry protected store',
     'finish',
+    'finish expires in dialogue',
     'no fixed identity',
     'same device location twice',
   ]) {
@@ -428,7 +432,7 @@ void main() {
           timed.raw(east, stamp);
         }
       } else {
-        service.emit(195);
+        emitSyntheticPosition(service, 195);
       }
       await t.pumpAndSettle();
       const key = ValueKey('continue-recorded-mall');
@@ -477,11 +481,7 @@ void main() {
         expect(find.bySemanticsLabel(label), findsOneWidget);
         expect(find.byTooltip(label).hitTestable(), findsOneWidget);
         if (scenario == 'G69 R10 closure during replay') {
-          final more = find.bySemanticsLabel('更多操作');
-          await t.ensureVisible(more);
-          await t.tap(more);
-          await t.pumpAndSettle();
-          final repeat = find.widgetWithText(OutlinedButton, '重播到達提示');
+          final repeat = find.byTooltip('重聽到達提示');
           final prior = speaker.words.length;
           final wait = speaker.hold = Completer<void>();
           await t.ensureVisible(repeat);
@@ -507,20 +507,46 @@ void main() {
           expect(nav.canConfirmEntrance, isFalse);
           expect(find.byKey(key), findsNothing);
           expect(find.bySemanticsLabel('重新定位並繼續'), findsOneWidget);
-        } else if (scenario == 'finish') {
+        } else if (scenario == 'finish' ||
+            scenario == 'finish expires in dialogue') {
           await t.tap(find.byTooltip('完成戶外導航'));
           await t.pumpAndSettle();
           expect(find.text('完成導航').hitTestable(), findsOneWidget);
-          await t.tap(find.text('完成導航'));
-          for (var i = 0; i < 120 && completed == 0; i++) {
-            await t.runAsync(
-              () => Future<void>.delayed(const Duration(milliseconds: 2)),
+          if (scenario == 'finish expires in dialogue') {
+            service.now += const Duration(seconds: 11);
+            await t.pump(const Duration(seconds: 1));
+            await t.pumpAndSettle();
+            expect(find.text('完成導航').hitTestable(), findsNothing);
+            expect(find.textContaining('現時未能確認接近目的地'), findsOneWidget);
+            expect(nav.destination, dest);
+            await t.tap(find.text('確認結束'));
+            await pumpToEvent(
+              t,
+              () => nav.state == NavigationState.idle,
+              'GPS teardown and task ending completed',
+              runWidgetTimers: true,
             );
-            await t.pump(const Duration(milliseconds: 16));
+            expect(nav.state, NavigationState.idle);
+            expect(
+              completed,
+              0,
+            ); // ending the task isn't a verified final arrival
+            expect(service.awake, isFalse);
+            expect(nav.session, isNull);
+          } else {
+            await t.tap(find.text('完成導航'));
+            for (var i = 0; i < 120 && completed == 0; i++) {
+              await t.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 2)),
+              );
+              await t.pump(const Duration(milliseconds: 16));
+            }
+            expect(nav.state, NavigationState.idle);
+            expect(completed, 1);
+            expect(find.byType(MallGuidancePage), findsNothing);
+            expect(service.awake, isFalse);
+            expect(nav.session, isNull);
           }
-          expect(nav.state, NavigationState.idle);
-          expect(completed, 1);
-          expect(find.byType(MallGuidancePage), findsNothing);
         } else {
           await captureG15(t, '66-arrival-${en ? 'en-compact' : 'zh-normal'}');
           await t.tap(find.byKey(key));
@@ -587,6 +613,19 @@ void main() {
             expect(nav.state, NavigationState.paused);
             expect(nav.destination, dest);
             expect(completed, 0);
+            if (scenario == 'entrance GPS expires during facing check') {
+              service.now += const Duration(seconds: 11);
+              await t.pump(const Duration(milliseconds: 801));
+              await waitFor(t, find.textContaining('戶外入口定位已失效').first);
+              expect(find.textContaining('已到 書店'), findsNothing);
+              expect(completed, 0);
+              expect(nav.destination, dest);
+              expect(nav.state, NavigationState.paused);
+              await tapLabel(t, '返回原本戶外路線');
+              await waitFor(t, find.byType(NavigationPage));
+              expect(nav.destination, dest);
+              expect(nav.state, NavigationState.paused);
+            }
             if (scenario == 'second map paired before facing check') {
               await t.runAsync(() => anotherBoundMap(s));
               await waitFor(t, find.textContaining('路網已改變或無法讀取').first);

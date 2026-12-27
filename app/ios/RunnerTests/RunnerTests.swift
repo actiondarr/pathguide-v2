@@ -2700,3 +2700,101 @@ extension RunnerTests {
     wait(for: [done], timeout: 10)
   }
 }
+
+extension RunnerTests {
+  func testG72CameraFacingWindowWithdrawsOldSensorEvidenceAndRequiresNewStableWindow() {
+    var watch = CameraFacingWatchWindow(startedAt: 10)
+    func sample(_ t: Double, _ degrees: Double = 90, calibrated: Bool = true,
+                still: Bool = true, age: Double = 0, upright: Bool = true) -> Double? {
+      let a = degrees * .pi / 180
+      let matrix = CMRotationMatrix(m11: -sin(a), m12: -cos(a), m13: 0,
+                                    m21: 0, m22: 0, m23: 1,
+                                    m31: -cos(a), m32: sin(a), m33: 0)
+      return watch.add(matrix: matrix, gravity: CMAcceleration(x: 0, y: upright ? -1 : 0, z: 0),
+                       calibrated: calibrated, still: still, time: t, now: t + age)
+    }
+    XCTAssertNil(sample(9.99)) // captured before this request
+    for i in 0...5 { XCTAssertNil(sample(10 + Double(i) / 10)) }
+    XCTAssertEqual(sample(10.7) ?? -1, 90, accuracy: 0.001)
+    XCTAssertNil(sample(10.7)) // duplicate withdraws rather than renewing
+    XCTAssertNil(sample(10.69)) // out of order
+    for i in 8...13 { XCTAssertNil(sample(10 + Double(i) / 10)) }
+    XCTAssertEqual(sample(11.5) ?? -1, 90, accuracy: 0.001)
+    XCTAssertNil(sample(11.6, 180)) // camera actually turned, no new GPS required
+    XCTAssertNil(sample(11.7, 180, still: false))
+    XCTAssertNil(sample(11.8, 180, calibrated: false))
+    XCTAssertNil(sample(11.9, 180, upright: false))
+    XCTAssertNil(sample(12, 180, age: 0.301))
+    XCTAssertNil(sample(12.1, 180, age: -0.001))
+    XCTAssertNil(sample(.nan, 180))
+    for i in 2...7 { XCTAssertNil(sample(12 + Double(i) / 10, 180)) }
+    XCTAssertEqual(sample(12.9, 180) ?? -1, 180, accuracy: 0.001)
+  }
+
+  func testG72NativeGPSWirePreservesCourseAccuracyWithoutManufacturingCourse() throws {
+    let manager = NavigationTestLocationManager()
+    let plugin = NavigationPlugin(messenger: NavigationTestMessenger(), locationManager: manager,
+                                  locationServicesEnabled: { true }, isForeground: { true })
+    var values: [[String: Any]] = []
+    let owner = ["navigationSession": "gps-g72-course"]
+    XCTAssertNil(plugin.onListen(withArguments: owner, eventSink: {
+      if let row = $0 as? [String: Any] { values.append(row) }
+    }))
+    plugin.handle(FlutterMethodCall(methodName: "startLocation", arguments: owner),
+                  result: { XCTAssertNil($0) })
+    func emit(course: Double, error: Double, speed: Double) {
+      let sample = CLLocation(coordinate: CLLocationCoordinate2D(latitude: 22.3, longitude: 114.2),
+                              altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                              course: course, courseAccuracy: error, speed: speed, speedAccuracy: 0.2,
+                              timestamp: Date())
+      plugin.locationManager(manager, didUpdateLocations: [sample])
+    }
+    emit(course: 90, error: 6, speed: 1.4)
+    XCTAssertEqual(values.last?["course"] as? Double, 90)
+    XCTAssertEqual(values.last?["courseAccuracy"] as? Double, 6)
+    emit(course: 90, error: -1, speed: 1.4)
+    XCTAssertEqual(values.last?["course"] as? Double, 90)
+    XCTAssertNil(values.last?["courseAccuracy"])
+    emit(course: 90, error: 25, speed: 1.4)
+    XCTAssertEqual(values.last?["courseAccuracy"] as? Double, 25, "Carry actual uncertainty, not a fabricated smaller error")
+    emit(course: 90, error: 2, speed: 0)
+    XCTAssertNil(values.last?["course"])
+    XCTAssertNil(values.last?["courseAccuracy"])
+    XCTAssertEqual(values.last?["speed"] as? Double, 0)
+    _ = plugin.onCancel(withArguments: owner)
+  }
+
+  func testG72CameraFacingRequestsRequireCurrentOrdinaryOwnerAndForegroundPrecision() {
+    let manager = NavigationTestLocationManager()
+    var foreground = true
+    let plugin = NavigationPlugin(messenger: NavigationTestMessenger(), locationManager: manager,
+                                  locationServicesEnabled: { true }, isForeground: { foreground })
+    let oldOwner = ["navigationSession": "gps-old"]
+    let owner = ["navigationSession": "gps-new"]
+    let request = ["navigationSession": "gps-new", "requestId": "facing-1"]
+    var emitted = 0
+    XCTAssertEqual(plugin.onFacingListen(request, events: { _ in emitted += 1 })?.code, "facing_unavailable")
+    XCTAssertNil(plugin.onListen(withArguments: owner, eventSink: { _ in }))
+    plugin.handle(FlutterMethodCall(methodName: "startLocation", arguments: owner),
+                  result: { XCTAssertNil($0) })
+    XCTAssertEqual(plugin.onFacingListen(["navigationSession": "gps-old", "requestId": "facing-1"],
+                                         events: { _ in emitted += 1 })?.code, "facing_unavailable")
+    XCTAssertEqual(plugin.onFacingListen(owner, events: { _ in emitted += 1 })?.code, "facing_unavailable")
+    XCTAssertEqual(emitted, 0)
+    foreground = false
+    XCTAssertEqual(plugin.onFacingListen(request, events: { _ in emitted += 1 })?.code, "facing_unavailable")
+    foreground = true
+    manager.accuracy = .reducedAccuracy
+    XCTAssertEqual(plugin.onFacingListen(request, events: { _ in emitted += 1 })?.code, "facing_unavailable")
+    manager.accuracy = .fullAccuracy
+    // Correct owner can request the sensor. Simulator motion unavailability
+    // is legal and returns withdrawal/end; neither case creates a GPS fix.
+    XCTAssertNil(plugin.onFacingListen(request, events: { _ in emitted += 1 }))
+    plugin.onFacingCancel(["navigationSession": "gps-old", "requestId": "facing-1"])
+    plugin.onFacingCancel(request)
+    _ = plugin.onCancel(withArguments: oldOwner)
+    XCTAssertEqual(manager.stops, 0)
+    _ = plugin.onCancel(withArguments: owner)
+    XCTAssertGreaterThan(manager.stops, 0)
+  }
+}

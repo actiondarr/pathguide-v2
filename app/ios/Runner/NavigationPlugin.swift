@@ -31,6 +31,44 @@ struct OutdoorHeadingWindow {
   }
 }
 
+/// Scope the ordinary-facing sensor window to a new request. A duplicate or
+/// late sensor reading withdraws the old result without seeding a new window.
+struct CameraFacingWatchWindow {
+  let startedAt: Double
+  private var firstWindow = OutdoorHeadingWindow()
+  private var lastSample: Double?
+
+  init(startedAt: Double) { self.startedAt = startedAt }
+
+  mutating func add(matrix: CMRotationMatrix, gravity: CMAcceleration,
+                    calibrated: Bool, still: Bool, time: Double, now: Double) -> Double? {
+    guard time.isFinite, now.isFinite, time >= startedAt,
+          (0...0.3).contains(now - time),
+          lastSample.map({ time > $0 }) ?? true else {
+      firstWindow = OutdoorHeadingWindow()
+      return nil
+    }
+    lastSample = time
+    return firstWindow.add(matrix: matrix, gravity: gravity, calibrated: calibrated,
+                           still: still, time: time, now: now)
+  }
+}
+
+/// Keep camera-facing events separate from CLLocation observations. A phone
+/// can turn without a new GPS callback; loss of the optical bearing must be
+/// published without waiting for a new position or a second camera.
+private final class NavigationFacingEvents: NSObject, FlutterStreamHandler {
+  weak var plugin: NavigationPlugin?
+  init(plugin: NavigationPlugin) { self.plugin = plugin }
+  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
+    plugin?.onFacingListen(arguments, events: events)
+  }
+  func onCancel(withArguments arguments: Any?) -> FlutterError? {
+    plugin?.onFacingCancel(arguments)
+    return nil
+  }
+}
+
 final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLLocationManagerDelegate {
   private let channel: FlutterMethodChannel
   private let events: FlutterEventChannel
@@ -64,6 +102,103 @@ final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLL
   private var recordedTracking = false
   private var headingMotion: CMMotionManager?
   private var headingReply: FlutterResult?
+
+  private var facingEvents: FlutterEventChannel?
+  private var facingHandler: NavigationFacingEvents?
+  private var facingMotion: CMMotionManager?
+  private var facingSink: FlutterEventSink?
+  private var facingOwner: String?
+  private var facingRequest: String?
+
+  private func facingPayload(owner: String, request: String, valid: Bool) -> [String: Any] {
+    ["navigationSession": owner, "requestId": request, "source": "cameraOpticalTrueNorth", "valid": valid]
+  }
+
+  private func finishCameraFacing(notify: Bool = true) {
+    facingMotion?.stopDeviceMotionUpdates()
+    facingMotion = nil
+    let sink = facingSink, owner = facingOwner, request = facingRequest
+    facingSink = nil; facingOwner = nil; facingRequest = nil
+    if notify, let sink, let owner, let request {
+      sink(facingPayload(owner: owner, request: request, valid: false))
+      sink(FlutterEndOfEventStream)
+    }
+  }
+
+  func onFacingListen(_ arguments: Any?, events: @escaping FlutterEventSink) -> FlutterError? {
+    let args = arguments as? [String: Any] ?? [:]
+    guard let owner = args["navigationSession"] as? String, !owner.isEmpty,
+          let request = args["requestId"] as? String, !request.isEmpty, request.count <= 128,
+          tracking, !recordedTracking, ordinarySession == owner, trackingSession == owner,
+          listenerSession == owner, !awaitingTrackAuthorization, authorized,
+          manager.accuracyAuthorization == .fullAccuracy, isForeground(),
+          headingReply == nil else {
+      return error("facing_unavailable", "未能核對鏡頭方向。")
+    }
+    // The event channel has one current listener. Do not deliver an old
+    // end-of-stream to a replacement listener or stop it on a late cancel.
+    finishCameraFacing(notify: false)
+    facingOwner = owner; facingRequest = request; facingSink = events
+    guard CMMotionManager.availableAttitudeReferenceFrames().contains(.xTrueNorthZVertical) else {
+      finishCameraFacing(); return nil
+    }
+    let motion = CMMotionManager()
+    guard motion.isDeviceMotionAvailable else { finishCameraFacing(); return nil }
+    facingMotion = motion
+    motion.deviceMotionUpdateInterval = 0.1
+    var advertised = false
+    let start = ProcessInfo.processInfo.systemUptime
+    var window = CameraFacingWatchWindow(startedAt: start)
+    motion.startDeviceMotionUpdates(using: .xTrueNorthZVertical, to: .main) { [weak self, weak motion] data, failure in
+      guard let self, let motion, self.facingMotion === motion,
+            self.facingOwner == owner, self.facingRequest == request else { return }
+      guard self.tracking, self.ordinarySession == owner, self.trackingSession == owner,
+            self.authorized, self.manager.accuracyAuthorization == .fullAccuracy, self.isForeground(),
+            let data, failure == nil, motion.attitudeReferenceFrame == .xTrueNorthZVertical else {
+        self.finishCameraFacing(); return
+      }
+      let now = ProcessInfo.processInfo.systemUptime
+      let r = data.rotationRate, a = data.userAcceleration
+      let still = r.x*r.x + r.y*r.y + r.z*r.z < 0.04 && a.x*a.x + a.y*a.y + a.z*a.z < 0.01
+      var calibrated = data.magneticField.accuracy == .high && data.heading >= 0
+      #if compiler(>=6.4)
+      if #available(iOS 27.0, *) { calibrated = calibrated && (0...20).contains(data.headingAccuracy) }
+      #endif
+      // Cached, non-finite, duplicate or out-of-order sensor data cannot
+      // refresh a live facing lease. A gap or invalid pose requires a new
+      // stable window, independent of how frequently GPS is delivered.
+      let degrees = window.add(matrix: data.attitude.rotationMatrix,
+                               gravity: data.gravity, calibrated: calibrated,
+                               still: still, time: data.timestamp, now: now)
+      if let degrees {
+        var payload = self.facingPayload(owner: owner, request: request, valid: true)
+        payload["degrees"] = degrees
+        let sampled = Date().timeIntervalSince1970 - (now - data.timestamp)
+        payload["sampledAtMillis"] = Int64(sampled * 1000)
+        self.facingSink?(payload)
+        advertised = true
+      } else if advertised {
+        self.facingSink?(self.facingPayload(owner: owner, request: request, valid: false))
+        advertised = false
+      }
+    }
+    // Bounded check; no infinite motion listener, no permission to walk.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self, weak motion] in
+      guard let self, let motion, self.facingMotion === motion,
+            self.facingOwner == owner, self.facingRequest == request else { return }
+      self.finishCameraFacing()
+    }
+    return nil
+  }
+
+  func onFacingCancel(_ arguments: Any?) {
+    let args = arguments as? [String: Any] ?? [:]
+    guard let owner = args["navigationSession"] as? String,
+          let request = args["requestId"] as? String,
+          owner == facingOwner, request == facingRequest else { return }
+    finishCameraFacing(notify: false)
+  }
+
 
   private func finishHeading(_ value: Any? = nil) {
     headingMotion?.stopDeviceMotionUpdates()
@@ -136,6 +271,10 @@ final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLL
     manager.distanceFilter = 2
     manager.activityType = .fitness
     events.setStreamHandler(self)
+    let headingEvents = FlutterEventChannel(name: "hk.pathguide/navigation/facing", binaryMessenger: messenger)
+    let headingHandler = NavigationFacingEvents(plugin: self)
+    facingEvents = headingEvents; facingHandler = headingHandler
+    headingEvents.setStreamHandler(headingHandler)
     NotificationCenter.default.addObserver(self, selector: #selector(background), name: UIApplication.didEnterBackgroundNotification, object: nil)
   }
   static func register(with registrar: FlutterPluginRegistrar) {
@@ -150,6 +289,7 @@ final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLL
     recoveryExpiry?.cancel()
     fixTimeout?.cancel()
     manager.stopUpdatingLocation()
+    facingMotion?.stopDeviceMotionUpdates()
     manager.distanceFilter = 2
     manager.pausesLocationUpdatesAutomatically = true
     manager.delegate = nil
@@ -204,6 +344,7 @@ final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLL
   }
   private func stop(preserveFix: Bool = false) {
     finishHeading()
+    finishCameraFacing()
     clearOrdinaryRecovery()
     trackingSession = nil; ordinarySession = nil; ordinaryPaused = false
     tracking = false; awaitingTrackAuthorization = false; recordedTracking = false
@@ -391,6 +532,7 @@ final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLL
     if refresh || ordinaryPaused { renewOrdinaryReceiverIfNeeded() }
   }
   private func configureTracking(recorded: Bool, session: String? = nil) {
+    finishCameraFacing()
     clearOrdinaryRecovery()
     trackingSession = session
     ordinarySession = recorded ? nil : session
@@ -441,7 +583,14 @@ final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLL
       value["speed"] = location.speed
       value["speedAccuracy"] = location.speedAccuracy
     }
-    if location.course >= 0 && location.speed > 0.8 { value["course"] = location.course }
+    if location.course.isFinite, (0..<360).contains(location.course), location.speed.isFinite, location.speed > 0.8 {
+      value["course"] = location.course
+      // Preserve the measured angular error; a missing or negative iOS
+      // courseAccuracy must never be treated as a precise direction.
+      if location.courseAccuracy.isFinite, location.courseAccuracy >= 0 {
+        value["courseAccuracy"] = location.courseAccuracy
+      }
+    }
     return value
   }
   private func updateMap(_ location: CLLocation) {

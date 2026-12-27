@@ -249,7 +249,9 @@ void main() {
       await t.pumpAndSettle();
       for (final x in [6, 12, 18, 24, 30]) {
         seconds += 3;
-        loc.events.add(fix(seconds, x, 0, course: 90));
+        loc.events.add(
+          fix(seconds, x, 0, speed: 2, course: 90, courseAccuracy: 6),
+        );
         await t.pumpAndSettle();
       }
       expect(speech.spoken.join(), contains('唔代表而家可以過馬路'));

@@ -6,6 +6,9 @@ import 'g68_controller_safety_test.dart' show ManualTimer, epoch;
 import 'navigation_destination_input_test.dart' show CandidateService;
 import 'navigation_test.dart' as f;
 
+// GPS-only fixtures keep the original route-position gate separate from
+// G72 movement authority. True walking-course tests use explicit device
+// measurement metadata in g72_facing_controller_test.dart.
 void main() {
   late f.Services source;
   late NavigationController c;
@@ -60,7 +63,7 @@ void main() {
         await build();
         send(1000);
         send(2000);
-        expect(c.hasDirection, true);
+        expect(c.hasRouteMatch, true);
         final loss = event.startsWith('expiry') ? 12001 : 7000;
         source.now = Duration(milliseconds: loss);
         if (event == 'pause') {
@@ -74,12 +77,14 @@ void main() {
         final cached = event.startsWith('expiry') ? 3510 : 5010;
         send(loss + 100, measured: cached);
         send(loss + 200, measured: cached + 100);
+        expect(c.hasRouteMatch, false);
         expect(c.hasDirection, false);
         expect(c.entranceFixes, isEmpty);
         send(loss + 1000);
+        expect(c.hasRouteMatch, false);
         expect(c.hasDirection, false);
         send(loss + 2000);
-        expect(c.hasDirection, true);
+        expect(c.hasRouteMatch, true);
       },
     );
   }
@@ -101,6 +106,7 @@ void main() {
       expect(c.canConfirmEntrance, false);
       timer!.fire();
       expect(c.state, NavigationState.locationPoor);
+      expect(c.hasRouteMatch, false);
       expect(c.hasDirection, false);
       final session = c.session, calls = source.calculations;
       await c.start();
@@ -125,9 +131,10 @@ void main() {
       await c.start();
       expect(c.route!.id, 'second');
       send(1000);
+      expect(c.hasRouteMatch, false);
       expect(c.hasDirection, false);
       send(2000);
-      expect(c.hasDirection, true);
+      expect(c.hasRouteMatch, true);
     },
   );
   test('R12 sustained 25m fixes announce precision; no direction or repeated warnings', () async {
@@ -137,6 +144,7 @@ void main() {
       send(s * 1000, accuracy: 25);
       timer!.fire();
     }
+    expect(c.hasRouteMatch, false);
     expect(c.hasDirection, false);
     expect(c.holdReason, NavigationHoldReason.precision);
     expect(c.announcement, contains('誤差'));
@@ -154,12 +162,15 @@ void main() {
       await Future<void>.delayed(Duration.zero);
     }
     expect(source.calculations, calls + 1);
+    expect(c.hasRouteMatch, false);
     expect(c.hasDirection, false);
     send(11300, measured: 11000);
+    expect(c.hasRouteMatch, false);
     expect(c.hasDirection, false);
     send(12000);
+    expect(c.hasRouteMatch, false);
     expect(c.hasDirection, false);
     send(13000);
-    expect(c.hasDirection, true);
+    expect(c.hasRouteMatch, true);
   });
 }

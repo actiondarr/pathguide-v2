@@ -18,6 +18,7 @@ class GuideRecognitionSettingsAction extends StatefulWidget {
     this.sessionControls,
     this.onOpen,
     this.onClose,
+    this.asMenuItem = false,
     required this.sceneConfigured,
   });
   final AppSettings settings;
@@ -27,7 +28,7 @@ class GuideRecognitionSettingsAction extends StatefulWidget {
   final ValueChanged<bool>? onSessionSpeechChanged;
   final WidgetBuilder? sessionControls;
   final VoidCallback? onOpen, onClose;
-  final bool sceneConfigured;
+  final bool sceneConfigured, asMenuItem;
   @override
   State<GuideRecognitionSettingsAction> createState() =>
       _GuideRecognitionSettingsActionState();
@@ -252,6 +253,15 @@ class _GuideRecognitionSettingsActionState
     final compact =
         MediaQuery.sizeOf(context).width < 360 ||
         MediaQuery.textScalerOf(context).scale(16) > 22;
+    if (widget.asMenuItem) {
+      return OutlinedButton.icon(
+        key: _button,
+        focusNode: _focus,
+        onPressed: _open,
+        icon: const Icon(Icons.tune),
+        label: Text(t('辨識設定', 'Recognition settings')),
+      );
+    }
     return GuideRoundAction(
       key: _button,
       focusNode: _focus,

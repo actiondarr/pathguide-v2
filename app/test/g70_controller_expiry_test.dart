@@ -16,6 +16,9 @@ class Source extends f.Services implements NavigationRecoveryLocationService {
   }
 }
 
+// GPS-only fixtures keep the original route-position gate separate from
+// G72 movement authority. True walking-course tests use explicit device
+// measurement metadata in g72_facing_controller_test.dart.
 void main() {
   late Source source;
   late NavigationController controller;
@@ -58,6 +61,7 @@ void main() {
   }
 
   void noGuidance() {
+    expect(controller.hasRouteMatch, false);
     expect(controller.hasDirection, false);
     expect(controller.entranceFixes, isEmpty);
     expect(controller.canConfirmEntrance, false);
@@ -72,7 +76,7 @@ void main() {
         await build();
         send(1000);
         send(2000);
-        expect(controller.hasDirection, true);
+        expect(controller.hasRouteMatch, true);
         final original = controller.session;
         send(3000, north: 22);
         noGuidance();
@@ -90,7 +94,7 @@ void main() {
         send(13300, measured: 13001);
         noGuidance();
         send(13400, measured: 13002);
-        expect(controller.hasDirection, true);
+        expect(controller.hasRouteMatch, true);
         expect(controller.entranceFixes, hasLength(2));
         expect(controller.session, same(original));
       },
@@ -103,7 +107,7 @@ void main() {
       await build();
       send(1000);
       send(2000);
-      expect(controller.hasDirection, true);
+      expect(controller.hasRouteMatch, true);
       send(3000, north: 22);
       noGuidance();
       // Reject a timestamp in the future. It clears the displayed accuracy,
@@ -118,14 +122,14 @@ void main() {
       send(14000);
       noGuidance();
       send(15000);
-      expect(controller.hasDirection, true);
+      expect(controller.hasRouteMatch, true);
     },
   );
   test('P0-02 expiration and repeated stale callbacks cannot renew 15s/30s watchdog', () async {
     await build();
     send(1000);
     send(2000);
-    expect(controller.hasDirection, true);
+    expect(controller.hasRouteMatch, true);
     send(3000, north: 22);
     noGuidance();
 
@@ -160,7 +164,7 @@ void main() {
     send(61000);
     noGuidance();
     send(62000);
-    expect(controller.hasDirection, true);
+    expect(controller.hasRouteMatch, true);
     // A later genuine loss can refresh once again: the same watchdog budget
     // is not shared between two independently recovered walking sessions.
     send(63000, north: 22);

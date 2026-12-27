@@ -27,6 +27,8 @@ class _Stream extends gps.Services {
     double east = 0,
     int? sampled,
     double accuracy = 13,
+    double? course,
+    double speed = 1,
   }) {
     final receipt = Duration(seconds: second);
     final source = Duration(seconds: sampled ?? second);
@@ -36,7 +38,10 @@ class _Stream extends gps.Services {
       receivedAt: receipt,
       sampledAt: _epoch.add(source),
       ageSeconds: (receipt - source).inMilliseconds / 1000,
-      speed: 0,
+      course: course,
+      courseAccuracy: course == null ? null : 6,
+      speed: course == null ? 0 : speed,
+      speedAccuracy: course == null ? null : .1,
     );
   }
 
@@ -48,6 +53,8 @@ class _Stream extends gps.Services {
     double north = 0,
     double east = 0,
     double accuracy = 13,
+    double? course,
+    double speed = 1,
   }) {
     now = Duration(seconds: second);
     stream.add(
@@ -57,6 +64,8 @@ class _Stream extends gps.Services {
         north: north,
         east: east,
         accuracy: accuracy,
+        course: course,
+        speed: speed,
       ),
     );
   }
@@ -228,6 +237,12 @@ void main() {
         await t.pump();
         svc.observation(2);
         await t.pumpAndSettle();
+        expect(nav.hasRouteMatch, isTrue);
+        expect(nav.hasDirection, isFalse);
+        svc.observation(3, east: 1, course: 90);
+        await t.pumpAndSettle();
+        svc.observation(4, east: 2, course: 90);
+        await t.pumpAndSettle();
         expect(nav.hasDirection, isTrue);
         expect(voice.words.any((m) => m.contains('測試街')), isTrue);
         if (moved) {
@@ -235,17 +250,19 @@ void main() {
           // Establish 44m at a plausible walking pace; the G70 route bound
           // must not be bypassed merely to reproduce an old audio race.
           for (final east in [16.0, 36.0, 56.0]) {
-            svc.observation(2 + (sec++ - 2) * 7, east: east, accuracy: 3);
+            svc.observation(
+              2 + (sec++ - 2) * 7,
+              east: east,
+              accuracy: 3,
+              course: 90,
+              speed: east == 16 ? 2.8 : 20 / 7,
+            );
             await t.pumpAndSettle();
           }
           expect(nav.nextInstruction(), contains('44'));
         }
-        final more = find.bySemanticsLabel('更多操作');
-        await t.ensureVisible(more);
-        await t.tap(more);
-        await t.pumpAndSettle();
-        final repeat = find.widgetWithText(OutlinedButton, '重播下一步');
-        expect(t.widget<OutlinedButton>(repeat).onPressed, isNotNull);
+        final repeat = find.bySemanticsLabel('重聽下一步');
+        expect(repeat, findsOneWidget);
         final sent = List.of(voice.words), starts = voice.starts;
         final waiting = voice.hold = Completer<void>();
         await t.ensureVisible(repeat);
@@ -256,14 +273,14 @@ void main() {
         // No controller notification and no timer tick while native initialization
         // is outstanding. The last publishing check must still reject this cue.
         if (moved) {
-          svc.observation(30, east: 74, accuracy: 3);
+          svc.observation(30, east: 74, accuracy: 3, course: 90, speed: 18 / 7);
           await t.pump();
-          svc.observation(35, east: 89, accuracy: 3);
+          svc.observation(35, east: 89, accuracy: 3, course: 90, speed: 3);
           await t.pump();
           expect(nav.hasDirection, isTrue);
           expect(nav.progress!.nextDistance.round(), 11);
         } else {
-          svc.now = const Duration(seconds: 14);
+          svc.now = const Duration(seconds: 16);
           expect(nav.hasDirection, isFalse);
         }
         waiting.complete();
@@ -331,23 +348,26 @@ void main() {
       await t.pump();
       svc.observation(2);
       await t.pumpAndSettle();
+      expect(nav.hasRouteMatch, isTrue);
+      expect(nav.hasDirection, isFalse);
+      svc.observation(3, east: 1, course: 90);
+      await t.pumpAndSettle();
+      svc.observation(4, east: 2, course: 90);
+      await t.pumpAndSettle();
       expect(nav.hasDirection, isTrue);
       final heard = voice.words.where((m) => m.contains('測試街'));
       expect(heard, isNotEmpty);
       final before = heard.length;
       final calls = svc.calculations;
-      final more = find.bySemanticsLabel('更多操作');
-      await t.ensureVisible(more);
-      await t.tap(more);
-      await t.pumpAndSettle();
-      final repeat = find.widgetWithText(OutlinedButton, '重播下一步');
+      final repeat = find.bySemanticsLabel('重聽下一步');
+      expect(repeat, findsOneWidget);
       voice.delayNextStop = true;
       await t.ensureVisible(repeat);
       await t.tap(repeat);
       await t.pump();
       expect(voice.waiting, isNotNull);
       svc.routePending = Completer<WalkingRoute>();
-      for (final stamp in [3, 8, 13]) {
+      for (final stamp in [5, 10, 15]) {
         svc.observation(stamp, north: 18);
         await t.pump();
       }
@@ -392,10 +412,16 @@ void main() {
       expect(nav.hasDirection, isFalse);
       expect(heard.length, before);
       expect(card(), isNot(contains('測試街')));
-      svc.observation(14);
+      svc.observation(23);
       await t.pumpAndSettle();
       expect(heard.length, before);
-      svc.observation(15);
+      svc.observation(24);
+      await t.pumpAndSettle();
+      expect(nav.hasRouteMatch, isTrue);
+      expect(nav.hasDirection, isFalse);
+      svc.observation(25, east: 1, course: 90);
+      await t.pumpAndSettle();
+      svc.observation(26, east: 2, course: 90);
       await t.pumpAndSettle();
       expect(nav.hasDirection, isTrue);
       expect(card(), contains('測試街'));
@@ -559,6 +585,12 @@ void main() {
         expect(cues(), isEmpty);
         svc.observation(2);
         await t.pumpAndSettle();
+        expect(nav.hasRouteMatch, isTrue);
+        expect(nav.hasDirection, isFalse);
+        svc.observation(3, east: 1, course: 90);
+        await t.pumpAndSettle();
+        svc.observation(4, east: 2, course: 90);
+        await t.pumpAndSettle();
         expect(nav.hasDirection, isTrue);
         expect(card(), contains('測試街'));
         if (!reader || announce) {
@@ -585,26 +617,26 @@ void main() {
         }
         await captureG15(t, 'g68-$label-verified');
         final before = cues().length;
-        svc.observation(3, north: 18);
+        svc.observation(5, north: 18);
         await t.pumpAndSettle();
         expect(nav.hasDirection, isFalse);
         expect(card(), isNot(contains('測試街')));
         expect(status(), contains('13'));
         expect(cameraOpens, 1);
         expect(camera.disposed, 0);
-        final more = find.bySemanticsLabel(en ? 'More actions' : '更多操作');
-        await t.ensureVisible(more);
-        await t.tap(more);
-        await t.pumpAndSettle();
-        final repeat = find.widgetWithText(
-          OutlinedButton,
-          appText('重播下一步', lang),
+        final repeat = find.bySemanticsLabel(
+          en ? 'Repeat current status' : '重聽目前狀態',
         );
-        expect(t.widget<OutlinedButton>(repeat).onPressed, isNull);
-        Navigator.pop(t.element(repeat));
+        expect(repeat, findsOneWidget);
+        await t.tap(repeat);
         await t.pumpAndSettle();
+        expect(
+          cues().length,
+          before,
+          reason: 'Status repeat cannot speak stale movement.',
+        );
         await captureG15(t, 'g68-$label-road-mismatch');
-        svc.now = const Duration(seconds: 15);
+        svc.now = const Duration(seconds: 17);
         await t.pump(const Duration(seconds: 12));
         await t.pump();
         expect(
@@ -619,15 +651,21 @@ void main() {
         expect(nav.hasDirection, isFalse);
         expect(cues().length, before);
         final calculations = svc.calculations;
-        svc.observation(16);
+        svc.observation(18);
         await t.pump();
-        svc.observation(17, sampled: 16);
+        svc.observation(19, sampled: 18);
         await t.pumpAndSettle();
         expect(nav.hasDirection, isFalse);
         expect(cues().length, before);
-        svc.observation(18);
+        svc.observation(20);
         await t.pump();
-        svc.observation(19);
+        svc.observation(21);
+        await t.pumpAndSettle();
+        expect(nav.hasRouteMatch, isTrue);
+        expect(nav.hasDirection, isFalse);
+        svc.observation(22, east: 1, course: 90);
+        await t.pumpAndSettle();
+        svc.observation(23, east: 2, course: 90);
         await t.pumpAndSettle();
         expect(nav.hasDirection, isTrue);
         expect(card(), contains('測試街'));

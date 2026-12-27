@@ -7,7 +7,6 @@ import 'package:pathguide/vision/detection.dart';
 import 'package:pathguide/vision/vision_source.dart';
 
 import 'support/g68_direction_fixture.dart';
-import 'support/h5_runtime_controls.dart';
 
 import 'navigation_test.dart' as fixture;
 import 'recognition_session_test.dart' as vision;
@@ -24,10 +23,17 @@ void main() {
       location: services,
       store: fixture.MemoryStore(),
       clock: () => services.now,
+      wallClock: () => syntheticNavigationWall(services),
     );
     await nav.select(fixture.place());
     await nav.start();
-    confirmSyntheticDirection(services, nav);
+    confirmSyntheticDirection(
+      services,
+      nav,
+      course: 90,
+      firstEast: 1,
+      secondEast: 2,
+    );
     final speaker = fixture.RecordingNavigationSpeaker();
     final settings = AppSettings.memory();
     await settings.setObjectSpeech(false);
@@ -91,7 +97,7 @@ void main() {
       findsOneWidget,
     );
     await captureG15(tester, 'u2-outdoor-expired');
-    await h5Repeat(tester, '重播下一步');
+    await repeatVerifiedNavigation(tester);
     expect(speaker.words.last, contains('距離下一步'));
     await tester.runAsync(() async {
       await nav.pause();

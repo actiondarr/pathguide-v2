@@ -17,6 +17,7 @@ import 'package:pathguide/route_memory/route_package.dart';
 import 'package:pathguide/route_memory/route_audio_note_dialog.dart';
 import 'package:pathguide/settings/app_settings.dart';
 import 'package:pathguide/tts/announcer.dart';
+import 'package:pathguide/tts/flutter_tts_speaker.dart';
 import 'package:pathguide/ui/app_shell.dart';
 import 'package:pathguide/vision/detection.dart';
 import 'package:pathguide/vision/vision_source.dart';
@@ -877,25 +878,49 @@ void main() {
             findsNothing,
           );
         }
-        Future<void> go(int second, int x, int y, double course) async {
+        Future<void> go(
+          int second,
+          int x,
+          int y,
+          double? course, {
+          double speed = 2,
+        }) async {
           time = second;
-          location.events.add(fix(second, x, y, course: course));
+          location.events.add(
+            fix(
+              second,
+              x,
+              y,
+              course: course,
+              courseAccuracy: course == null ? null : 6,
+              speed: course == null ? 0 : speed,
+            ),
+          );
           await t.pumpAndSettle();
         }
 
-        await go(1, 0, 0, 90);
+        await go(1, 0, 0, null);
+        await go(3, 4, 0, 90);
         await go(5, 8, 0, 90);
-        await go(11, 22, 0, 90);
+        await go(8, 15, 0, 90, speed: 7 / 3);
+        await go(11, 22, 0, 90, speed: 7 / 3);
         await h5OpenAndClose(t);
-        Future<void> repeat() => h5Repeat(t, '重聽下一步');
+        Future<void> repeat({bool status = false}) =>
+            h5Repeat(t, status ? '重聽目前狀態' : '重聽下一步');
         await repeat();
         await t.pumpAndSettle();
         expect(speech.spoken.last, contains('米後左轉'));
         await go(17, 30, 5, 0);
+        // A new leg needs an additional independently measured northward
+        // course, not merely the prior route match.
+        await go(19, 30, 9, 0);
+        final beforeDetail = speech.spoken.length;
         await repeat();
         await t.pumpAndSettle();
-        expect(speech.spoken.last, isNot(contains('左轉')));
-        expect(speech.spoken.last, contains('已錄路線剩餘約'));
+        final detailWords = speech.spoken.skip(beforeDetail).toList();
+        debugPrint('G72 replay repeat detail: $detailWords');
+        expect(detailWords.where((w) => w.contains('左轉')), isEmpty);
+        expect(detailWords.any((w) => w.contains('已錄路線剩餘約')), isTrue);
         await t.tap(find.byTooltip('更多操作'));
         await t.pumpAndSettle();
         final concise = find.text('精簡導航');
@@ -912,7 +937,9 @@ void main() {
         expect(settings.navigationDetail, NavigationDetail.concise);
         expect(starts, 1);
         time = 27;
-        await repeat();
+        // Tick expiry before choosing the direct status action.
+        await t.pump(const Duration(seconds: 1));
+        await repeat(status: true);
         await t.pumpAndSettle();
         expect(speech.spoken.last, contains('定位暫時不足'));
         if (authorized) {
@@ -1178,10 +1205,19 @@ void main() {
         int y, {
         double? course,
         double accuracy = 3,
+        double speed = 2,
       }) async {
         seconds = time;
         location.events.add(
-          fix(time, x, y, course: course, accuracy: accuracy),
+          fix(
+            time,
+            x,
+            y,
+            course: course,
+            courseAccuracy: course == null ? null : 6,
+            speed: course == null ? 0 : speed,
+            accuracy: accuracy,
+          ),
         );
         await t.pump();
       }
@@ -1189,7 +1225,8 @@ void main() {
       await go(1, 22, 0);
       expect(find.textContaining('未喺錄製起點'), findsOneWidget);
       await go(2, 0, 0);
-      await go(5, 8, 0, course: 90);
+      await go(3, 2, 0, course: 90);
+      await go(5, 8, 0, course: 90, speed: 3);
       expect(find.text('入口旁有長椅'), findsOneWidget);
       expect(speech.spoken.last, contains('文字、錄音'));
       await t.tap(find.text('播放錄音備註'));
@@ -1199,7 +1236,8 @@ void main() {
       expect(messages.last.method, 'cancel');
       expect(find.text('入口旁有長椅'), findsNothing);
       expect(find.textContaining('定位暫時不足'), findsOneWidget);
-      await go(11, 22, 0, course: 90);
+      await go(10, 19, 0, course: 90, speed: 2.75);
+      await go(11, 22, 0, course: 90, speed: 3);
       expect(find.textContaining('米後左轉'), findsOneWidget);
       await go(17, 30, 5, course: 0);
       await go(23, 30, 19, course: 0);
@@ -1298,4 +1336,147 @@ void main() {
     },
     variant: TargetPlatformVariant({TargetPlatform.iOS}),
   );
+
+  for (final scenario in ['latest', 'expired', 'refused', 'refusedAlways']) {
+    testWidgets(
+      'G72 recorded route native preparation turn identity $scenario',
+      (t) async {
+        final location = TestLocation();
+        final store = TestStore()..writes = 1;
+        final snapshot = await store.save('fixed-g72', '實錄左轉路線', cornerRoute());
+        final settings = AppSettings.memory();
+        await settings.setNavigationRecognition(false);
+        var time = 0, delayNext = false, rejectNext = false;
+        Completer<void>? delay;
+        final words = <String>[], refused = <String>[];
+        final bus =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        final channel = const MethodChannel('flutter_tts');
+        bus.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'setSharedInstance' && delayNext) {
+            delayNext = false;
+            await (delay = Completer<void>()).future;
+          }
+          if (call.method == 'getLanguages') return ['zh-HK', 'en-US'];
+          if (call.method == 'speak') {
+            final text = call.arguments as String;
+            if ((rejectNext || scenario == 'refusedAlways') &&
+                text.contains('米後左轉')) {
+              rejectNext = false;
+              refused.add(text);
+              return 0;
+            }
+            words.add(text);
+            scheduleMicrotask(
+              () => bus.handlePlatformMessage(
+                channel.name,
+                const StandardMethodCodec().encodeMethodCall(
+                  const MethodCall('speak.onComplete'),
+                ),
+                (_) {},
+              ),
+            );
+          }
+          return 1;
+        });
+        addTearDown(() => bus.setMockMethodCallHandler(channel, null));
+        await t.pumpWidget(
+          MaterialApp(
+            home: OutdoorReplayPage(
+              snapshot: snapshot,
+              settings: settings,
+              location: location,
+              speaker: FlutterTtsSpeaker(),
+              clock: () => elapsed(time),
+              wallClock: () => at(time),
+              startImmediately: true,
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        Future<void> go(
+          int stamp,
+          int x, {
+          double? course,
+          double speed = 2,
+        }) async {
+          time = stamp;
+          location.events.add(
+            fix(
+              stamp,
+              x,
+              0,
+              course: course,
+              courseAccuracy: course == null ? null : 6,
+              speed: course == null ? 0 : speed,
+            ),
+          );
+          await t.pumpAndSettle();
+        }
+
+        await go(1, 0);
+        await go(3, 4, course: 90);
+        await go(5, 8, course: 90);
+        await go(7, 11, course: 90, speed: 1.5);
+        final base = words.length;
+        delayNext = !scenario.startsWith('refused');
+        rejectNext = scenario == 'refused';
+        await go(8, 13, course: 90);
+        if (scenario.startsWith('refused')) {
+          expect(refused.single, contains('17 米後左轉'));
+          await go(9, 14, course: 90, speed: 1);
+        } else {
+          expect(
+            delay,
+            isNotNull,
+            reason: 'Real native audio command must be awaiting',
+          );
+          if (scenario == 'expired') {
+            time = 21;
+            await t.pump(const Duration(seconds: 1));
+            delay!.complete();
+            await t.pumpAndSettle();
+            expect(words.skip(base).where((w) => w.contains('米後左轉')), isEmpty);
+            await go(22, 14, course: 90, speed: 1);
+            await go(23, 15, course: 90, speed: 1);
+          } else {
+            await go(9, 14, course: 90, speed: 1);
+            delay!.complete();
+            await t.pumpAndSettle();
+          }
+        }
+        final turns = words
+            .skip(base)
+            .where((w) => w.contains('米後左轉'))
+            .toList();
+        debugPrint(
+          'G72 replay actual $scenario turns=$turns rejected=$refused',
+        );
+        if (scenario == 'refusedAlways') {
+          expect(turns, isEmpty);
+          expect(refused, hasLength(2));
+          expect(refused.last, contains('16 米後左轉'));
+          await go(10, 15, course: 90, speed: 1);
+          expect(refused, hasLength(2), reason: 'No unbounded retries');
+        } else {
+          expect(turns, hasLength(1));
+          expect(
+            turns.single,
+            contains(scenario == 'expired' ? '15 米後左轉' : '16 米後左轉'),
+          );
+        }
+        await go(24, 16, course: 90, speed: 1);
+        await go(25, 17, course: 90, speed: 1);
+        expect(
+          words.skip(base).where((w) => w.contains('米後左轉')),
+          hasLength(scenario == 'refusedAlways' ? 0 : 1),
+        );
+        if (scenario == 'refusedAlways') expect(refused, hasLength(2));
+        await t.pumpWidget(const SizedBox());
+        await t.pumpAndSettle();
+        await location.events.close();
+      },
+      variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+    );
+  }
 }

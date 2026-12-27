@@ -179,6 +179,31 @@ class _Harness {
     await t.pumpAndSettle();
   }
 
+  Future<void> travel(
+    double x, {
+    double? course,
+    int sec = 1,
+    double accuracy = 3,
+    double speed = 1,
+  }) async {
+    service.now += Duration(seconds: sec);
+    service.stream.add(
+      LocationFix(
+        coordinate: gps.point(x),
+        accuracy: accuracy,
+        ageSeconds: 0,
+        sampledAt: _epoch.add(service.now),
+        receivedAt: service.now,
+        course: course,
+        courseAccuracy: course == null ? null : 6,
+        speed: course == null ? null : speed,
+        speedAccuracy: course == null ? null : .1,
+      ),
+    );
+    await t.pump();
+    await t.pumpAndSettle();
+  }
+
   Future<void> close() async {
     if (nativeDelay case final gate? when !gate.isCompleted) gate.complete();
     await t.pumpWidget(const SizedBox());
@@ -202,6 +227,8 @@ void main() {
         await h.open(methodChannelVoice: true);
         await h.fix(0);
         await h.fix(0);
+        expect(h.nav.hasRouteMatch, isTrue);
+        expect(h.nav.hasDirection, isFalse);
         final base = h.words.length;
         final cancelled = <String>[];
         for (int x = 1; x <= 99; x++) {
@@ -209,19 +236,19 @@ void main() {
             h.delayNextRate = delayStage == 'rate';
             h.delayNextAudio = delayStage == 'audio';
           }
-          await h.fix(x.toDouble());
+          await h.travel(x.toDouble(), course: 90);
           if (x == 51 || x == 87) {
             final pending = h.nativeDelay!;
             expect(pending.isCompleted, isFalse);
             final n = h.words.length;
-            await h.fix((x - 3).toDouble());
+            await h.travel((x - 3).toDouble(), course: 270, sec: 2, speed: 1.5);
             pending.complete();
             await t.pumpAndSettle();
             cancelled.addAll(
               h.words.skip(n).where((s) => s.contains('左轉進入測試路')),
             );
             for (int m = x - 2; m <= x; m++) {
-              await h.fix(m.toDouble());
+              await h.travel(m.toDouble(), course: 90);
             }
           }
         }
@@ -237,8 +264,8 @@ void main() {
         expect(card, contains('1 米'));
         expect(cancelled, isEmpty);
         expect(turns, hasLength(2));
-        expect(turns.first, matches(RegExp(r'(48|49|50) 米')));
-        expect(turns.last, matches(RegExp(r'(12|13|14|15) 米')));
+        expect(turns.first, contains('49 米'));
+        expect(turns.last, contains('13 米'));
       },
     );
   }
@@ -256,6 +283,8 @@ void main() {
         await h.open(methodChannelVoice: true);
         await h.fix(0);
         await h.fix(0);
+        expect(h.nav.hasRouteMatch, isTrue);
+        expect(h.nav.hasDirection, isFalse);
         for (int x = 1; x <= 99; x++) {
           if (x == 51 || x == 87) {
             // For VoiceOver delay the command owning the shared output before
@@ -263,12 +292,13 @@ void main() {
             h.delayNextStop = reader;
             h.delayNextRate = !reader;
           }
-          await h.fix(x.toDouble());
+          await h.travel(x.toDouble(), course: 90);
           if (x == 51 || x == 87) {
             final wait = h.nativeDelay!;
             expect(wait.isCompleted, isFalse);
-            for (int m = x - 3; m <= x + 1; m++) {
-              await h.fix(m.toDouble());
+            await h.travel((x - 3).toDouble(), course: 270, sec: 2, speed: 1.5);
+            for (int m = x - 2; m <= x + 1; m++) {
+              await h.travel(m.toDouble(), course: 90);
             }
             wait.complete();
             await t.pumpAndSettle();
@@ -281,8 +311,8 @@ void main() {
         final chosen = reader ? ax : tts;
         expect(reader ? tts : ax, isEmpty);
         expect(chosen, hasLength(2));
-        expect(chosen.first, matches(RegExp(r'(48|49) 米')));
-        expect(chosen.last, matches(RegExp(r'(12|13) 米')));
+        expect(chosen.first, contains(reader ? '48 米' : '49 米'));
+        expect(chosen.last, contains(reader ? '12 米' : '13 米'));
       },
     );
   }
@@ -299,9 +329,11 @@ void main() {
         await h.open(methodChannelVoice: true);
         await h.fix(0);
         await h.fix(0);
+        expect(h.nav.hasRouteMatch, isTrue);
+        expect(h.nav.hasDirection, isFalse);
         h.rejectTurns = reject;
         for (int x = 1; x <= 99; x++) {
-          await h.fix(x.toDouble());
+          await h.travel(x.toDouble(), course: 90);
         }
         final good = h.words.where((s) => s.contains('左轉進入測試路')).toList();
         debugPrint(
@@ -332,12 +364,14 @@ void main() {
       await h.open(methodChannelVoice: true);
       await h.fix(0);
       await h.fix(0);
+      expect(h.nav.hasRouteMatch, isTrue);
+      expect(h.nav.hasDirection, isFalse);
       for (int x = 1; x <= 50; x++) {
-        await h.fix(x.toDouble());
+        await h.travel(x.toDouble(), course: 90);
       }
       final base = h.words.length;
       h.delayNextAudio = true;
-      await h.fix(51);
+      await h.travel(51, course: 90);
       final held = h.nativeDelay!;
       expect(held.isCompleted, isFalse);
       if (interrupt == 'permission') {
@@ -387,11 +421,13 @@ void main() {
       await h.open(methodChannelVoice: true);
       await h.fix(0);
       await h.fix(0);
+      expect(h.nav.hasRouteMatch, isTrue);
+      expect(h.nav.hasDirection, isFalse);
       for (int x = 1; x <= 50; x++) {
-        await h.fix(x.toDouble());
+        await h.travel(x.toDouble(), course: 90);
       }
       h.delayNextAudio = true;
-      await h.fix(51);
+      await h.travel(51, course: 90);
       final held = h.nativeDelay!;
       final base = h.words.length;
       h.service.now += const Duration(seconds: 11);
@@ -401,8 +437,11 @@ void main() {
       expect(h.words.skip(base).where((w) => w.contains('左轉進入測試路')), isEmpty);
       await h.fix(52);
       await h.fix(52);
-      await h.fix(53);
-      await h.fix(54);
+      expect(h.nav.hasRouteMatch, isTrue);
+      expect(h.nav.hasDirection, isFalse);
+      await h.travel(53, course: 90);
+      expect(h.nav.hasDirection, isFalse);
+      await h.travel(54, course: 90);
       expect(h.nav.hasDirection, isTrue);
       final turns = h.words
           .skip(base)
@@ -413,7 +452,7 @@ void main() {
       );
       await h.close();
       expect(turns, hasLength(1));
-      expect(turns.single, isNot(contains('49 米')));
+      expect(turns.single, contains('46 米'));
     },
   );
 }

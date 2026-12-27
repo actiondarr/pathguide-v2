@@ -58,6 +58,7 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 
 import 'navigation_controller.dart';
+import 'navigation_presentation.dart';
 import 'navigation_models.dart';
 import 'navigation_help.dart';
 import 'navigation_services.dart';
@@ -92,16 +93,24 @@ enum _TurnOutputState {
   failed,
 }
 
+typedef _TurnIdentity = ({
+  NavigationSession session,
+  int step,
+  int? run,
+  bool near,
+  AppLanguage language,
+});
+
 class _AutomaticTurnOutput {
-  _AutomaticTurnOutput(this.resolve, {this.failureRetries = 0});
+  _AutomaticTurnOutput(
+    this.resolve, {
+    required this.identity,
+    this.failureRetries = 0,
+  });
+  final _TurnIdentity identity;
   final int failureRetries;
   var state = _TurnOutputState.eligible;
   bool get sent => _submitted != null;
-  _AutomaticTurnOutput freshAttempt({bool afterFailure = false}) =>
-      _AutomaticTurnOutput(
-        resolve,
-        failureRetries: failureRetries + (afterFailure ? 1 : 0),
-      );
   final _VerifiedOutdoorCue? Function() resolve;
   _VerifiedOutdoorCue? _submitted;
   String prefix = '';
@@ -182,7 +191,7 @@ class NavigationPage extends StatefulWidget {
   final VoidCallback? onBack, onRecordedRoutes, onFinished;
   final Future<OutdoorRouteStore> Function()? openOutdoorStore;
   final Future<MallPlan?> Function()? chooseIndoor;
-  final void Function(MallPlan?, bool recognize)? onIndoor;
+  final FutureOr<void> Function(MallPlan?, bool recognize)? onIndoor;
   final AppSettings settings;
   final NavigationController? controller;
   final Future<MallStore> Function()? openMallStore;
@@ -227,6 +236,7 @@ class _NavigationPageState extends State<NavigationPage>
   bool _previouslySelected = false;
   final _resultFocus = FocusNode(debugLabel: 'Destination search results');
   final _resultHeading = GlobalKey();
+  final _currentGuideCard = GlobalKey();
   bool _submittedSearch = false;
   void _focusSearchResult(int ticket) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -273,14 +283,15 @@ class _NavigationPageState extends State<NavigationPage>
   bool Function()? _navigationOutputCurrent;
   bool Function()? _locationCueCurrent;
   _AutomaticTurnOutput? _pendingAutomaticTurn, _submittedNativeTurn;
+  final _submittedTurnIdentities = <_TurnIdentity>{};
   // Only retained on an explicitly withdrawn, not-yet-delivered offer.
   // Keep its proof supplier, never its old text or a permission to move.
   ({_AutomaticTurnOutput prior, LocationFix? failedFix})? _retryableTurn;
   bool get _canRepeatCue =>
       !_blocked &&
       !_stationaryScene &&
-      _nav.hasDirection &&
-      (_nav.state != NavigationState.nearby || _nav.canConfirmEntrance);
+      (_nav.isNearDestination ||
+          _nav.state == NavigationState.navigating && _nav.hasDirection);
   bool _foreground = true, _listening = false;
   bool _confirmingEnd = false;
   MallPlan? _indoor;
@@ -471,7 +482,7 @@ class _NavigationPageState extends State<NavigationPage>
       _arrivalRetry &&
       !_blocked &&
       !_pickingArrival &&
-      _nav.canConfirmEntrance &&
+      _nav.canCheckRecordedEntrance &&
       _target == null &&
       _via == null;
 
@@ -517,7 +528,7 @@ class _NavigationPageState extends State<NavigationPage>
       _target == null &&
       _via == null &&
       _indoor == null &&
-      _nav.canConfirmEntrance &&
+      _nav.canCheckRecordedEntrance &&
       identical(_arrivalSession, _nav.session) &&
       (_nav.progress?.remaining ?? double.infinity) <=
           _nav.rules.linkedEntranceRadius &&
@@ -544,7 +555,7 @@ class _NavigationPageState extends State<NavigationPage>
       _arrivalNotified = false;
     }
     if (session == null ||
-        !_nav.canConfirmEntrance ||
+        !_nav.canCheckRecordedEntrance ||
         _blocked ||
         _target != null ||
         _via != null ||
@@ -878,7 +889,7 @@ class _NavigationPageState extends State<NavigationPage>
         !identical(_target, target) ||
         !identical(_gate, gate) ||
         ModalRoute.of(context)?.isCurrent != true ||
-        (!manual && !_nav.canConfirmEntrance)) {
+        (!manual && !_nav.canCheckRecordedEntranceAt(gate.coordinate))) {
       return;
     }
     final paired = _selectedArrival;
@@ -938,6 +949,18 @@ class _NavigationPageState extends State<NavigationPage>
         );
         throw const FormatException();
       }
+      // A frozen outdoor proof must remain current until both live camera
+      // observations have independently verified the specified entrance.
+      // The intentional pause releases GPS; it cannot renew the proof.
+      bool entryProofCurrent() =>
+          mounted &&
+          _foreground &&
+          ticket == _searchTicket &&
+          identical(destination, _nav.destination) &&
+          identical(outdoorSession, _nav.session) &&
+          _nav.state == NavigationState.paused &&
+          (paired?.stillCurrent ?? true) &&
+          (proof == null || _gateSamplesValid(gate, proof));
       final camera = _walkingCamera;
       camera?.removeListener(_cameraState);
       _walkingCamera = null;
@@ -949,6 +972,7 @@ class _NavigationPageState extends State<NavigationPage>
             store: store,
             saved: saved,
             arrivalCatalogGeneration: paired?.catalogGeneration,
+            entranceProofCurrent: proof == null ? null : entryProofCurrent,
             startId: gate.startId,
             shopId: target.shop.id,
             sharedCamera: camera,
@@ -1238,15 +1262,18 @@ class _NavigationPageState extends State<NavigationPage>
     }
     widget.onTaskChanged?.call(_nav.hasTask);
     if (!_blocked &&
-        _nav.canConfirmEntrance &&
+        _nav.canCheckRecordedEntrance &&
         _target != null &&
         _gate != null) {
       unawaited(_checkGate(_target!, _gate!));
     }
     _syncRecognition();
     if (_lastAnnouncement != _nav.announcementId) {
-      // A new controller receipt can supersede the entire old route/phase.
-      _retryableTurn = null;
+      // A new controller receipt withdraws the old *words*, not a pending
+      // turn's eligibility. Facing loss may publish a new stop receipt on
+      // the same matched leg. Retain only the unsubmitted maneuver identity.
+      _discardOutdatedRetry();
+      _discardOutdatedSubmittedTurns();
       _pendingAutomaticTurn?.end(_TurnOutputState.superseded);
       _lastAnnouncement = _nav.announcementId;
       final text = _nav.announcement;
@@ -1258,31 +1285,25 @@ class _NavigationPageState extends State<NavigationPage>
         _pendingStartSpeech = null;
         unawaited(_voiceOutput.stopOwned(SpeechChannel.navigation));
       } else if (!_blocked) {
-        final arrival = _nav.canConfirmEntrance;
+        final arrival = _nav.isNearDestination;
         final guiding = _nav.hasDirection;
         final session = _nav.session;
         final receipt = _lastAnnouncement;
         final inGuide = _nav.hasTask;
-        final hold = _nav.holdTextFor(AppLanguage.chinese);
+        final view = _presentation;
         final holdReason = _nav.holdReason;
-        // The user has selected a destination, even while movement is unsafe.
-        // Confirm that identity once without granting permission to move.
-        final checkingPosition =
-            !guiding &&
-            inGuide &&
-            session != null &&
-            hold == text &&
-            _nav.state == NavigationState.locationPoor;
+        final lang = widget.settings.language;
+        final checkingPosition = inGuide && !guiding && !arrival;
         bool sameReceipt() =>
             identical(session, _nav.session) && receipt == _nav.announcementId;
-        final translated = hold == text
-            ? _nav.holdTextFor(widget.settings.language) ?? text
+        final translated = checkingPosition
+            ? _statusMessage(view)
             : guiding && _nav.nextInstruction() == text
-            ? _nav.nextInstruction(language: widget.settings.language)
+            ? _nav.nextInstruction(language: lang)
             : guiding && _nav.progress?.turnPrompt == text
-            ? _nav.progress?.turnPromptFor(widget.settings.language) ?? text
+            ? _nav.progress?.turnPromptFor(lang) ?? text
             : text;
-        final cue = guiding ? _verifiedCue : null;
+        final cue = guiding || arrival ? _verifiedCue : null;
         final automaticTurn =
             cue != null &&
                 !arrival &&
@@ -1291,50 +1312,103 @@ class _NavigationPageState extends State<NavigationPage>
                 _nav.progress?.turnPromptFor(cue.language) == cue.displayed
             ? _pendingTurnFor(cue)
             : null;
+        final alreadySubmitted =
+            automaticTurn != null &&
+            _submittedTurnIdentities.contains(automaticTurn.identity);
         // A cached speaker request cannot use the current permission to speak
         // words derived from an older position, step or mall catalogue.
-        unawaited(
-          _say(
-            arrival ? _entrancePrompt(translated) : translated,
-            startCue: guiding || checkingPosition,
-            automaticTurn: automaticTurn,
-            proof: guiding
-                ? () =>
-                      automaticTurn?.current ??
-                      (cue != null && sameReceipt() && _verifiedCue == cue)
-                : checkingPosition
-                ? () =>
-                      sameReceipt() &&
-                      _nav.hasTask &&
-                      _nav.state == NavigationState.locationPoor &&
-                      !_nav.hasDirection &&
-                      holdReason == _nav.holdReason
-                : null,
-            visibleLiveCue: inGuide,
-          ),
-        );
-      }
-    } else if (_retryableTurn case final retry? when !_blocked) {
-      final cue = retry.prior.resolve();
-      if (cue != null &&
-          (retry.failedFix == null || _hasNewTurnFix(retry.failedFix!))) {
-        _retryableTurn = null;
-        final turn = retry.prior.freshAttempt(
-          afterFailure: retry.failedFix != null,
-        );
-        unawaited(
-          _say(
-            cue.displayed,
-            startCue: true,
-            proof: () => turn.current,
-            automaticTurn: turn,
-            visibleLiveCue: true,
-          ),
-        );
+        if (!alreadySubmitted) {
+          unawaited(
+            _say(
+              arrival ? _entrancePrompt() : translated,
+              startCue: guiding || checkingPosition || arrival,
+              priority: checkingPosition
+                  ? NavigationSpeechPriority.safety
+                  : NavigationSpeechPriority.maneuver,
+              automaticTurn: automaticTurn,
+              proof: guiding || arrival
+                  ? () =>
+                        automaticTurn?.current ??
+                        (cue != null && sameReceipt() && _verifiedCue == cue)
+                  : checkingPosition
+                  ? () =>
+                        sameReceipt() &&
+                        _nav.hasTask &&
+                        view.phase == _presentation.phase &&
+                        !_nav.hasDirection &&
+                        !_nav.isNearDestination &&
+                        lang == widget.settings.language &&
+                        holdReason == _nav.holdReason &&
+                        _statusMessage(_presentation) == translated
+                  : null,
+              visibleLiveCue: inGuide,
+            ),
+          );
+        }
       }
     }
+    _tryPendingTurn();
     _updateArrivalOffer();
     setState(() {});
+  }
+
+  void _discardOutdatedSubmittedTurns() {
+    _submittedTurnIdentities.removeWhere(
+      (identity) =>
+          !identical(identity.session, _nav.session) ||
+          identity.step != _nav.progress?.stepIndex ||
+          identity.run != _nav.progress?.confirmedRun ||
+          identity.language != widget.settings.language,
+    );
+  }
+
+  void _discardOutdatedRetry() {
+    final retry = _retryableTurn;
+    if (retry == null) return;
+    final id = retry.prior.identity, progress = _nav.progress;
+    if (!identical(id.session, _nav.session) ||
+        progress == null ||
+        id.step != progress.stepIndex ||
+        id.run != progress.confirmedRun ||
+        id.language != widget.settings.language ||
+        (!id.near && progress.nextDistance <= _nav.rules.nearNotice)) {
+      _retryableTurn = null;
+    }
+  }
+
+  void _tryPendingTurn() {
+    _discardOutdatedRetry();
+    final retry = _retryableTurn, cue = _verifiedCue, progress = _nav.progress;
+    if (_blocked ||
+        retry == null ||
+        _submittedTurnIdentities.contains(retry.prior.identity) ||
+        cue == null ||
+        cue.arrival ||
+        progress == null ||
+        (progress.nextDistance <= _nav.rules.nearNotice) !=
+            retry.prior.identity.near ||
+        progress.turnPromptFor(cue.language) != cue.displayed ||
+        !_voiceOutput.canSpeakNavigation(NavigationSpeechPriority.maneuver) ||
+        (retry.failedFix != null && !_hasNewTurnFix(retry.failedFix!))) {
+      return;
+    }
+    _retryableTurn = null;
+    // A fresh verified cue owns a new receipt, no reuse of the old phrase.
+    final turn = _pendingTurnFor(
+      cue,
+      failureRetries:
+          retry.prior.failureRetries + (retry.failedFix != null ? 1 : 0),
+    );
+    unawaited(
+      _say(
+        cue.displayed,
+        startCue: true,
+        proof: () => turn.current,
+        automaticTurn: turn,
+        priority: NavigationSpeechPriority.maneuver,
+        visibleLiveCue: true,
+      ),
+    );
   }
 
   // An object rebuilt from the same native sample is not a new opportunity.
@@ -1350,6 +1424,9 @@ class _NavigationPageState extends State<NavigationPage>
 
   Future<void> _stop() async {
     _retryableTurn = null;
+    if (!_nav.hasTask || _nav.state == NavigationState.paused) {
+      _submittedTurnIdentities.clear();
+    }
     _pendingAutomaticTurn?.end(_TurnOutputState.cancelled);
     ++_outputGeneration;
     _locationCueCurrent = null;
@@ -1365,8 +1442,14 @@ class _NavigationPageState extends State<NavigationPage>
     bool Function()? proof,
     bool visibleLiveCue = false,
     _AutomaticTurnOutput? automaticTurn,
+    NavigationSpeechPriority priority = NavigationSpeechPriority.request,
   }) async {
-    if (!mounted || _blocked || proof?.call() == false) return;
+    if (!mounted ||
+        _blocked ||
+        proof?.call() == false ||
+        !_voiceOutput.canSpeakNavigation(priority)) {
+      return;
+    }
     // Without announcement support the visible guidance is a live region.
     // Do not also queue an unsupported system announcement (or parallel TTS).
     final useLiveRegion = visibleLiveCue && context.needsLiveRegion;
@@ -1411,11 +1494,16 @@ class _NavigationPageState extends State<NavigationPage>
     if (!identical(_pendingAutomaticTurn, automaticTurn)) {
       _pendingAutomaticTurn?.end(_TurnOutputState.superseded);
     }
-    // Manual speech (for example replay) replaces a waiting automatic action.
-    _retryableTurn = null;
+    // A new authorized automatic cue supersedes a pending offer. An
+    // intervening stop/status announcement must not erase eligibility.
+    if (automaticTurn != null) _retryableTurn = null;
     _pendingAutomaticTurn = automaticTurn;
     if (automaticTurn != null) automaticTurn.state = _TurnOutputState.pending;
-    await _voiceOutput.speakNavigation(text, isCurrent: current);
+    await _voiceOutput.speakNavigation(
+      text,
+      isCurrent: current,
+      priority: priority,
+    );
     // Native setup may give up on expired evidence between controller ticks.
     // Keep the offer eligible, but never carry the old words across that wait.
     if (mounted &&
@@ -1455,6 +1543,9 @@ class _NavigationPageState extends State<NavigationPage>
         (!start || (identical(trip, _nav.destination) && _nav.hasTask));
     void submitted(bool voiceOver, String actualText) {
       automaticTurn?.submitted();
+      if (automaticTurn != null && automaticTurn.sent) {
+        _submittedTurnIdentities.add(automaticTurn.identity);
+      }
       if (!voiceOver) _submittedNativeTurn = automaticTurn;
       if (start) _announcedTrip = trip;
       _feedback.submitted(actualText, voiceOver: voiceOver);
@@ -1476,7 +1567,7 @@ class _NavigationPageState extends State<NavigationPage>
     if (!start) text = context.tr(text);
     try {
       if (MediaQuery.accessibleNavigationOf(context)) {
-        if (!current()) return;
+        if (context.needsLiveRegion || !current()) return;
         final latest = latestWords();
         if (latest == null || !current()) return;
         _voiceOutput.protectScreenReaderCue(latest);
@@ -1525,6 +1616,9 @@ class _NavigationPageState extends State<NavigationPage>
       if (automaticTurn != null &&
           identical(_pendingAutomaticTurn, automaticTurn)) {
         automaticTurn.end(_TurnOutputState.failed);
+        if (error is TtsSubmissionRejected) {
+          _submittedTurnIdentities.remove(automaticTurn.identity);
+        }
         // A definite native refusal or setup failure may retry once, on fresh
         // evidence. An ambiguous error after submission must not double-speak.
         if (automaticTurn.failureRetries == 0 &&
@@ -1676,32 +1770,104 @@ class _NavigationPageState extends State<NavigationPage>
     return result;
   }
 
-  String _entrancePrompt(String fallback) {
+  String _entrancePrompt() {
     if (_currentArrival case final offer?) return _arrivalWords(offer);
     if (_target != null) {
       return _text(
-        '接近入口，正核對位置同面向。',
-        'Approaching entrance. Checking position and facing.',
+        '請企定。接近已錄入口，正核對位置同面向。',
+        'Stand still. Near the recorded entrance; checking position and facing.',
       );
     }
-    if (!_manualIndoorAvailable) return fallback;
-    if (_indoor == null) {
-      return _text(
-        '已接近地圖目的地。請自行核對位置，然後完成戶外導航。',
-        'Near your map destination. Check your position, then finish outdoor navigation.',
-      );
-    }
-    return [
-      context.tr('已接近目的地，請自行確認入口。'),
-      if (_indoor case final plan?) plan.summary,
-      context.tr('按「核對入口或結束」可接續室內導航。'),
-    ].join(' ');
+    return _text(
+      '已接近地圖目的地，實際入口尚未核對。請自行核對位置；可以完成戶外導航。',
+      'Near the map destination. Actual entrance not checked. Check your position; you can finish outdoor guidance.',
+    );
   }
 
-  String _repeatInstruction() => _nav.canConfirmEntrance
-      ? _entrancePrompt(
-          _nav.nextInstruction(language: widget.settings.language),
-        )
+  NavigationPresentation get _presentation => NavigationPresentation.derive(
+    state: _nav.state,
+    hasTask: _nav.hasTask,
+    hasRouteMatch: _nav.hasRouteMatch,
+    hasDirection: _nav.hasDirection,
+    nearTurn: _nav.progress?.turnPrompt != null,
+    canCheckRecordedEntrance: _nav.canCheckRecordedEntrance,
+    checkingEntrance: _crossing,
+    blocked: _blocked || _stationaryScene,
+    recovering: _nav.hasEverGuided,
+    recoveryTimedOut: _nav.recoveryTimedOut,
+  );
+
+  String _statusMessage(NavigationPresentation view) {
+    final language = widget.settings.language;
+    if (_stationaryScene) {
+      return guideSceneHoldMessage(language == AppLanguage.english);
+    }
+    if (view.phase == NavigationUserPhase.confirmingDirection) {
+      return (language == AppLanguage.english ? 'Stop. ' : '請停低。') +
+          _nav.facingHoldTextFor(language);
+    }
+    if (view.phase == NavigationUserPhase.nearbyUnverified) {
+      return _entrancePrompt();
+    }
+    final hold = _nav.holdTextFor(language);
+    if (hold != null &&
+        (view.phase == NavigationUserPhase.locationUnstable ||
+            view.phase == NavigationUserPhase.recoveringLocation ||
+            view.phase == NavigationUserPhase.needsAssistance)) {
+      final initial =
+          !_nav.hasEverGuided &&
+          (_nav.holdReason == NavigationHoldReason.waiting ||
+              _nav.holdReason == NavigationHoldReason.firstMatch);
+      final main = initial
+          ? (language == AppLanguage.english
+                ? 'Stand still. Checking your location.'
+                : '請企定。正在確認你嘅位置。')
+          : view.status(language);
+      return '$main $hold';
+    }
+    return view.status(language);
+  }
+
+  Future<void> _repeatCurrent() async {
+    if (!mounted || _blocked || !_nav.hasTask) return;
+    if (context.needsLiveRegion) {
+      // No unsupported announcement or competing TTS. Directly focus the
+      // current live card that was already bound to the safety gate.
+      _currentGuideCard.currentContext?.findRenderObject()?.sendSemanticsEvent(
+        const FocusSemanticEvent(),
+      );
+      return;
+    }
+    final cue = _verifiedCue;
+    if (cue != null) {
+      await _say(
+        cue.repeat,
+        proof: () => _verifiedCue == cue,
+        priority: NavigationSpeechPriority.request,
+      );
+      return;
+    }
+    final trip = _nav.destination, session = _nav.session;
+    final phase = _presentation.phase, reason = _nav.holdReason;
+    final language = widget.settings.language;
+    final text = _statusMessage(_presentation);
+    await _say(
+      text,
+      proof: () =>
+          _nav.hasTask &&
+          identical(trip, _nav.destination) &&
+          identical(session, _nav.session) &&
+          phase == _presentation.phase &&
+          reason == _nav.holdReason &&
+          language == widget.settings.language &&
+          _verifiedCue == null &&
+          _statusMessage(_presentation) == text,
+      priority: NavigationSpeechPriority.request,
+    );
+  }
+
+  String _repeatInstruction() => _nav.isNearDestination
+      ? _entrancePrompt()
       : _nav.nextInstruction(language: widget.settings.language);
 
   /// Immutable publication witness shared by the displayed turn and every
@@ -1712,7 +1878,7 @@ class _NavigationPageState extends State<NavigationPage>
     final session = _nav.session, progress = _nav.progress;
     if (!_canRepeatCue || session == null || progress == null) return null;
     final language = widget.settings.language;
-    final arrival = _nav.canConfirmEntrance;
+    final arrival = _nav.isNearDestination;
     return (
       session: session,
       receipt: _nav.announcementId,
@@ -1727,28 +1893,38 @@ class _NavigationPageState extends State<NavigationPage>
     );
   }
 
-  _AutomaticTurnOutput _pendingTurnFor(_VerifiedOutdoorCue original) {
+  _AutomaticTurnOutput _pendingTurnFor(
+    _VerifiedOutdoorCue original, {
+    int failureRetries = 0,
+  }) {
     final near = _nav.progress!.nextDistance <= _nav.rules.nearNotice;
-    return _AutomaticTurnOutput(() {
-      final cue = _verifiedCue, progress = _nav.progress;
-      if (cue == null ||
-          progress == null ||
-          cue.arrival ||
-          !identical(cue.session, original.session) ||
-          cue.receipt != original.receipt ||
-          cue.step != original.step ||
-          cue.language != original.language ||
-          (progress.nextDistance <= _nav.rules.nearNotice) != near ||
-          progress.turnPromptFor(cue.language) != cue.displayed) {
-        return null;
-      }
-      return cue;
-    });
-  }
-
-  Future<void> _repeatVerifiedCue() async {
-    final cue = _verifiedCue;
-    if (cue != null) await _say(cue.repeat, proof: () => _verifiedCue == cue);
+    final identity = (
+      session: original.session,
+      step: original.step,
+      run: _nav.progress!.confirmedRun,
+      near: near,
+      language: original.language,
+    );
+    return _AutomaticTurnOutput(
+      () {
+        final cue = _verifiedCue, progress = _nav.progress;
+        if (cue == null ||
+            progress == null ||
+            cue.arrival ||
+            !identical(cue.session, original.session) ||
+            cue.receipt != original.receipt ||
+            cue.step != original.step ||
+            progress.confirmedRun != identity.run ||
+            cue.language != original.language ||
+            (progress.nextDistance <= _nav.rules.nearNotice) != near ||
+            progress.turnPromptFor(cue.language) != cue.displayed) {
+          return null;
+        }
+        return cue;
+      },
+      identity: identity,
+      failureRetries: failureRetries,
+    );
   }
 
   Future<void> _planIndoor() async {
@@ -1784,7 +1960,7 @@ class _NavigationPageState extends State<NavigationPage>
     _familiarDialog = false;
     // Closing an optional dialog must not leave an otherwise verified
     // automatic mall transfer waiting for user intervention.
-    if (mounted && _nav.canConfirmEntrance) _changed();
+    if (mounted && _nav.isNearDestination) _changed();
   }
 
   Future<void> _startFamiliar() async {
@@ -1949,34 +2125,30 @@ class _NavigationPageState extends State<NavigationPage>
     }
   }
 
-  bool get _ordinaryFinish =>
-      _currentArrival != null ||
-      (_nav.canConfirmEntrance &&
-          _manualIndoorAvailable &&
-          _target == null &&
-          _indoor == null);
+  bool get _ordinaryFinish => _nav.isNearDestination && _target == null;
 
   Future<void> _end({bool manualTransfer = false}) async {
     if (_confirmingEnd) return;
     if (_crossing) ++_searchTicket;
     final pairedArrival = _currentArrival != null;
+    final originalDestination = _nav.destination;
     _confirmingEnd = true;
     _syncRecognition();
     unawaited(_stop());
     final session = _nav.session;
-    final confirmingArrival = _nav.canConfirmEntrance;
+    final confirmingArrival = _nav.isNearDestination;
     bool arrivalStillVerified() =>
-        _nav.canConfirmEntrance && identical(session, _nav.session);
+        _nav.isNearDestination && identical(session, _nav.session);
     final offerIndoor =
         _target == null &&
         !pairedArrival &&
         (_indoor != null || manualTransfer) &&
         _manualIndoorAvailable &&
-        _nav.canConfirmEntrance;
+        _nav.isNearDestination;
     bool validEntrance() =>
         offerIndoor &&
         identical(session, _nav.session) &&
-        _nav.canConfirmEntrance;
+        _nav.isNearDestination;
     final choice = await showDialog<_EndChoice>(
       context: context,
       builder: (context) => ListenableBuilder(
@@ -1985,13 +2157,28 @@ class _NavigationPageState extends State<NavigationPage>
           scrollable: true,
           title: Text(
             offerIndoor
-                ? _text('核對入口或結束導航？', 'Check entrance or end guidance?')
+                ? _text('手動選擇室內路線？', 'Choose an indoor route manually?')
                 : (_ordinaryFinish
                       ? _text('完成戶外導航？', 'Finish outdoor navigation?')
                       : context.tr('結束導航？')),
           ),
           content: !offerIndoor
-              ? null
+              ? (confirmingArrival && _target == null
+                    ? Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          arrivalStillVerified()
+                              ? _text(
+                                  '已接近地圖目的地，實際入口未核對。完成只代表結束今次導航。',
+                                  'Near the map destination. Actual entrance not verified. Finishing only ends this trip.',
+                                )
+                              : _text(
+                                  '定位已失效，現時未能確認接近目的地。可繼續定位或結束今次導航。',
+                                  'Position evidence expired. Proximity is no longer confirmed. Keep checking or end this trip.',
+                                ),
+                        ),
+                      )
+                    : null)
               : Semantics(
                   liveRegion: true,
                   child: validEntrance()
@@ -2000,8 +2187,8 @@ class _NavigationPageState extends State<NavigationPage>
                           children: [
                             Text(
                               _text(
-                                '請先自行核對商場入口；繼續去店舖會結束戶外導航，再核對實際起點及面向。',
-                                'Check the mall entrance yourself first. Continuing to the shop ends outdoor guidance and checks the actual starting point and facing.',
+                                '實際入口尚未核對。手動選擇室內路線後會核對位置同面向；原戶外目的地保留。',
+                                'Actual entrance not verified. Choosing a separate indoor route checks position and facing. The outdoor destination is retained.',
                               ),
                             ),
                             if (_indoor case final plan?) Text(plan.summary),
@@ -2023,9 +2210,7 @@ class _NavigationPageState extends State<NavigationPage>
             if (validEntrance())
               FilledButton(
                 onPressed: () => Navigator.pop(context, _EndChoice.indoor),
-                child: Text(
-                  _text('已核對入口，繼續去店舖', 'Entrance checked, continue to shop'),
-                ),
+                child: Text(_text('手動選擇室內路線', 'Choose indoor route manually')),
               ),
             if (_nav.familiarRecorder != null)
               TextButton(
@@ -2054,9 +2239,37 @@ class _NavigationPageState extends State<NavigationPage>
       if (choice == _EndChoice.review) {
         await _reviewFamiliar();
       }
-      if (choice != null && (!indoor || (_foreground && validEntrance()))) {
+      if (indoor && _foreground && validEntrance()) {
+        // Independent user-selected mall trip, never an asserted linked arrival.
+        // Freeze and retain the original task while the user chooses/reviews.
+        final manualTicket = ++_searchTicket;
+        await Future.wait([
+          _stop(),
+          _recognition.setRunning(false),
+          _nav.pause(),
+        ]);
+        if (mounted &&
+            _foreground &&
+            manualTicket == _searchTicket &&
+            identical(originalDestination, _nav.destination) &&
+            _nav.state == NavigationState.paused &&
+            ModalRoute.of(context)?.isCurrent == true) {
+          await widget.onIndoor?.call(plan, recognize);
+          if (mounted && identical(originalDestination, _nav.destination)) {
+            setState(
+              () => _linkNotice = _text(
+                '原戶外目的地已保留。可繼續導航重新核對位置。',
+                'Original outdoor destination retained. Resume navigation to recheck your position.',
+              ),
+            );
+          }
+        }
+      } else if (choice != null && !indoor) {
         verifiedFinal =
-            confirmingArrival && _foreground && arrivalStillVerified();
+            _target == null &&
+            confirmingArrival &&
+            _foreground &&
+            arrivalStillVerified();
         // Keep recognition suspended through teardown. Cancelling is the only
         // path that may resume the outdoor camera.
         await Future.wait([
@@ -2072,22 +2285,22 @@ class _NavigationPageState extends State<NavigationPage>
     }
     if (!mounted || !_foreground) return;
     if (finished) {
-      if (indoor &&
-          _nav.state == NavigationState.idle &&
-          ModalRoute.of(context)?.isCurrent == true) {
-        widget.onIndoor?.call(plan, recognize);
-      } else if (!indoor && verifiedFinal) {
-        widget.onFinished?.call();
+      if (verifiedFinal) {
+        final completedText = _text(
+          '戶外導航已結束。實際入口未經 App 核實。',
+          'Outdoor navigation ended. The actual entrance was not verified by the app.',
+        );
+        await _say(
+          completedText,
+          proof: () => mounted && _foreground && !_nav.hasTask,
+        );
+        if (mounted && _foreground) widget.onFinished?.call();
       } else if (widget.returnNavigation) {
         widget.onReturnCancelled?.call();
       }
     } else if (_nav.hasTask) {
       focusGuidanceRecovery(_recoveryFocus);
-      if (_canRepeatCue) {
-        await _repeatVerifiedCue();
-      } else {
-        await _say(_nav.locationStatusFor(widget.settings.language));
-      }
+      await _repeatCurrent();
     }
   }
 
@@ -2630,33 +2843,13 @@ class _NavigationPageState extends State<NavigationPage>
   Widget _activeGuide() {
     final nav = _nav;
     final paused = nav.state == NavigationState.paused;
+    final view = _presentation;
     final cue = _verifiedCue;
     final nearby = cue?.arrival == true;
-    final guiding = nav.state == NavigationState.navigating && cue != null;
-    final awaitingCheck =
-        !guiding &&
-        !nearby &&
-        (nav.state == NavigationState.navigating ||
-            nav.state == NavigationState.nearby);
-    final recovery =
-        paused ||
-        awaitingCheck ||
-        nav.state == NavigationState.failed ||
-        nav.state == NavigationState.locationPoor;
+    final guiding = view.canRepeatWalkingDirection && cue != null;
+    final recovery = !guiding && !nearby;
     final hold = nav.holdTextFor(AppLanguage.chinese);
-    final statusMessage = hold != null && nav.message == hold
-        ? nav.holdTextFor(widget.settings.language) ?? nav.message
-        : nav.message;
-    final instruction = _stationaryScene
-        ? guideSceneHoldMessage(widget.settings.language == AppLanguage.english)
-        : guiding
-        ? cue.displayed
-        : awaitingCheck
-        ? _text(
-            '正在重新核對位置，方向已暫停。',
-            'Checking your position again. Directions are paused.',
-          )
-        : statusMessage;
+    final instruction = guiding ? cue.displayed : _statusMessage(view);
     final camera = _walkingCamera;
     final revealCamera =
         camera?.running == true || (camera == null && _recognition.ready);
@@ -2679,7 +2872,11 @@ class _NavigationPageState extends State<NavigationPage>
         : guiding &&
               (instruction.contains('沿目前路線前進') || instruction.contains('直行'))
         ? Icons.arrow_upward_rounded
-        : Icons.directions_walk;
+        : guiding
+        ? Icons.directions_walk
+        : nearby
+        ? Icons.place_outlined
+        : Icons.info_outline;
     final location = Text(
       nav.locationStatusFor(
         widget.settings.language,
@@ -2720,6 +2917,25 @@ class _NavigationPageState extends State<NavigationPage>
         !camera.running &&
         !cameraStarting &&
         _target != null;
+    final fullInstruction =
+        context.needsLiveRegion &&
+            _liveStartPrefix != null &&
+            _liveStartReceipt == nav.announcementId &&
+            _liveStartProof?.call() == true
+        ? '$_liveStartPrefix ${appText(instruction, widget.settings.language)}'
+        : appText(instruction, widget.settings.language);
+    // Keep the full spoken distance and the entire turn. Compact only the
+    // standard English distance prefix on narrow, large-text displays.
+    final visibleInstruction =
+        guiding &&
+            widget.settings.language == AppLanguage.english &&
+            MediaQuery.sizeOf(context).width < 350 &&
+            MediaQuery.textScalerOf(context).scale(16) > 24
+        ? fullInstruction.replaceFirstMapped(
+            RegExp(r'^In about ([0-9]+) metres?, '),
+            (m) => '≈${m[1]} m\n',
+          )
+        : fullInstruction;
     return GuideCameraStage(
       feedback: widget.settings.feedbackEnabled
           ? CaptureFeedbackButton(trace: _feedback)
@@ -2793,16 +3009,12 @@ class _NavigationPageState extends State<NavigationPage>
       guidance: Column(
         children: [
           GuideStatus(
-            message:
-                context.needsLiveRegion &&
-                    _liveStartPrefix != null &&
-                    _liveStartReceipt == nav.announcementId &&
-                    _liveStartProof?.call() == true
-                ? '$_liveStartPrefix ${appText(instruction, widget.settings.language)}'
-                : appText(instruction, widget.settings.language),
+            key: _currentGuideCard,
+            message: visibleInstruction,
+            semanticMessage: fullInstruction,
             icon: icon,
             navigationCard: true,
-            tone: recovery ? GuideTone.yellow : GuideTone.green,
+            tone: !guiding ? GuideTone.yellow : GuideTone.green,
             announce: context.needsLiveRegion,
           ),
           if (_canRetryArrival)
@@ -2869,11 +3081,7 @@ class _NavigationPageState extends State<NavigationPage>
         icon: Icons.close,
         label: _ordinaryFinish
             ? _text('完成戶外導航', 'Finish outdoor navigation')
-            : context.tr(
-                nearby
-                    ? (!_manualIndoorAvailable ? '確認入口並結束' : '核對入口或結束')
-                    : '結束導航',
-              ),
+            : context.tr(nearby && _target == null ? '完成導航' : '結束導航'),
         size: GuideActionSize.compact,
         visibleLabel: _ordinaryFinish
             ? _text('完成戶外', 'Finish')
@@ -2925,13 +3133,11 @@ class _NavigationPageState extends State<NavigationPage>
           }
         },
       ),
-      repeat: GuideRecognitionSettingsAction(
-        settings: widget.settings,
-        sceneConfigured:
-            Theme.of(context).platform == TargetPlatform.iOS &&
-            const bool.fromEnvironment('SCENE_DESCRIPTION_ENABLED'),
-        tripRecognition: () => _recognize,
-        onTripRecognitionChanged: _syncRecognition,
+      repeat: GuideRepeatAction(
+        english: widget.settings.language == AppLanguage.english,
+        direction: guiding,
+        arrival: nearby,
+        onPressed: _blocked ? null : _repeatCurrent,
       ),
       pause: _currentArrival != null
           ? GuideRoundAction(
@@ -2962,7 +3168,9 @@ class _NavigationPageState extends State<NavigationPage>
               onPressed: nav.busy || _crossing || _stationaryScene
                   ? null
                   : recovery
-                  ? _retryGuidance
+                  ? (view.phase == NavigationUserPhase.confirmingDirection
+                        ? _nav.requestFacingCheck
+                        : _retryGuidance)
                   : _pause,
             ),
       more: GuideRoundAction(
@@ -2985,19 +3193,14 @@ class _NavigationPageState extends State<NavigationPage>
         shrinkWrap: true,
         padding: const EdgeInsets.all(16),
         children: [
-          ListenableBuilder(
-            listenable: _nav,
-            builder: (_, _) => OutlinedButton(
-              onPressed: _nav.busy || !_canRepeatCue
-                  ? null
-                  : () {
-                      Navigator.pop(sheetContext);
-                      if (mounted) unawaited(_repeatVerifiedCue());
-                    },
-              child: Text(
-                context.tr(_nav.canConfirmEntrance ? '重播到達提示' : '重播下一步'),
-              ),
-            ),
+          GuideRecognitionSettingsAction(
+            asMenuItem: true,
+            settings: widget.settings,
+            sceneConfigured:
+                Theme.of(context).platform == TargetPlatform.iOS &&
+                const bool.fromEnvironment('SCENE_DESCRIPTION_ENABLED'),
+            tripRecognition: () => _recognize,
+            onTripRecognitionChanged: _syncRecognition,
           ),
           if (_familiarAvailable && !_crossing) ...[
             Semantics(
@@ -3094,8 +3297,8 @@ class _NavigationPageState extends State<NavigationPage>
                     },
                     child: Text(
                       _text(
-                        '我已到商場入口，手動揀路線',
-                        'I am at the mall entrance: choose a recorded route',
+                        '手動選擇室內路線（未確認入口）',
+                        'Choose indoor route manually (entrance not verified)',
                       ),
                     ),
                   )
@@ -3211,7 +3414,7 @@ class _NavigationPageState extends State<NavigationPage>
                         !_submittedSearch)
                       _savedShortcuts(),
                     if ((place != null || widget.returnNavigation) &&
-                        (_target == null || !nav.canConfirmEntrance))
+                        (_target == null || !nav.isNearDestination))
                       AppText(nav.message),
                     if (place != null && _linkNotice != null)
                       Semantics(liveRegion: true, child: Text(_linkNotice!)),
@@ -3578,7 +3781,7 @@ class _NavigationPageState extends State<NavigationPage>
                       title: Text(
                         _text(
                           '其他選項：手動接續室內',
-                          'Other options: manual indoor transfer',
+                          'Other options: choose an indoor route manually',
                         ),
                       ),
                       children: [

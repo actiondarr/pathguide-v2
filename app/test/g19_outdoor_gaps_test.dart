@@ -156,9 +156,13 @@ void main() {
       expect(track.partiallyReplayable, isTrue);
       expect(track.replayableSegmentIndices, [0, 1]);
       final replay = OutdoorReplay(track);
-      void walk(int t, int x, {double speed = 1.4}) =>
-          replay.fix(fix(t, x, 0, course: 90, speed: speed), elapsed(t), at(t));
+      void walk(int t, int x, {double speed = 1.4}) => replay.fix(
+        fix(t, x, 0, course: 90, courseAccuracy: 4, speed: speed),
+        elapsed(t),
+        at(t),
+      );
       walk(0, 0, speed: 0);
+      walk(1, 2); // independent post-start measured course
       walk(3, 6);
       expect(replay.positionMatched, isTrue);
       walk(6, 12);
@@ -178,6 +182,7 @@ void main() {
       expect(replay.state, OutdoorReplayState.gap);
       expect(replay.positionMatched, isFalse);
       walk(24, 60, speed: 0);
+      walk(25, 62);
       expect(replay.inGap, isTrue);
       walk(27, 66);
       expect(replay.inGap, isFalse);
@@ -200,7 +205,7 @@ void main() {
           partial(endpointAccuracy: accuracy, finalAccuracy: 12),
         );
         void walk(int t, int x, {double accuracy = 3}) => replay.fix(
-          fix(t, x, 0, course: 90, accuracy: accuracy),
+          fix(t, x, 0, course: 90, courseAccuracy: 4, accuracy: accuracy),
           elapsed(t),
           at(t),
         );
@@ -236,8 +241,11 @@ void main() {
 
   test('crossing recorded segments cannot silently advance the replay', () {
     final replay = OutdoorReplay(partial(overlapping: true));
-    void walk(int t, int x) =>
-        replay.fix(fix(t, x, 0, course: 90), elapsed(t), at(t));
+    void walk(int t, int x) => replay.fix(
+      fix(t, x, 0, course: 90, courseAccuracy: 4),
+      elapsed(t),
+      at(t),
+    );
     walk(0, 0);
     walk(3, 6);
     walk(6, 12);

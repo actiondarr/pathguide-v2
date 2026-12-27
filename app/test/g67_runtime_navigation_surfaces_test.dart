@@ -26,6 +26,7 @@ import 'outdoor_route_page_test.dart'
     show TestLocation, TestStore, RecordingSpeaker;
 import 'route_camera_fixture.dart';
 import 'support/g15_capture.dart';
+import 'support/g68_direction_fixture.dart';
 import 'support/mall_fixture.dart';
 
 class _Camera extends PlatformVision {
@@ -113,6 +114,7 @@ void main() {
         location: service,
         store: gps.MemoryStore(),
         clock: () => service.now,
+        wallClock: () => syntheticNavigationWall(service),
       );
       await t.pumpWidget(
         MaterialApp(
@@ -135,11 +137,21 @@ void main() {
       await nav.start();
       await t.pumpAndSettle();
       expect(nav.walkingTask, isTrue);
+      confirmSyntheticDirection(
+        service,
+        nav,
+        course: 90,
+        firstEast: 1,
+        secondEast: 2,
+      );
+      await t.pumpAndSettle();
+      expect(nav.hasDirection, true);
       await _start(t);
       expect(nav.state, NavigationState.paused);
       expect(cam.starts, 1);
       expect(cam.stops, 0);
       expect(cam.configured, [true]);
+      expect(nav.hasRouteMatch, false);
       expect(nav.hasDirection, isFalse);
       expect(nav.entranceFixes, isEmpty);
       await _healthyWhileSceneWaits(t, cam);
@@ -148,6 +160,7 @@ void main() {
       await captureG15(t, 'g67-runtime-map-stationary');
       await _stop(t);
       expect(nav.state, NavigationState.paused);
+      expect(nav.hasRouteMatch, false);
       expect(nav.hasDirection, isFalse);
       expect(cam.configured, [true, false]);
       expect(backend.calls, 0);

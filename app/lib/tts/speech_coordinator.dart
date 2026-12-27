@@ -5,6 +5,10 @@ import 'announcer.dart';
 
 enum SpeechChannel { scene, environment, sceneStatus, navigation }
 
+/// Only existing navigation publications use these tiers. Ordinary detector
+/// labels are never promoted to safety alerts or permission to proceed.
+enum NavigationSpeechPriority { status, request, maneuver, safety }
+
 enum SceneSpeechEvent {
   waiting,
   submitted,
@@ -24,6 +28,7 @@ class SpeechCoordinator {
   final Speaker output;
   final _operations = SerialQueue();
   SpeechChannel? _owner;
+  NavigationSpeechPriority? _navigationPriority;
   int _generation = 0;
   bool _suspended = false;
   int _sceneRequest = 0;
@@ -95,12 +100,19 @@ class SpeechCoordinator {
   Future<void> speakStatus(String text, {required bool Function() isCurrent}) =>
       _speak(SpeechChannel.sceneStatus, text, isCurrent: isCurrent);
 
+  bool canSpeakNavigation(NavigationSpeechPriority priority) =>
+      !_suspended &&
+      (_owner != SpeechChannel.navigation ||
+          (_navigationPriority?.index ?? 0) <= priority.index);
+
   Future<void> speakNavigation(
     String text, {
     required bool Function() isCurrent,
     void Function(SceneSpeechEvent)? onEvent,
+    NavigationSpeechPriority priority = NavigationSpeechPriority.maneuver,
   }) => _speak(
     SpeechChannel.navigation,
+    navigationPriority: priority,
     text,
     isCurrent: isCurrent,
     onSceneEvent: onEvent,
@@ -131,6 +143,7 @@ class SpeechCoordinator {
     }
     ++_generation;
     _owner = null;
+    _navigationPriority = null;
     _changed();
     return _operations.run(output.stop);
   }
@@ -140,8 +153,12 @@ class SpeechCoordinator {
     String text, {
     bool Function()? isCurrent,
     void Function(SceneSpeechEvent)? onSceneEvent,
+    NavigationSpeechPriority navigationPriority =
+        NavigationSpeechPriority.maneuver,
   }) async {
     if (_suspended ||
+        (channel == SpeechChannel.navigation &&
+            !canSpeakNavigation(navigationPriority)) ||
         isCurrent?.call() == false ||
         (channel != SpeechChannel.navigation && _clock.elapsed < _quietUntil) ||
         (_owner != null &&
@@ -152,6 +169,9 @@ class SpeechCoordinator {
     }
     final generation = ++_generation;
     _owner = channel;
+    _navigationPriority = channel == SpeechChannel.navigation
+        ? navigationPriority
+        : null;
     _changed();
     bool stillCurrent() =>
         !_suspended && generation == _generation && (isCurrent?.call() ?? true);
@@ -181,6 +201,7 @@ class SpeechCoordinator {
     } finally {
       if (generation == _generation) {
         _owner = null;
+        _navigationPriority = null;
         _changed();
       }
     }

@@ -207,6 +207,7 @@ void main() {
           for (final (x, time) in [
             (0, 0),
             (6, 3),
+            (12, 6),
             (18, 9),
             (30, 15),
             (42, 21),
@@ -217,7 +218,14 @@ void main() {
           ]) {
             now = time;
             gps.events.add(
-              fix(time, x, 0, course: 90, speed: x == 0 ? 0 : 1.4),
+              fix(
+                time,
+                x,
+                0,
+                course: x == 0 ? null : 90,
+                courseAccuracy: x == 0 ? null : 6,
+                speed: x == 0 ? 0 : 2,
+              ),
             );
             await t.pumpAndSettle();
           }

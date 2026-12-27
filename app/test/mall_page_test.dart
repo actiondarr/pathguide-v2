@@ -1082,7 +1082,7 @@ void main() {
       await tester.pump(const Duration(seconds: 4));
       expect(askEnabled(), isFalse);
       final semantics = tester.ensureSemantics();
-      for (final label in ['辨識設定', '暫停室內導航']) {
+      for (final label in ['重聽目前狀態', '暫停室內導航']) {
         expect(find.bySemanticsLabel(label), findsOneWidget);
       }
       await h5OpenAndClose(tester);
@@ -1125,8 +1125,8 @@ void main() {
       detectors.last.events.add(bin);
       await tester.pumpAndSettle();
       expect(find.textContaining('垃圾桶'), findsOneWidget);
-      // Recognition settings remain fixed in the shared camera footer.
-      expect(find.byTooltip('辨識設定').hitTestable(), findsOneWidget);
+      // Current repeat remains fixed in the shared camera footer.
+      expect(find.byTooltip('重聽目前狀態').hitTestable(), findsOneWidget);
 
       Future<void> frame(int reference, int steps) async {
         final expected = compared + 1;
@@ -1145,9 +1145,9 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      Future<void> repeatCurrentCue() async {
+      Future<void> repeatCurrentCue({bool status = false}) async {
         final before = announcements.length;
-        await h5Repeat(tester, '重聽下一步');
+        await h5Repeat(tester, status ? '重聽目前狀態' : '重聽下一步');
         await waitForRealIo(
           tester,
           () => announcements.length > before,
@@ -1207,7 +1207,7 @@ void main() {
       expect(detectors.last.disposed, 0);
       expect(native.current, same(original));
       expect(native.calls.where((m) => m == 'start'), hasLength(1));
-      expect(find.byTooltip('辨識設定').hitTestable(), findsOneWidget);
+      expect(find.byTooltip('重聽下一步').hitTestable(), findsOneWidget);
       final beforeRepeat = announcements.length;
       await repeatCurrentCue();
       expect(announcements.length, beforeRepeat + 1);
@@ -1215,7 +1215,7 @@ void main() {
       await frame(99, 9); // A fresh image that matches none of the saved poses.
       expect(announcements.last, contains('方向提示已暫停'));
       final beforeLostRepeat = announcements.length;
-      await repeatCurrentCue();
+      await repeatCurrentCue(status: true);
       expect(announcements.length, beforeLostRepeat + 1);
       expect(announcements.last, contains('等候重新辨認'));
       expect(announcements.last, contains('重新確認位置'));
@@ -1277,7 +1277,7 @@ void main() {
       native.sendEvent('paused');
       await waitFor(tester, find.text('重新定位並繼續'));
       expect(announcements.last, contains('方向提示已暫停'));
-      await repeatCurrentCue();
+      await repeatCurrentCue(status: true);
       expect(detectors.last.disposed, 1);
       expect(find.bySemanticsLabel('重新定位並繼續'), findsOneWidget);
       expect(find.bySemanticsLabel('結束導航'), findsOneWidget);
@@ -1322,7 +1322,7 @@ void main() {
       final resume = announcements.last;
       expect(resume, contains('按「重新定位並繼續」'));
       expect(resume, isNot(contains('右轉')));
-      await repeatCurrentCue();
+      await repeatCurrentCue(status: true);
       await tester.pumpAndSettle();
       expect(announcements.length, beforeClosingHelp + 2);
       expect(announcements.last, resume);

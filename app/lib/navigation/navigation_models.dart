@@ -155,6 +155,7 @@ class LocationFix {
     required this.receivedAt,
     this.ageSeconds = 0,
     this.course,
+    this.courseAccuracy,
     this.sampledAt,
     this.speed,
     this.speedAccuracy,
@@ -163,7 +164,7 @@ class LocationFix {
   final double accuracy, ageSeconds;
   final Duration receivedAt;
   final DateTime? sampledAt;
-  final double? course, speed, speedAccuracy;
+  final double? course, courseAccuracy, speed, speedAccuracy;
   bool usable(Duration now, NavigationRules rules) =>
       coordinate.valid &&
       accuracy.isFinite &&

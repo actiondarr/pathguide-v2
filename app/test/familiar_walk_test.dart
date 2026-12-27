@@ -114,6 +114,7 @@ void main() {
           receivedAt: Duration(seconds: seconds),
           sampledAt: _epoch.add(Duration(seconds: seconds)),
           course: course,
+          courseAccuracy: course == null ? null : 4,
           speed: course == null ? 0 : 1.5,
           speedAccuracy: .2,
         );
@@ -132,6 +133,7 @@ void main() {
       OutdoorFacing.opposite,
     );
     expect(replay.nextTurn, isNull);
+    feed(2, 3, course: 90);
     feed(6, 5, course: 90);
     expect(replay.state, OutdoorReplayState.following);
     expect(nav.startFamiliar(), isTrue);

@@ -67,6 +67,7 @@ class _Trip {
     double accuracy = 3,
     double? speed,
     double? speedAccuracy,
+    double? course,
   }) {
     gps.now += Duration(seconds: seconds);
     gps.stream.add(
@@ -75,13 +76,16 @@ class _Trip {
         accuracy: accuracy,
         receivedAt: gps.now,
         sampledAt: epoch.add(gps.now),
-        speed: speed,
-        speedAccuracy: speedAccuracy,
+        speed: speed ?? (course == null ? null : 2),
+        speedAccuracy: speedAccuracy ?? (course == null ? null : .2),
+        course: course,
+        courseAccuracy: course == null ? null : 3,
       ),
     );
   }
 
   void held() {
+    expect(nav.hasRouteMatch, isFalse);
     expect(nav.hasDirection, isFalse);
     expect(nav.canConfirmEntrance, isFalse);
     expect(nav.entranceFixes, isEmpty);
@@ -107,14 +111,15 @@ void main() {
       t.put(0, 0);
       t.put(0, 0);
       for (var x = 2; x <= 20; x += 2) {
-        t.put(x.toDouble(), 0);
+        t.put(x.toDouble(), 0, course: 90);
       }
       for (var y = 2; y <= 40; y += 2) {
-        t.put(20, y.toDouble());
+        t.put(20, y.toDouble(), course: 0);
       }
       for (final x in [22, 24, 26, 28, 29]) {
-        t.put(x.toDouble(), 40);
+        t.put(x.toDouble(), 40, course: 90);
       }
+      expect(t.nav.hasRouteMatch, isTrue);
       expect(t.nav.hasDirection, isTrue);
       expect(t.nav.progress!.stepIndex, 2);
       final high = t.nav.progress!.furthestConfirmedAlong;
@@ -124,9 +129,9 @@ void main() {
       t.held();
       t.put(20, 35);
       debugPrintSynchronously(
-        'G70 P0-01 second recovery: direction=${t.nav.hasDirection} step=${t.nav.progress!.stepIndex} next=${t.nav.nextInstruction()}',
+        'G70 P0-01 second recovery: direction=${t.nav.hasRouteMatch} step=${t.nav.progress!.stepIndex} next=${t.nav.nextInstruction()}',
       );
-      if (t.nav.hasDirection) {
+      if (t.nav.hasRouteMatch) {
         expect(t.nav.progress!.stepIndex, 1);
         expect(t.nav.progress!.nextDistance, closeTo(5, .1));
         expect(t.nav.nextInstruction(), isNot(contains('左轉進入第二街')));
@@ -135,6 +140,10 @@ void main() {
         t.held();
       }
       t.put(20, 35);
+      expect(t.nav.hasRouteMatch, isTrue);
+      expect(t.nav.hasDirection, isFalse);
+      t.put(20, 36, course: 0);
+      t.put(20, 37, course: 0);
       expect(t.nav.hasDirection, isTrue);
       expect(t.nav.nextInstruction(), contains('右轉進入第三街'));
       expect(t.nav.progress!.furthestConfirmedAlong, high);
@@ -147,12 +156,12 @@ void main() {
         await _straight().run((t) async {
           t.put(0, 0, accuracy: accuracy);
           t.put(0, 0, accuracy: accuracy);
-          expect(t.nav.hasDirection, isTrue);
+          expect(t.nav.hasRouteMatch, isTrue);
           final statuses = <String>[];
           for (final x in [22, 44, 66, 88, 110, 132, 154, 176, 198, 198]) {
             t.put(x.toDouble(), 0, accuracy: accuracy);
             statuses.add(
-              '$x:${t.nav.progress!.along.toStringAsFixed(1)}/${t.nav.hasDirection}/${t.nav.canConfirmEntrance}',
+              '$x:${t.nav.progress!.along.toStringAsFixed(1)}/${t.nav.hasRouteMatch}/${t.nav.canConfirmEntrance}',
             );
           }
           debugPrintSynchronously('G70 P0-03 accuracy=$accuracy $statuses');
@@ -168,7 +177,7 @@ void main() {
         t.put(x.toDouble(), 0, accuracy: 15, speed: 0, speedAccuracy: .5);
       }
       debugPrintSynchronously(
-        'G70 P0-03 stationary: ${t.nav.progress!.along} direction=${t.nav.hasDirection}',
+        'G70 P0-03 stationary: ${t.nav.progress!.along} direction=${t.nav.hasRouteMatch}',
       );
       expect(t.nav.progress!.along, closeTo(0, .1));
       t.held();
@@ -183,7 +192,7 @@ void main() {
       }
       t.put(198, 0, accuracy: 10);
       debugPrintSynchronously(
-        'G70 P0-03 accumulated 9m/s: ${t.nav.progress!.along} direction=${t.nav.hasDirection}',
+        'G70 P0-03 accumulated 9m/s: ${t.nav.progress!.along} direction=${t.nav.hasRouteMatch}',
       );
       expect(t.nav.progress!.along, lessThan(40));
       t.held();
@@ -215,8 +224,10 @@ void main() {
               accuracy: [3.0, 10.0, 13.0, 15.0][x ~/ 2 % 4],
               speed: speed,
               speedAccuracy: speed == 2 ? 0.5 : -1,
+              course: speed == 2 ? 90 : null,
             );
-            expect(t.nav.hasDirection, isTrue, reason: 'normal walk at $x');
+            expect(t.nav.hasRouteMatch, isTrue, reason: 'normal walk at $x');
+            expect(t.nav.hasDirection, speed == 2 && x >= 4);
           }
           expect(t.nav.progress!.along, closeTo(100, .1));
         });
@@ -244,10 +255,15 @@ void main() {
             t.put(96, 0);
           }
           debugPrintSynchronously(
-            'G70 P1-02 split=$split direction=${t.nav.hasDirection} next=${t.nav.nextInstruction()}',
+            'G70 P1-02 split=$split direction=${t.nav.hasRouteMatch} next=${t.nav.nextInstruction()}',
           );
-          expect(t.nav.hasDirection, isTrue);
+          expect(t.nav.hasRouteMatch, isTrue);
           expect(t.nav.progress!.nextDistance, closeTo(4, .1));
+          expect(t.nav.progress!.turnPrompt, contains('左轉進入第二街'));
+          expect(t.nav.hasDirection, isFalse);
+          t.put(97, 0, course: 90);
+          t.put(98, 0, course: 90);
+          expect(t.nav.hasDirection, isTrue);
           expect(t.nav.nextInstruction(), contains('左轉進入第二街'));
         });
       },
@@ -270,14 +286,14 @@ void main() {
           for (var x = 2; x <= 80; x += 2) {
             t.put(x.toDouble(), 0);
           }
-          expect(t.nav.hasDirection, isTrue);
+          expect(t.nav.hasRouteMatch, isTrue);
           final high = t.nav.progress!.along;
           t.put(80, 0, accuracy: 50);
           t.held();
           t.put(90, y, seconds: 20, accuracy: 13);
           t.put(90, y, accuracy: 13);
           debugPrintSynchronously(
-            'G70 P1-02 parallel y=$y direction=${t.nav.hasDirection} reason=${t.nav.holdReason}',
+            'G70 P1-02 parallel y=$y direction=${t.nav.hasRouteMatch} reason=${t.nav.holdReason}',
           );
           t.held();
           expect(t.nav.progress!.along, high);
@@ -305,7 +321,7 @@ void main() {
         t.put(80, 0, accuracy: 50);
         t.put(90, 1, seconds: 20, accuracy: 3);
         t.put(90, 1, accuracy: 3);
-        expect(t.nav.hasDirection, isTrue);
+        expect(t.nav.hasRouteMatch, isTrue);
         expect(t.nav.progress!.along, closeTo(90, .1));
       });
     },
@@ -320,13 +336,13 @@ void main() {
           for (var x = 2; x <= 198; x += 2) {
             t.put(x.toDouble(), 0, accuracy: accuracy);
           }
-          expect(t.nav.hasDirection, isTrue);
+          expect(t.nav.hasRouteMatch, isTrue);
           final anchor = t.nav.progress!.along;
           for (final x in [179, 160, 141, 122, 103, 84, 65, 46, 27, 8, 8]) {
             t.put(x.toDouble(), 0, accuracy: accuracy);
           }
           debugPrintSynchronously(
-            'G70 reverse 19m/s accuracy=$accuracy along=${t.nav.progress!.along} direction=${t.nav.hasDirection}',
+            'G70 reverse 19m/s accuracy=$accuracy along=${t.nav.progress!.along} direction=${t.nav.hasRouteMatch}',
           );
           expect(t.nav.progress!.along, anchor);
           t.held();
@@ -360,7 +376,7 @@ void main() {
         t.put(x.toDouble(), 0, accuracy: 10);
       }
       debugPrintSynchronously(
-        'G70 reverse 9m/s along=${t.nav.progress!.along} direction=${t.nav.hasDirection}',
+        'G70 reverse 9m/s along=${t.nav.progress!.along} direction=${t.nav.hasRouteMatch}',
       );
       expect(t.nav.progress!.along, greaterThan(140));
       t.held();
@@ -406,7 +422,7 @@ void main() {
       t.put(80, 0, seconds: 5);
       t.held();
       t.put(80, 0);
-      expect(t.nav.hasDirection, isTrue);
+      expect(t.nav.hasRouteMatch, isTrue);
       expect(t.nav.progress!.along, closeTo(80, .1));
       expect(t.nav.progress!.nextDistance, closeTo(20, .1));
     });
@@ -423,7 +439,7 @@ void main() {
       t.put(80, 0, seconds: 8);
       t.held();
       t.put(80, 0);
-      expect(t.nav.hasDirection, isTrue);
+      expect(t.nav.hasRouteMatch, isTrue);
       expect(t.nav.progress!.nextDistance, closeTo(20, .1));
       expect(t.nav.progress!.furthestConfirmedAlong, closeTo(99, .1));
     });
@@ -443,7 +459,7 @@ void main() {
               speed: 0,
               speedAccuracy: uncertainty,
             );
-            expect(t.nav.hasDirection, isTrue);
+            expect(t.nav.hasRouteMatch, isTrue);
           }
           expect(t.nav.progress!.along, closeTo(30, .1));
         });

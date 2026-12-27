@@ -10,6 +10,7 @@ import '../l10n/app_language.dart';
 import '../settings/app_settings.dart';
 
 import 'navigation_models.dart';
+import 'navigation_facing.dart';
 import 'navigation_services.dart';
 import 'route_progress.dart';
 
@@ -235,8 +236,26 @@ class NavigationController extends ChangeNotifier {
   // Track the last motion-eligible deadline separately from raw observations.
   LocationFix? _lastMotionEligible;
   LocationFix? _firstMatch;
-  int? _firstStep;
+  int? _firstStep, _firstRun;
+  WalkingCourseEvidence? _walkingCourse;
+  DateTime? _courseMinSample;
+  LocationFix? _lastCourseCandidate;
+  int? _courseRun, _courseStep;
+  StreamSubscription<CameraFacingReading?>? _facingSubscription;
+  CameraFacingReading? _cameraFacing;
+  String? _facingRequestId;
+  DateTime? _facingFence;
+  int _facingSerial = 0;
+  bool _facingAttempted = false, _hasEverGuided = false;
+  bool get hasEverGuided => _hasEverGuided;
+  bool get recoveryTimedOut => _recoveryTimedOut;
   bool _authorized = false, _replanUsed = false, _streamEnded = false;
+  bool _manualRefreshUsed = false, _manualReplanCreditUsed = false;
+  // While beginning a task, retain the reviewed route and one GPS
+  // subscription. A planning observation may unblock route calculation;
+  // it never participates in a walking pair.
+  Completer<LocationFix?>? _planningWait;
+  bool _failedReplan = false;
   int _episode = 0;
   Duration? _epochMono, _highMono;
   DateTime? _epochUTC, _highUTC;
@@ -263,7 +282,7 @@ class NavigationController extends ChangeNotifier {
   /// Never expose a lone, expired or rejected observation to mall handoff.
   List<LocationFix> get entranceFixes {
     final a = _previousWalkingFix, b = _lastWalkingFix;
-    return hasDirection && _usable(a) && _usable(b) ? [a!, b!] : const [];
+    return hasRouteMatch && _usable(a) && _usable(b) ? [a!, b!] : const [];
   }
 
   void _resetEntranceFixes() {
@@ -298,13 +317,229 @@ class NavigationController extends ChangeNotifier {
       state != NavigationState.failed &&
       _usable(fix);
 
-  bool get hasDirection =>
+  bool get hasRouteMatch =>
       _authorized &&
       (state == NavigationState.navigating ||
           state == NavigationState.nearby) &&
       (state != NavigationState.nearby || _usable(_previousWalkingFix)) &&
       _usable(_lastWalkingFix) &&
       identical(fix, _lastWalkingFix);
+
+  bool get hasDirection {
+    final evidence = _walkingCourse;
+    final tracker = progress;
+    return hasRouteMatch &&
+        evidence != null &&
+        tracker != null &&
+        _courseRun != null &&
+        _courseRun == tracker.confirmedRun &&
+        _courseStep == tracker.stepIndex &&
+        identical(evidence.latest, _lastWalkingFix) &&
+        evidence.fresh(clock(), wallClock().toUtc(), rules: rules);
+  }
+
+  CameraAlignment? get currentCameraAlignment {
+    final reading = _cameraFacing, bearing = progress?.confirmedBearing;
+    return hasRouteMatch &&
+            !hasDirection &&
+            !isNearDestination &&
+            reading != null &&
+            bearing != null
+        ? cameraAlignment(
+            reading,
+            bearing,
+            wallNow: wallClock().toUtc(),
+            now: clock(),
+          )
+        : null;
+  }
+
+  String facingHoldTextFor(AppLanguage language) {
+    // No sensor can establish body orientation merely from the phone.
+    final en = language == AppLanguage.english;
+    return switch (currentCameraAlignment) {
+      CameraAlignment.aligned =>
+        en
+            ? 'Camera aligned with the route. Check your surroundings. Walking direction is not yet verified.'
+            : '鏡頭已對準路線。請核對周圍環境，未確認行走方向。',
+      CameraAlignment.left =>
+        en
+            ? 'The route lies to the left of the camera. Check your surroundings.'
+            : '路線位於鏡頭左面。請核對周圍環境。',
+      CameraAlignment.right =>
+        en
+            ? 'The route lies to the right of the camera. Check your surroundings.'
+            : '路線位於鏡頭右面。請核對周圍環境。',
+      CameraAlignment.opposite =>
+        en
+            ? 'The camera faces opposite the route. Check your surroundings.'
+            : '鏡頭朝向與路線相反。請核對周圍環境。',
+      null =>
+        en
+            ? 'Position matched. Walking direction is not verified. Stop and check your surroundings, or use Help.'
+            : '已核對位置。未能確認行走方向。請停低核對周圍環境，或者使用求助。',
+    };
+  }
+
+  void _stopFacingCheck({bool allowNewAttempt = true}) {
+    ++_facingSerial;
+    _facingRequestId = null;
+    _facingFence = null;
+    _cameraFacing = null;
+    if (allowNewAttempt) _facingAttempted = false;
+    final subscription = _facingSubscription;
+    _facingSubscription = null;
+    if (subscription != null) unawaited(subscription.cancel());
+  }
+
+  void _withdrawCourse() {
+    _walkingCourse = null;
+    _lastCourseCandidate = null;
+    _courseRun = _courseStep = null;
+    _stopFacingCheck();
+  }
+
+  void requestFacingCheck() {
+    final service = location;
+    final tracker = progress, currentSession = session;
+    if (service is! NavigationCameraFacingService ||
+        tracker == null ||
+        currentSession == null ||
+        !hasRouteMatch ||
+        hasDirection ||
+        isNearDestination ||
+        tracker.confirmedRun == null) {
+      return;
+    }
+    _stopFacingCheck();
+    _facingAttempted = true;
+    final generation = _generation, episode = _episode;
+    final run = tracker.confirmedRun, step = tracker.stepIndex;
+    final serial = _facingSerial;
+    final request = '$generation/$episode/$serial';
+    final requestedAt = wallClock().toUtc();
+    _facingRequestId = request;
+    _facingFence = requestedAt;
+    bool valid() =>
+        _valid(generation) &&
+        _episode == episode &&
+        identical(session, currentSession) &&
+        identical(progress, tracker) &&
+        _facingRequestId == request &&
+        hasRouteMatch &&
+        !hasDirection &&
+        tracker.confirmedRun == run &&
+        tracker.stepIndex == step &&
+        !isNearDestination;
+    void update(CameraFacingReading? reading) {
+      if (!valid()) return;
+      final wallNow = wallClock().toUtc();
+      if (reading == null || !reading.fresh(wallNow, clock())) {
+        // The native stream's null is revocation. A queued old optical
+        // sample from the SAME request must not resurrect it.
+        if (_facingFence == null || wallNow.isAfter(_facingFence!)) {
+          _facingFence = wallNow;
+        }
+        _cameraFacing = null;
+        _changed();
+        return;
+      }
+      if (reading.requestId != request ||
+          !reading.sampledAt.isAfter(_facingFence ?? requestedAt)) {
+        return;
+      }
+      _facingFence = reading.sampledAt.toUtc();
+      _cameraFacing = reading;
+      _changed();
+    }
+
+    try {
+      _facingSubscription = (service as NavigationCameraFacingService)
+          .watchCameraFacing(request)
+          .listen(
+            update,
+            onError: (Object _) => update(null),
+            onDone: () => update(null),
+          );
+    } catch (_) {
+      update(null); // Optional sensor capability can be unavailable.
+    }
+  }
+
+  void _expireTravelCourse() {
+    final proof = _walkingCourse;
+    if (proof == null ||
+        proof.fresh(clock(), wallClock().toUtc(), rules: rules)) {
+      return;
+    }
+    final now = clock(), wall = wallClock().toUtc();
+    DateTime expiry(LocationFix fix) {
+      final raw = fix.sampledAt!.toUtc().add(rules.maxAge);
+      final receipt = wall.subtract(now - (_sampleMono(fix) + rules.maxAge));
+      return raw.isBefore(receipt) ? raw : receipt;
+    }
+
+    final a = expiry(proof.first), b = expiry(proof.latest);
+    final boundary = a.isBefore(b) ? a : b;
+    if (_courseMinSample == null || boundary.isAfter(_courseMinSample!)) {
+      _courseMinSample = boundary;
+    }
+    _walkingCourse = null;
+    _lastCourseCandidate = null;
+    if (hasRouteMatch && !isNearDestination) {
+      message = facingHoldTextFor(AppLanguage.chinese);
+      _say(message);
+      _changed();
+      if (!_facingAttempted) requestFacingCheck();
+    }
+  }
+
+  bool _newCourseSample(LocationFix fix) {
+    final stamp = fix.sampledAt;
+    return stamp != null &&
+        (_courseMinSample == null || stamp.isAfter(_courseMinSample!));
+  }
+
+  void _updateCourse(
+    LocationFix value, {
+    LocationFix? firstVote,
+    int? firstRun,
+    int? firstStep,
+  }) {
+    final tracker = progress;
+    final run = tracker?.confirmedRun, bearing = tracker?.confirmedBearing;
+    if (tracker == null || run == null || bearing == null) {
+      _withdrawCourse();
+      return;
+    }
+    if (_courseRun != run || _courseStep != tracker.stepIndex) {
+      _withdrawCourse();
+      _courseRun = run;
+      _courseStep = tracker.stepIndex;
+    }
+    final first =
+        _lastCourseCandidate ??
+        (firstRun == run && firstStep == tracker.stepIndex ? firstVote : null);
+    _walkingCourse =
+        first == null || !_newCourseSample(first) || !_newCourseSample(value)
+        ? null
+        : matchingWalkingCoursePair(
+            first,
+            value,
+            bearing,
+            now: clock(),
+            wallNow: wallClock().toUtc(),
+            rules: rules,
+          );
+    _lastCourseCandidate =
+        validatedWalkingCourse(value) == null || !_newCourseSample(value)
+        ? null
+        : value;
+    if (_walkingCourse != null) {
+      _hasEverGuided = true;
+      _stopFacingCheck();
+    }
+  }
 
   bool _timeFresh(LocationFix f) {
     final time = clock();
@@ -461,6 +696,9 @@ class NavigationController extends ChangeNotifier {
     if (!identical(destination, place)) _clearFamiliar();
     destination = place;
     _motionVetoes.clear();
+    _hasEverGuided = false;
+    _courseMinSample = null;
+    _failedReplan = false;
     _lastMotionEligible = null;
     _latestStreamObservation =
         null; // A different trip has no old stream lease.
@@ -679,6 +917,77 @@ class NavigationController extends ChangeNotifier {
     _changed();
   }
 
+  static String? _failureCode(Object error) => switch (error) {
+    NavigationFailure(:final code) => code,
+    PlatformException(:final code) => code,
+    _ => null,
+  };
+
+  Future<LocationFix?> _planningPosition(
+    int generation, {
+    required bool begin,
+  }) async {
+    LocationFix? value;
+    try {
+      value = await location.current();
+    } catch (error) {
+      if (!begin || _failureCode(error) != 'location_poor') rethrow;
+    }
+    if (!_valid(generation)) return null;
+    if (value != null && _usable(value)) return value;
+    if (!begin) {
+      throw const NavigationFailure(
+        'location_poor',
+        '定位暫時不足，請到較開揚位置重試，並開啟精確定位。',
+      );
+    }
+    _withdraw();
+    fix = null;
+    final waiting = Completer<LocationFix?>();
+    _planningWait = waiting;
+    _setHold(NavigationHoldReason.waiting);
+    try {
+      // Once acquired, keep the same live location stream through planning
+      // and walking. Do not start another hardware owner for a late packet.
+      if (_subscription == null || _streamEnded) {
+        await _listen(generation);
+      } else {
+        await _mode(true);
+      }
+      if (!_valid(generation)) return null;
+      return await waiting.future;
+    } finally {
+      if (identical(_planningWait, waiting)) _planningWait = null;
+    }
+  }
+
+  void _cancelPlanningWait() {
+    final pending = _planningWait;
+    _planningWait = null;
+    if (pending != null && !pending.isCompleted) pending.complete(null);
+  }
+
+  void _acceptPlanningFix(LocationFix value) {
+    final waiting = _planningWait;
+    if (waiting == null || waiting.isCompleted) return;
+    final reason = _validateIdentity(value, precision: rules.maxAccuracy);
+    if (reason != null) {
+      if (reason == NavigationHoldReason.precision && _timeFresh(value)) {
+        fix = value;
+      }
+      _setHold(
+        _recoveryTimedOut && reason == NavigationHoldReason.stale
+            ? NavigationHoldReason.unavailable
+            : reason,
+      );
+      return;
+    }
+    // This fix can be used to request a plan, not a walking direction.
+    fix = value;
+    waiting.complete(value);
+    _changed();
+  }
+
   Future<void> _calculate(bool begin, {LocationFix? replanOrigin}) async {
     final place = destination;
     if (place == null || _calculating || _disposed || _background) return;
@@ -694,7 +1003,7 @@ class NavigationController extends ChangeNotifier {
         : null;
     final generation = ++_generation;
     _calculationGeneration = generation;
-    _newGate();
+    _newGate(resetRecovery: !begin);
     announcement = null;
     announcementId++;
     state = NavigationState.locating;
@@ -703,14 +1012,16 @@ class NavigationController extends ChangeNotifier {
     try {
       await _shutdown;
       if (!_valid(generation)) return;
-      final current = replanOrigin ?? await location.current();
-      if (!_valid(generation)) return;
+      final current =
+          replanOrigin ?? await _planningPosition(generation, begin: begin);
+      if (!_valid(generation) || current == null) return;
       if (!_usable(current)) {
         throw const NavigationFailure(
           'location_poor',
           '定位暫時不足，請到較開揚位置重試，並開啟精確定位。',
         );
       }
+      _rememberPlanning(current);
       fix = current;
       state = NavigationState.calculating;
       message = '正在計算步行路線。';
@@ -735,32 +1046,33 @@ class NavigationController extends ChangeNotifier {
           state = NavigationState.preview;
           message = '路線已更新，請重新核對再開始。';
           _say(message);
+          await _stopLocation();
           return;
         }
         found = matches.single;
       }
-      _useRoute(found, place);
       if (begin) {
-        final latest = await location.current();
-        if (!_valid(generation)) return;
-        if (!_usable(latest)) {
-          throw const NavigationFailure('location_poor', '定位暫時不足，請重新定位後開始。');
-        }
+        final latest = await _planningPosition(generation, begin: true);
+        if (!_valid(generation) || latest == null) return;
         if (latest.coordinate.distanceTo(current.coordinate) > 30) {
           throw const NavigationFailure('origin_changed', '計算期間起點已改變，請重新取得路線。');
         }
+        _useRoute(found, place);
         fix = latest;
+        _failedReplan = false;
         session = NavigationSession(
           id: generation,
           destination: place,
           route: found,
         );
         // Planning fixes can describe the preview, never a walking direction.
-        _newGate();
+        _newGate(resetRecovery: false);
         _rememberPlanning(latest);
         state = NavigationState.locationPoor;
         _setHold(NavigationHoldReason.waiting, forceAnnouncement: true);
-        await _listen(generation);
+        if (_subscription == null || _streamEnded) {
+          await _listen(generation);
+        }
         if (!_valid(generation)) return;
         // Keep the reviewed route binding until the first verified walking pair.
         // A saved gate by itself is not the final shop. Do not replay it as
@@ -781,6 +1093,7 @@ class NavigationController extends ChangeNotifier {
         recent = recent.take(10).toList();
         unawaited(_persist());
       } else {
+        _useRoute(found, place);
         state = NavigationState.preview;
         message = '請核對目的地、地址及路線，再開始導航。';
         _say(message);
@@ -788,8 +1101,15 @@ class NavigationController extends ChangeNotifier {
     } catch (e) {
       if (_valid(generation)) {
         session = null;
-        state = NavigationState.failed;
-        _error(e);
+        _failedReplan =
+            replanOrigin != null && route != null && progress != null;
+        if (begin && _denied(e)) {
+          _permissionLost = true;
+          _setHold(NavigationHoldReason.permission, forceAnnouncement: true);
+        } else {
+          state = NavigationState.failed;
+          _error(e);
+        }
         await _stopLocation();
       }
     } finally {
@@ -800,16 +1120,33 @@ class NavigationController extends ChangeNotifier {
 
   // Always recalculate from a new fix: preview origins and paused sessions can move.
   Future<void> start() {
-    if (destination == null || _calculating || _background || _disposed) {
+    if (destination == null || _background || _disposed) {
       return Future<void>.value();
     }
-    if (session != null &&
-        (state == NavigationState.locationPoor ||
-            (state == NavigationState.nearby && !canConfirmEntrance))) {
+    if (_planningWait != null ||
+        (session != null &&
+            (state == NavigationState.locationPoor ||
+                (state == NavigationState.nearby && !canConfirmEntrance)))) {
       return _retryExisting();
     }
-    if (hasDirection) return Future<void>.value();
-    _replanUsed = false;
+    if (_calculating) return Future<void>.value();
+    if (hasRouteMatch) {
+      if (!hasDirection && !isNearDestination) requestFacingCheck();
+      return Future<void>.value();
+    }
+    if (_failedReplan && route != null && progress != null) {
+      // A provider failure cannot turn a yellow retry into an immediate
+      // unbounded route purchase. Recover on the last reviewed route first.
+      _failedReplan = false;
+      session = NavigationSession(
+        id: _generation,
+        destination: destination!,
+        route: route!,
+      );
+      _streamEnded = true;
+      return _retryExisting();
+    }
+    if (!_started || state == NavigationState.paused) _resetRecovery();
     _started = true;
     return _calculate(true);
   }
@@ -826,16 +1163,29 @@ class NavigationController extends ChangeNotifier {
   void _withdraw({bool geometry = true, bool clearUnmatched = true}) {
     _authorized = false;
     _firstMatch = null;
-    _firstStep = null;
+    _firstStep = _firstRun = null;
+    _withdrawCourse();
     _resetEntranceFixes();
-    if (geometry) progress?.resetEvidence();
+    if (geometry) {
+      progress?.resetEvidence();
+    } else {
+      progress?.withdrawMatchedRun();
+    }
     if (clearUnmatched) _clearUnmatched();
   }
 
-  void _newGate() {
-    ++_episode;
+  void _resetRecovery() {
     _quietSince = clock();
     _autoRefreshUsed = false;
+    _manualRefreshUsed = false;
+    _manualReplanCreditUsed = false;
+    _replanUsed = false;
+    _recoveryTimedOut = false;
+  }
+
+  void _newGate({bool resetRecovery = true}) {
+    ++_episode;
+    if (resetRecovery) _resetRecovery();
     _permissionLost = false;
     // A retry/route change withdraws votes but does not erase their expiry.
     // Only an independent valid acquisition can replace that deadline.
@@ -844,7 +1194,6 @@ class NavigationController extends ChangeNotifier {
     _epochUTC = wallClock().toUtc();
     _holdReason = null;
     _pendingHoldSpeech = null;
-    _recoveryTimedOut = false;
   }
 
   Duration _sampleMono(LocationFix f) =>
@@ -868,7 +1217,7 @@ class NavigationController extends ChangeNotifier {
     }
   }
 
-  NavigationHoldReason? _validateIdentity(LocationFix f) {
+  NavigationHoldReason? _validateIdentity(LocationFix f, {double? precision}) {
     final raw = f.sampledAt;
     if (raw != null) {
       if (raw.isAfter(wallClock().toUtc())) return NavigationHoldReason.stale;
@@ -900,7 +1249,7 @@ class NavigationController extends ChangeNotifier {
       }
     }
     if (!_timeFresh(f)) return NavigationHoldReason.stale;
-    if (!_usable(f) || f.accuracy > rules.nearAccuracy) {
+    if (!_usable(f) || f.accuracy > (precision ?? rules.nearAccuracy)) {
       return NavigationHoldReason.precision;
     }
     return null;
@@ -994,29 +1343,45 @@ class NavigationController extends ChangeNotifier {
 
   Future<void> _retryExisting() async {
     final generation = _generation;
-    _newGate();
-    _replanUsed = false;
-    // Withdraw the previous cue before awaiting platform work; retain the
-    // original reviewed route, detector lease, familiar recorder and session.
+    final permissionRetry = _permissionLost;
+    // User retry always withdraws prior cues and old acquisition votes.
+    // It cannot restart the continuous loss clock or replenish automatic
+    // refresh/reroute budget. Allow one explicit additional attempt at
+    // replanning after the original cooldown (G68 reviewed behavior).
+    _lostEvidence();
+    if (_replanUsed && !_manualReplanCreditUsed) {
+      _manualReplanCreditUsed = true;
+      _replanUsed = false;
+    }
     fix = null;
-    _setHold(NavigationHoldReason.waiting, forceAnnouncement: true);
-    if (_streamEnded) {
-      await _reopenStream(generation);
+    final allowRefresh = !_manualRefreshUsed || permissionRetry;
+    _permissionLost = false;
+    _setHold(
+      _recoveryTimedOut
+          ? NavigationHoldReason.unavailable
+          : NavigationHoldReason.waiting,
+      forceAnnouncement: allowRefresh,
+    );
+    final reopen = _streamEnded || _subscription == null;
+    if (!allowRefresh && !reopen) return;
+    if (allowRefresh) _manualRefreshUsed = true;
+    if (reopen) {
+      // Reacquire a stopped subscription without inventing another explicit
+      // refresh allowance after the one permitted retry has been consumed.
+      await _reopenStream(generation, refresh: allowRefresh);
     } else {
       await _mode(true, refresh: true);
     }
   }
 
   static bool _denied(Object error) {
-    final code = switch (error) {
-      NavigationFailure(:final code) => code,
-      PlatformException(:final code) => code,
-      _ => null,
-    };
-    return code == 'location_denied' || code == 'location_permission_changed';
+    final code = _failureCode(error);
+    return code == 'location_denied' ||
+        code == 'location_permission_changed' ||
+        code == 'location_disabled';
   }
 
-  Future<void> _reopenStream(int generation) async {
+  Future<void> _reopenStream(int generation, {bool refresh = true}) async {
     if (!_valid(generation) ||
         _permissionLost ||
         _reopeningGeneration == generation) {
@@ -1024,7 +1389,7 @@ class NavigationController extends ChangeNotifier {
     }
     _reopeningGeneration = generation;
     try {
-      await _listen(generation, refresh: true);
+      await _listen(generation, refresh: refresh);
     } catch (error) {
       if (_valid(generation)) {
         _streamEnded = true;
@@ -1047,8 +1412,12 @@ class NavigationController extends ChangeNotifier {
     final owned = _subscription = location.updates.listen(
       (value) {
         if (!_valid(generation) ||
-            session?.id != generation ||
+            (session?.id != generation && _planningWait == null) ||
             _permissionLost) {
+          return;
+        }
+        if (_planningWait != null) {
+          _acceptPlanningFix(value);
           return;
         }
         _observeFamiliar(value);
@@ -1065,7 +1434,12 @@ class NavigationController extends ChangeNotifier {
               ? NavigationHoldReason.permission
               : NavigationHoldReason.unavailable,
         );
-        if (!_permissionLost) unawaited(_mode(true));
+        if (!_permissionLost) {
+          unawaited(_mode(true));
+        } else {
+          _cancelPlanningWait();
+          unawaited(_stopLocation());
+        }
       },
       onDone: () {
         if (!_valid(generation)) return;
@@ -1089,10 +1463,17 @@ class NavigationController extends ChangeNotifier {
       }
       return;
     }
-    if (!_authorized && !_permissionLost) await _mode(true, refresh: refresh);
-    if (!_valid(generation)) return;
+    if (_permissionLost || !identical(_subscription, owned)) return;
+    if (!_authorized) await _mode(true, refresh: refresh);
+    if (!_valid(generation) ||
+        _permissionLost ||
+        !identical(_subscription, owned)) {
+      return;
+    }
     await location.keepAwake(true);
-    if (!_valid(generation)) {
+    if (!_valid(generation) ||
+        _permissionLost ||
+        !identical(_subscription, owned)) {
       if (_subscription == null || identical(_subscription, owned)) {
         await location.keepAwake(false);
       }
@@ -1104,11 +1485,16 @@ class NavigationController extends ChangeNotifier {
       _familiar?.tick(clock());
       final expired = _expiredEvidence;
       if (expired != null) _expireEvidence(expired);
+      _expireTravelCourse();
+      if (_cameraFacing != null && currentCameraAlignment == null) {
+        _cameraFacing = null;
+        _changed();
+      }
       // Exactly one additional acquisition attempt if the source is silent.
       // Merely redelivering cached data does not reset the watchdog.
       if (state == NavigationState.locationPoor &&
           !_permissionLost &&
-          session?.id == generation) {
+          (session?.id == generation || _planningWait != null)) {
         final since = _quietSince ??= clock();
         final quiet = clock() - since;
         if (quiet >= _silentRefresh && !_autoRefreshUsed) {
@@ -1276,6 +1662,8 @@ class NavigationController extends ChangeNotifier {
     // A new live sample may replace the oldest arrival vote when the latest
     // vote remains fresh. With no new sample the timer withdraws the first
     // expired vote, and the getter never exposes the gap to a caller.
+    _expireTravelCourse();
+    final wasGivingDirection = hasDirection;
     final expired = _expiredObservation;
     if (expired != null) _expireEvidence(expired);
     if (_permissionLost) return;
@@ -1341,6 +1729,7 @@ class NavigationController extends ChangeNotifier {
         _motionVetoes.rememberConstraint(value);
         _firstMatch = value;
         _firstStep = update.pendingStepIndex;
+        _firstRun = update.candidateRun;
       }
       final reason = switch (issue) {
         RouteMatchIssue.duplicate => NavigationHoldReason.duplicate,
@@ -1370,6 +1759,9 @@ class NavigationController extends ChangeNotifier {
       return;
     }
     final recovering = !_authorized;
+    final firstCourseVote = recovering ? _firstMatch : null;
+    final firstCourseRun = recovering ? _firstRun : null;
+    final firstCourseStep = recovering ? _firstStep : null;
     if (recovering) {
       final first = _firstMatch;
       if (!_mutuallyConsistent(first, value) ||
@@ -1377,6 +1769,7 @@ class NavigationController extends ChangeNotifier {
         _motionVetoes.rememberConstraint(value);
         _firstMatch = value;
         _firstStep = update.candidateStepIndex ?? tracker.stepIndex;
+        _firstRun = update.candidateRun;
         _setHold(NavigationHoldReason.firstMatch);
         unawaited(_mode(true));
         return;
@@ -1384,12 +1777,14 @@ class NavigationController extends ChangeNotifier {
       _previousWalkingFix = first;
       _motionVetoes.rememberConstraint(first!);
       _firstMatch = null;
-      _firstStep = null;
+      _firstStep = _firstRun = null;
       _authorized = true;
       _mustMatchPreview = false;
       _pendingHoldSpeech = null;
       _recoveryTimedOut = false;
       _autoRefreshUsed = false;
+      _manualRefreshUsed = false;
+      _manualReplanCreditUsed = false;
       _quietSince = null;
       _replanUsed = false;
       _holdReason = null;
@@ -1400,11 +1795,29 @@ class NavigationController extends ChangeNotifier {
     _motionVetoes.rememberConstraint(value);
     _lastWalkingFix = value;
     state = update.nearby ? NavigationState.nearby : NavigationState.navigating;
-    message = update.nearby ? '已接近目的地，請確認入口。' : '導航中。';
-    if (!wasNearby && update.message != null) {
-      _say(update.message!);
-    } else if (recovering) {
-      _say(nextInstruction());
+    _updateCourse(
+      value,
+      firstVote: firstCourseVote,
+      firstRun: firstCourseRun,
+      firstStep: firstCourseStep,
+    );
+    if (isNearDestination) {
+      _stopFacingCheck();
+      message = '已接近目的地，請確認入口。';
+      if (!wasNearby || recovering) _say(message);
+    } else if (!hasDirection) {
+      // Geometry may still be reliable. This state cannot speak or display
+      // a walk/turn cue or make an old queued instruction current again.
+      message = facingHoldTextFor(AppLanguage.chinese);
+      if (recovering || wasGivingDirection) _say(message);
+      if (!_facingAttempted) requestFacingCheck();
+    } else {
+      message = '導航中。';
+      if (!wasGivingDirection || recovering) {
+        _say(nextInstruction());
+      } else if (update.message != null) {
+        _say(update.message!);
+      }
     }
     _changed();
   }
@@ -1419,7 +1832,7 @@ class NavigationController extends ChangeNotifier {
     }
     _replanUsed = true;
     _lastRecalculation = clock();
-    _newGate();
+    _newGate(resetRecovery: false);
     final generation = ++_generation;
     state = NavigationState.rerouting;
     _say('可能已偏離路線，正在重新計算。');
@@ -1431,18 +1844,36 @@ class NavigationController extends ChangeNotifier {
     await _calculate(true, replanOrigin: origin);
   }
 
-  bool get canConfirmEntrance =>
+  bool get isNearDestination =>
       state == NavigationState.nearby &&
       session != null &&
-      hasDirection &&
+      hasRouteMatch &&
       entranceFixes.length == 2;
 
+  /// Historical API: this is only permission to ask the user to confirm
+  /// an arrival, NOT proof of a shop/door, or authorization to hand off.
+  bool get canConfirmEntrance => isNearDestination;
+
+  bool get canCheckRecordedEntrance =>
+      destination != null &&
+      canCheckRecordedEntranceAt(destination!.coordinate);
+  bool canCheckRecordedEntranceAt(Coordinate entrance) =>
+      isNearDestination &&
+      (progress?.remaining ?? double.infinity) <= rules.linkedEntranceRadius &&
+      entranceFixes.every(
+        (f) =>
+            f.accuracy > 0 &&
+            f.accuracy <= rules.linkedEntranceAccuracy &&
+            f.coordinate.distanceTo(entrance) <= rules.linkedEntranceRadius,
+      );
+
   String nextInstruction({AppLanguage language = AppLanguage.chinese}) {
-    if (!hasDirection) {
-      return appText('暫時沒有有效的下一步指示，請繼續定位或重試。', language);
-    }
-    if (state == NavigationState.nearby) {
+    if (isNearDestination) {
       return appText('已接近目的地，請確認入口。確認入口後可結束導航。', language);
+    }
+    if (!hasDirection) {
+      if (hasRouteMatch) return facingHoldTextFor(language);
+      return appText('暫時沒有有效的下一步指示，請繼續定位或重試。', language);
     }
     final p = progress!;
     if (p.turnPromptFor(language) case final turn?) return turn;
@@ -1522,6 +1953,8 @@ class NavigationController extends ChangeNotifier {
   }
 
   Future<void> _stopLocation() async {
+    _cancelPlanningWait();
+    _withdrawCourse();
     // If GPS stops for pause, background, failure or reroute, do not bridge
     // the unobserved segment. It can only be reviewed/saved as a draft.
     _familiar?.unavailable(permission: false);

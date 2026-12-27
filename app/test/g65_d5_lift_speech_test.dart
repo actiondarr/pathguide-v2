@@ -253,11 +253,20 @@ class _ActualIndoorHost {
     await t.pump(const Duration(milliseconds: 350));
   }
 
-  Future<void> more() async {
-    final button = find.byTooltip('更多操作');
-    expect(button.hitTestable(), findsOneWidget);
-    await t.tap(button);
-    await t.pumpAndSettle();
+  /// Tap the actual current primary repeat action before advancing the fake
+  /// wall clock. This is deliberately a real UI tap, even if the current
+  /// published action is about to be invalidated by an expired frame or map.
+  Future<void> repeatDirect({required bool direction}) async {
+    final label = direction ? '重聽下一步' : '重聽目前狀態';
+    final tooltip = find.byTooltip(label);
+    final control = tooltip.evaluate().isNotEmpty ? tooltip : find.text(label);
+    expect(
+      control.hitTestable(),
+      findsOneWidget,
+      reason: 'Current repeat action: $label',
+    );
+    await t.tap(control.hitTestable());
+    await t.pump(const Duration(milliseconds: 350));
   }
 
   Future<void> frame(
@@ -392,8 +401,7 @@ void main() {
             expect(h.goal, contains('Top Shop'));
             await captureG15(t, 'd5-lift-expired-2001-stopped-normal');
             final beforeRepeat = announcements.length;
-            await h.more();
-            await h.tap('重聽下一步', within: find.byType(BottomSheet));
+            await h.repeatDirect(direction: false);
             await t.pumpAndSettle();
             expect(announcements.length, greaterThan(beforeRepeat));
             expect(announcements.last, contains('方向提示已停'));

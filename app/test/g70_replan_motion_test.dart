@@ -29,6 +29,9 @@ class OriginRouting extends f.Services {
   }
 }
 
+// GPS-only fixtures keep the original route-position gate separate from
+// G72 movement authority. True walking-course tests use explicit device
+// measurement metadata in g72_facing_controller_test.dart.
 void main() {
   late OriginRouting source;
   late NavigationController controller;
@@ -92,7 +95,7 @@ void main() {
         await build();
         await send(1, 0);
         await send(2, 0);
-        expect(controller.hasDirection, true);
+        expect(controller.hasRouteMatch, true);
         final plans = source.origins.length, original = controller.session;
         // Each one-second step moves 22m with 10m accuracy (10+10+3 >= 22).
         // The entire ten-second sequence moves ~220m, not ~50m.
@@ -125,7 +128,7 @@ void main() {
         await send(stationary ? 43 : 14, lastEast, north, stationary);
         await send(stationary ? 44 : 15, lastEast, north, stationary);
         debugPrint(
-          'AUDIT replan drift=$example extraRequests=${requests - plans} directions=${controller.hasDirection}',
+          'AUDIT replan drift=$example extraRequests=${requests - plans} directions=${controller.hasRouteMatch}',
         );
         expect(
           requests,
@@ -133,6 +136,7 @@ void main() {
           reason: 'No provider request from a physically inconsistent acquisition sequence.',
         );
         expect(controller.session, same(original));
+        expect(controller.hasRouteMatch, isFalse);
         expect(controller.hasDirection, isFalse);
         expect(controller.entranceFixes, isEmpty);
         expect(controller.walkingTask, true);
@@ -147,10 +151,11 @@ void main() {
         await build();
         await send(1, 0, 0, stationary);
         await send(2, 0, 0, stationary);
-        expect(controller.hasDirection, true);
+        expect(controller.hasRouteMatch, true);
         final plans = source.origins.length, original = controller.session;
         for (final s in [64, 69, 74]) {
           await send(s, 145, 0, stationary);
+          expect(controller.hasRouteMatch, isFalse);
           expect(controller.hasDirection, isFalse);
           expect(controller.entranceFixes, isEmpty);
         }
@@ -158,9 +163,10 @@ void main() {
         expect(source.origins.last.distanceTo(f.point(145)), lessThan(0.1));
         expect(controller.session, isNot(same(original)));
         await send(75, 145, 0, stationary);
+        expect(controller.hasRouteMatch, isFalse);
         expect(controller.hasDirection, isFalse);
         await send(76, 145, 0, stationary);
-        expect(controller.hasDirection, isTrue);
+        expect(controller.hasRouteMatch, isTrue);
         expect(controller.entranceFixes, hasLength(2));
       },
     );

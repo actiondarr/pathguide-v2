@@ -6,6 +6,9 @@ import 'package:pathguide/navigation/route_progress.dart';
 import 'navigation_test.dart' as f;
 import 'g68_progress_safety_test.dart' as g;
 
+// GPS-only fixtures keep the original route-position gate separate from
+// G72 movement authority. True walking-course tests use explicit device
+// measurement metadata in g72_facing_controller_test.dart.
 void main() {
   _controllerGeometryChecks();
   test(
@@ -108,6 +111,7 @@ void main() {
           ),
         );
       }
+      expect(nav.hasRouteMatch, isFalse);
       expect(nav.hasDirection, isFalse);
       expect(nav.progress!.along, closeTo(0, .1));
       expect(nav.canConfirmEntrance, isFalse);
@@ -186,10 +190,11 @@ void _controllerGeometryChecks() {
     await _journey([f.point(0), f.point(250)], [0], (nav, put) async {
       put(0, 0, 1000, 3);
       put(0, 0, 2000, 3);
-      expect(nav.hasDirection, true);
+      expect(nav.hasRouteMatch, true);
       var t = 2000;
       for (final x in [29, 58, 87, 87]) {
         put(x.toDouble(), 0, t += 1000, 3);
+        expect(nav.hasRouteMatch, false);
         expect(nav.hasDirection, false);
         expect(nav.progress!.along, closeTo(0, .1));
       }
@@ -202,17 +207,19 @@ void _controllerGeometryChecks() {
       for (final x in [0, 1, 21, 41, 61, 81, 99]) {
         put(x.toDouble(), 0, t += 10000, 3);
       }
-      expect(nav.hasDirection, true);
+      expect(nav.hasRouteMatch, true);
       final highest = nav.progress!.furthestConfirmedAlong;
       put(99, 0, t += 1000, 50);
       put(80, 0, t += 8000, 3); // 19m return needs physical walking time.
+      expect(nav.hasRouteMatch, false);
       expect(nav.hasDirection, false);
       expect(nav.entranceFixes, isEmpty);
       expect(nav.progress!.furthestConfirmedAlong, highest);
       put(80, 0, t += 1000, 3);
-      expect(nav.hasDirection, true);
+      expect(nav.hasRouteMatch, true);
       expect(nav.progress!.nextDistance, closeTo(20, .1));
       expect(nav.nextInstruction(), isNot(contains('1 米後')));
+      expect(nav.progress!.turnPrompt ?? '', isNot(contains('1 米後')));
       expect(nav.progress!.furthestConfirmedAlong, highest);
     });
   });
@@ -225,12 +232,13 @@ void _controllerGeometryChecks() {
       put(100, 8, t += 3000, 3);
       put(100, 9, t += 1000, 3);
       expect(nav.progress!.stepIndex, 1);
-      expect(nav.hasDirection, true);
+      expect(nav.hasRouteMatch, true);
       put(100, 9, t += 1000, 50);
       put(95, 0, t += 8000, 3); // Return before the bend at a plausible speed.
+      expect(nav.hasRouteMatch, false);
       expect(nav.hasDirection, false);
       put(95, 0, t += 1000, 3);
-      expect(nav.hasDirection, true);
+      expect(nav.hasRouteMatch, true);
       expect(nav.progress!.stepIndex, 0);
       expect(nav.progress!.nextDistance, closeTo(5, .1));
       expect(nav.progress!.furthestConfirmedAlong, greaterThan(108));
@@ -246,13 +254,14 @@ void _controllerGeometryChecks() {
         ) async {
           put(0, 0, 1000, 3);
           put(0, 0, 2000, 3);
-          expect(nav.hasDirection, true);
+          expect(nav.hasRouteMatch, true);
           put(0, 0, 3000, 50);
           put(d.toDouble(), 0, 52000, 13);
+          expect(nav.hasRouteMatch, false);
           expect(nav.hasDirection, false);
           expect(nav.progress!.along, closeTo(0, .05));
           put(d.toDouble(), 0, 53000, 13);
-          expect(nav.hasDirection, d <= 120);
+          expect(nav.hasRouteMatch, d <= 120);
           expect(nav.progress!.along, closeTo(d <= 120 ? d : 0, .1));
         });
       },

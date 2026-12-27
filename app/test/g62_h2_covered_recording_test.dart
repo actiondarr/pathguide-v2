@@ -604,6 +604,7 @@ void main() {
               coordinate: metres(x, 0),
               accuracy: 3,
               sampledAt: replayAt(sec),
+              courseAccuracy: speed == 0 ? null : 6,
               receivedAt: elapsed(sec),
               speed: speed,
               speedAccuracy: 0.2,
@@ -806,6 +807,8 @@ void main() {
         );
         checkpoint("GPS seam direction-ready");
         final followingBefore = spokenCount(followingMessage);
+        await walk(28, 62);
+        expect(spokenCount(followingMessage), followingBefore);
         await walk(30, 66);
         checkpoint("GPS directional movement");
         await pollUntil(

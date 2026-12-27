@@ -12,6 +12,7 @@ import 'package:pathguide/navigation/platform_navigation.dart';
 import 'package:pathguide/settings/app_settings.dart';
 
 import 'navigation_test.dart' as f;
+import 'support/g68_direction_fixture.dart';
 
 WalkingRoute candidate(
   String id, {
@@ -78,12 +79,24 @@ NavigationController controller(f.Services services) => NavigationController(
   location: services,
   store: f.MemoryStore(),
   clock: () => services.now,
+  wallClock: () => syntheticNavigationWall(services),
 );
 
-void matchCurrentRoute(f.Services services) {
-  for (var i = 0; i < 2; i++) {
-    services.now += const Duration(seconds: 1);
-    services.emit(0);
+void matchCurrentRoute(
+  f.Services services,
+  NavigationController nav, {
+  double? course,
+}) {
+  if (course == null) {
+    confirmSyntheticRouteMatch(services, nav);
+  } else {
+    confirmSyntheticDirection(
+      services,
+      nav,
+      course: course,
+      firstEast: 1,
+      secondEast: 2,
+    );
   }
 }
 
@@ -124,7 +137,7 @@ void main() {
       speaker.delayedStop = Completer<void>();
       await nav.start();
       expect(nav.hasDirection, isFalse);
-      matchCurrentRoute(services);
+      matchCurrentRoute(services, nav, course: 90);
       await tester.pumpAndSettle();
       expect(nav.state, NavigationState.navigating);
       expect(speaker.words.where((s) => s.startsWith('開始戶外導航，目的地：')), isEmpty);
@@ -136,7 +149,7 @@ void main() {
       expect(speaker.words.where((s) => s.startsWith('開始戶外導航，目的地：')), isEmpty);
       await tester.runAsync(nav.start);
       expect(nav.hasDirection, isFalse);
-      matchCurrentRoute(services);
+      matchCurrentRoute(services, nav, course: 90);
       await tester.pumpAndSettle();
       final cue = speaker.words.where((s) => s.startsWith('開始戶外導航，目的地：'));
       await tester.runAsync(() => Future<void>.delayed(Duration.zero));
@@ -152,7 +165,7 @@ void main() {
       await tester.runAsync(nav.pause);
       await tester.runAsync(nav.start);
       expect(nav.hasDirection, isFalse);
-      matchCurrentRoute(services);
+      matchCurrentRoute(services, nav, course: 90);
       await tester.pumpAndSettle();
       await tester.runAsync(() => Future<void>.delayed(Duration.zero));
       await tester.pumpAndSettle();
@@ -284,7 +297,7 @@ void main() {
       ];
       await nav.start();
       expect(nav.hasDirection, isFalse);
-      matchCurrentRoute(services);
+      matchCurrentRoute(services, nav);
       expect(nav.state, NavigationState.navigating);
       expect(nav.session!.route.id, 'new-second');
       expect(services.comparisons, 2);
@@ -411,7 +424,7 @@ void main() {
         (s) => s.contains('沿備選路線前進'),
       );
       expect(matchingDirections, hasLength(1));
-      matchCurrentRoute(services);
+      matchCurrentRoute(services, nav, course: 66);
       await tester.pumpAndSettle();
       expect(startCue, hasLength(1));
       expect(matchingDirections, hasLength(2));
@@ -420,7 +433,7 @@ void main() {
         await nav.start();
       });
       expect(nav.hasDirection, isFalse);
-      matchCurrentRoute(services);
+      matchCurrentRoute(services, nav, course: 66);
       await tester.pumpAndSettle();
       expect(
         speaker.words.where((s) => s.startsWith('開始戶外導航，目的地：')),

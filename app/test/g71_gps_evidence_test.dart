@@ -6,6 +6,9 @@ import 'g68_controller_safety_test.dart' show ManualTimer, epoch;
 import 'g70_replan_motion_test.dart' show OriginRouting;
 import 'navigation_test.dart' as f;
 
+// GPS-only fixtures keep the original route-position gate separate from
+// G72 movement authority. True walking-course tests use explicit device
+// measurement metadata in g72_facing_controller_test.dart.
 void main() {
   late OriginRouting gps;
   late NavigationController nav;
@@ -65,7 +68,8 @@ void main() {
   }
 
   void stop({String? why}) {
-    expect(nav.hasDirection, isFalse, reason: why);
+    expect(nav.hasRouteMatch, isFalse, reason: why);
+    expect(nav.hasDirection, isFalse);
     expect(nav.entranceFixes, isEmpty);
     expect(nav.canConfirmEntrance, isFalse);
     expect(nav.nextInstruction(), contains('沒有有效'));
@@ -88,7 +92,7 @@ void main() {
             await open();
             await send(1000);
             await send(2000);
-            expect(nav.hasDirection, isTrue);
+            expect(nav.hasRouteMatch, isTrue);
             await send(3000, y: 22);
             stop();
             if (candidate) {
@@ -122,7 +126,7 @@ void main() {
             await send(14000);
             stop();
             await send(15000);
-            expect(nav.hasDirection, isTrue);
+            expect(nav.hasRouteMatch, isTrue);
           },
         );
       }
@@ -136,7 +140,7 @@ void main() {
           await open();
           await send(1000);
           await send(2000);
-          expect(nav.hasDirection, isTrue);
+          expect(nav.hasRouteMatch, isTrue);
           await send(3000, y: 22);
           stop();
           await send(3200);
@@ -164,7 +168,7 @@ void main() {
           await send(13500);
           stop();
           await send(13600);
-          expect(nav.hasDirection, isTrue);
+          expect(nav.hasRouteMatch, isTrue);
         },
       );
     }
@@ -173,7 +177,7 @@ void main() {
     await open(1000, 'mall/synthetic/selected-shop');
     await send(1000);
     await send(2000);
-    expect(nav.hasDirection, isTrue);
+    expect(nav.hasRouteMatch, isTrue);
     final destination = nav.destination, initial = nav.session;
     for (final time in [64000, 69000, 74000]) {
       await send(time, x: 145);
@@ -188,7 +192,7 @@ void main() {
     await send(75000, x: 145);
     stop();
     await send(76000, x: 146);
-    expect(nav.hasDirection, isTrue);
+    expect(nav.hasRouteMatch, isTrue);
     expect(nav.entranceFixes, hasLength(2));
   });
   for (final row in [
@@ -208,7 +212,8 @@ void main() {
             speed: still ? 0 : null,
             speedError: still ? 0.2 : null,
           );
-          outputs.add(nav.hasDirection);
+          outputs.add(nav.hasRouteMatch);
+          expect(nav.hasDirection, isFalse);
           arrival.add(nav.canConfirmEntrance);
           proofs.add(nav.entranceFixes.length);
         }
@@ -251,7 +256,7 @@ void main() {
               speed: still ? 0 : null,
               speedError: still ? 0.2 : null,
             );
-            expect(nav.hasDirection, isTrue);
+            expect(nav.hasRouteMatch, isTrue);
             for (var i = 1; i * step <= 199; i++) {
               await send(
                 2000 + i * 1000,
@@ -275,7 +280,7 @@ void main() {
           await open(2000);
           await send(1000);
           await send(2000);
-          expect(nav.hasDirection, isTrue);
+          expect(nav.hasRouteMatch, isTrue);
           final original = nav.session, plans = gps.origins.length;
           if (jump) {
             for (final i in [3, 8, 13, 14, 15]) {
@@ -294,7 +299,7 @@ void main() {
             gps.origins.length,
             plans,
             reason:
-                'new route built; direction=${nav.hasDirection}; entrance=${nav.entranceFixes.length}',
+                'new route built; direction=${nav.hasRouteMatch}; entrance=${nav.entranceFixes.length}',
           );
           expect(nav.session, same(original));
           stop();
@@ -317,7 +322,7 @@ void main() {
               speedError: hasSpeed ? 0.2 : null,
             );
             if (i >= 1) {
-              expect(nav.hasDirection, isTrue, reason: 'independent fix $i');
+              expect(nav.hasRouteMatch, isTrue, reason: 'independent fix $i');
             }
           }
           expect(nav.canConfirmEntrance, speed != 0);

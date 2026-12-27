@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../tts/announcer.dart';
+import '../tts/flutter_tts_speaker.dart';
 import '../ui/screen_reader.dart';
 
 /// Only the newest cue may speak after a delayed TTS stop.
@@ -17,26 +18,52 @@ mixin RouteSpeech<T extends StatefulWidget> on State<T> {
     await routeSpeaker.stop();
   }
 
-  Future<void> say(String message, {bool Function()? isCurrent}) async {
+  Future<void> say(String message, {bool Function()? isCurrent}) =>
+      speakBoundRouteMessage(message, isCurrent: isCurrent);
+
+  /// The exact publication's authorisation survives through native TTS
+  /// preparation. A request which never reaches speak isn't a submission.
+  Future<void> speakBoundRouteMessage(
+    String message, {
+    bool Function()? isCurrent,
+    String? Function()? latestText,
+    void Function(Object)? onFailure,
+  }) async {
     if (!mounted || !speechAllowed || isCurrent?.call() == false) return;
     final ticket = ++_speechEpoch;
+    bool current() =>
+        mounted &&
+        speechAllowed &&
+        ticket == _speechEpoch &&
+        (isCurrent?.call() ?? true);
+    String? words() => latestText == null ? message : latestText();
     try {
       if (MediaQuery.accessibleNavigationOf(context)) {
-        if (MediaQuery.supportsAnnounceOf(context)) {
-          onSpeechSubmitted(message, voiceOver: true);
-          await context.announceToScreenReader(message);
+        if (MediaQuery.supportsAnnounceOf(context) && current()) {
+          final actual = words();
+          if (actual == null || !current()) return;
+          onSpeechSubmitted(actual, voiceOver: true);
+          await context.announceToScreenReader(actual);
         }
         return;
       }
       await routeSpeaker.stop();
-      if (mounted &&
-          speechAllowed &&
-          ticket == _speechEpoch &&
-          isCurrent?.call() != false) {
-        onSpeechSubmitted(message, voiceOver: false);
-        await routeSpeaker.speak(message);
+      if (!current()) return;
+      final speaker = routeSpeaker;
+      if (speaker is FlutterTtsSpeaker) {
+        await speaker.speakLatestIfCurrent(
+          words,
+          isCurrent: current,
+          onSubmit: (actual) => onSpeechSubmitted(actual, voiceOver: false),
+        );
+      } else {
+        final actual = words();
+        if (actual == null || !current()) return;
+        onSpeechSubmitted(actual, voiceOver: false);
+        await speaker.speak(actual);
       }
-    } catch (_) {
+    } catch (error) {
+      onFailure?.call(error);
       // The current status remains accessible in the page.
     }
   }

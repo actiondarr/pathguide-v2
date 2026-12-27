@@ -339,4 +339,38 @@ void main() {
     out.finish();
     await fresh;
   });
+
+  test(
+    'G72 user request cannot cancel preparing turn; safety can supersede both',
+    () async {
+      final out = Output(), hub = SpeechCoordinator(out);
+      final wait = out.stopping = Completer<void>();
+      final turn = hub.speakNavigation(
+        'turn',
+        isCurrent: () => true,
+        priority: NavigationSpeechPriority.maneuver,
+      );
+      await tick();
+      final dropped = <SceneSpeechEvent>[];
+      await hub.speakNavigation(
+        'repeat',
+        isCurrent: () => true,
+        priority: NavigationSpeechPriority.request,
+        onEvent: dropped.add,
+      );
+      expect(dropped, [SceneSpeechEvent.cancelled]);
+      final stop = hub.speakNavigation(
+        'stop',
+        isCurrent: () => true,
+        priority: NavigationSpeechPriority.safety,
+      );
+      wait.complete();
+      await tick();
+      await tick();
+      expect(out.words, ['stop']);
+      out.finish();
+      await turn;
+      await stop;
+    },
+  );
 }

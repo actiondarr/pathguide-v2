@@ -189,13 +189,36 @@ class _Harness {
     await t.pumpAndSettle();
   }
 
-  Future<void> replay() async {
-    final more = find.bySemanticsLabel(cfg.english ? 'More actions' : '更多操作');
-    await t.ensureVisible(more);
-    await t.tap(more);
+  Future<void> travel(
+    double x, [
+    double y = 0,
+    double course = 90,
+    double speed = 2,
+    int sec = 1,
+  ]) async {
+    service.now += Duration(seconds: sec);
+    service.stream.add(
+      LocationFix(
+        coordinate: gps.point(x, y),
+        accuracy: 3,
+        ageSeconds: 0,
+        sampledAt: _epoch.add(service.now),
+        receivedAt: service.now,
+        course: course,
+        courseAccuracy: 6,
+        speed: speed,
+        speedAccuracy: .1,
+      ),
+    );
+    await t.pump();
     await t.pumpAndSettle();
-    final repeat = find.widgetWithText(OutlinedButton, appText('重播下一步', lang));
-    expect(t.widget<OutlinedButton>(repeat).onPressed, isNotNull);
+  }
+
+  Future<void> replay() async {
+    final repeat = find.bySemanticsLabel(
+      cfg.english ? 'Repeat next instruction' : '重聽下一步',
+    );
+    expect(repeat, findsOneWidget);
     await t.ensureVisible(repeat);
     await t.tap(repeat);
     await t.pumpAndSettle();
@@ -226,19 +249,21 @@ void main() {
           await h.open();
           await h.fix(0);
           await h.fix(0);
+          expect(h.nav.hasRouteMatch, isTrue);
+          expect(h.nav.hasDirection, isFalse);
           for (var x = 2; x <= 20; x += 2) {
-            await h.fix(x.toDouble());
+            await h.travel(x.toDouble(), 0, 90, 2);
           }
           for (var y = 2; y <= 40; y += 2) {
-            await h.fix(20, y.toDouble());
+            await h.travel(20, y.toDouble(), 0, 2);
           }
           for (final x in [22.0, 24.0, 26.0, 28.0, 29.0]) {
-            await h.fix(x, 40);
+            await h.travel(x, 40, 90, 2);
           }
           expect(h.nav.hasDirection, isTrue);
           expect(h.nav.progress!.stepIndex, 2);
           for (final x in [27.0, 25.0, 23.0, 22.0]) {
-            await h.fix(x, 40);
+            await h.travel(x, 40, 270, 2);
           }
           await h.fix(22, 40, 50);
           expect(h.nav.hasDirection, isFalse);
@@ -247,6 +272,11 @@ void main() {
           expect(h.nav.hasDirection, isFalse);
           await h.fix(20, 23);
           await h.fix(20, 23);
+          expect(h.nav.hasRouteMatch, isTrue);
+          expect(h.nav.hasDirection, isFalse);
+          await h.travel(20, 21, 180, 2);
+          await h.travel(20, 22, 0, 1);
+          await h.travel(20, 23, 0, 1);
           expect(h.nav.hasDirection, isTrue);
           expect(h.nav.progress!.stepIndex, 1);
           final card = h.card;
@@ -262,7 +292,7 @@ void main() {
           expect(h.all.skip(base).where((line) => line.contains(old)), isEmpty);
           expect(replay, isNotEmpty);
           for (var y = 25; y <= 39; y += 2) {
-            await h.fix(20, y.toDouble());
+            await h.travel(20, y.toDouble(), 0, 2);
           }
           expect(h.card, contains('右轉第三街'));
           expect(
@@ -291,14 +321,16 @@ void main() {
         await h.open();
         await h.fix(0);
         await h.fix(0);
+        expect(h.nav.hasRouteMatch, isTrue);
+        expect(h.nav.hasDirection, isFalse);
         for (var x = 2; x <= 20; x += 2) {
-          await h.fix(x.toDouble());
+          await h.travel(x.toDouble(), 0, 90, 2);
         }
         for (var y = 2; y <= 40; y += 2) {
-          await h.fix(20, y.toDouble());
+          await h.travel(20, y.toDouble(), 0, 2);
         }
         for (final x in [22.0, 24.0, 26.0, 28.0, 29.0]) {
-          await h.fix(x, 40);
+          await h.travel(x, 40, 90, 2);
         }
         expect(h.nav.hasDirection, isTrue);
         expect(h.nav.progress!.stepIndex, 2);
@@ -308,6 +340,11 @@ void main() {
         await h.fix(20, 35, 3, 8);
         expect(h.nav.hasDirection, isFalse);
         await h.fix(20, 35);
+        expect(h.nav.hasRouteMatch, isTrue);
+        expect(h.nav.hasDirection, isFalse);
+        await h.travel(20, 33, 180, 2);
+        await h.travel(20, 34, 0, 1);
+        await h.travel(20, 35, 0, 1);
         final restored = h.card;
         final restoredArrow = t
             .widget<GuideStatus>(find.byType(GuideStatus))
@@ -326,10 +363,7 @@ void main() {
         final beforeReplay = h.all.length;
         await h.replay();
         final replayOut = h.all.skip(beforeReplay).toList();
-        await h.fix(
-          20,
-          35,
-        ); // Third fresh observation must retain the correct turn.
+        await h.travel(20, 36, 0, 1); // A new valid northbound metre.
         final third = h.card;
         final thirdArrow = t.widget<GuideStatus>(find.byType(GuideStatus)).icon;
         debugPrint(
@@ -367,6 +401,8 @@ void main() {
         await h.open(methodChannelVoice: true);
         await h.fix(0);
         await h.fix(0);
+        expect(h.nav.hasRouteMatch, isTrue);
+        expect(h.nav.hasDirection, isFalse);
         final base = h.words.length;
         // Exact generated metre advance: standard first cue at 49m,
         // near cue at 13m (two independent matched samples).
@@ -376,7 +412,7 @@ void main() {
             h.delayNextRate = stage == 'voice-preparation';
             h.delayNextAudio = stage == 'audio-session';
           }
-          await h.fix(x.toDouble());
+          await h.travel(x.toDouble(), 0, 90, 1);
           if (h.nativeDelay case final pending? when !pending.isCompleted) {
             if (x != 51 && x != 87) {
               pending.complete();
@@ -425,13 +461,15 @@ void main() {
         await h.open(methodChannelVoice: true);
         await h.fix(0);
         await h.fix(0);
+        expect(h.nav.hasRouteMatch, isTrue);
+        expect(h.nav.hasDirection, isFalse);
         for (var m = 1; m <= 50; m++) {
-          await h.fix(m.toDouble());
+          await h.travel(m.toDouble(), 0, 90, 1);
         }
         h.delayNextRate = revoke == 'cross-phase-voice';
         h.delayNextAudio = !h.delayNextRate;
         final before = h.words.length;
-        await h.fix(51);
+        await h.travel(51, 0, 90, 1);
         final pending = h.nativeDelay;
         expect(
           pending,
@@ -449,12 +487,15 @@ void main() {
             isFalse,
           );
           await h.fix(52);
-          expect(h.nav.hasDirection, isFalse);
           await h.fix(52);
+          expect(h.nav.hasRouteMatch, isTrue);
+          expect(h.nav.hasDirection, isFalse);
+          await h.travel(53, 0, 90, 1);
+          await h.travel(54, 0, 90, 1);
           expect(h.nav.hasDirection, isTrue);
           expect(
             h.words.skip(before).where((w) => w.contains('左轉進入測試路')).single,
-            contains('48'),
+            contains('46'),
           );
         } else if (revoke == 'pause') {
           final pause = find.bySemanticsLabel('暫停導航');
@@ -470,7 +511,7 @@ void main() {
           );
         } else if (revoke == 'unconfirmed-near') {
           for (var m = 52; m <= 86; m++) {
-            await h.fix(m.toDouble());
+            await h.travel(m.toDouble(), 0, 90, 1);
           }
           expect(
             h.nav.progress!.turnPrompt,
@@ -483,7 +524,7 @@ void main() {
             h.words.skip(before).where((w) => w.contains('左轉進入測試路')),
             isEmpty,
           );
-          await h.fix(87);
+          await h.travel(87, 0, 90, 1);
           expect(
             h.words.skip(before).where((w) => w.contains('左轉進入測試路')).single,
             contains('13'),
@@ -492,7 +533,7 @@ void main() {
           // Still waiting when the advance phase has disappeared. Only the
           // newly confirmed near phase may issue its own utterance.
           for (var m = 52; m <= 88; m++) {
-            await h.fix(m.toDouble());
+            await h.travel(m.toDouble(), 0, 90, 1);
           }
           pending.complete();
           await t.pumpAndSettle();

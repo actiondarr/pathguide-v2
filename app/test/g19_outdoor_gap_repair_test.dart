@@ -185,9 +185,13 @@ void main() {
     final session = OutdoorGapRepairSession(source: original(), leftSegment: 0);
     walkBridge(session);
     final replay = OutdoorReplay(session.repairedCopy());
-    void walk(int t, int x, {double speed = 1.4}) =>
-        replay.fix(fix(t, x, 0, course: 90, speed: speed), elapsed(t), at(t));
+    void walk(int t, int x, {double speed = 1.4}) => replay.fix(
+      fix(t, x, 0, course: 90, courseAccuracy: 4, speed: speed),
+      elapsed(t),
+      at(t),
+    );
     walk(0, 0, speed: 0);
+    walk(1, 2); // independent post-start measured course
     walk(3, 6);
     walk(6, 12);
     walk(9, 20);
@@ -206,6 +210,7 @@ void main() {
     expect(replay.inGap, isTrue);
     expect(replay.confirmEnd(elapsed(18)), isFalse);
     walk(21, 30, speed: 0);
+    walk(22, 32);
     walk(24, 36);
     expect(replay.positionMatched, isTrue);
     expect(replay.currentRecordedSegment, 2);
@@ -219,6 +224,7 @@ void main() {
     expect(replay.nextTurn, isNull);
     expect(replay.nearbyMarks, isEmpty);
     walk(39, 60, speed: 0);
+    walk(40, 62);
     walk(42, 66);
     expect(replay.positionMatched, isTrue);
     walk(45, 76);

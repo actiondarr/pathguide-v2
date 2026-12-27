@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,10 +7,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/mall/mall_return_page.dart';
+import 'package:pathguide/mall/mall_camera.dart';
 import 'package:pathguide/mall/mall_store.dart';
 import 'package:pathguide/mall/mall_map.dart';
 
-import 'support/mall_fixture.dart' show mallCapture;
+import 'support/mall_fixture.dart' show mallCapture, MallFork;
 
 import 'package:pathguide/mall/mall_recording.dart';
 import 'package:pathguide/navigation/navigation_controller.dart';
@@ -29,11 +31,49 @@ import 'mall_page_test.dart' show tapLabel, waitFor, photoReply, analyzeReply;
 import 'route_camera_fixture.dart';
 import 'navigation_test.dart' as gps;
 import 'navigation_phase_b_test.dart' show controller;
-import 'indoor_transfer_test.dart' show approach;
 import 'outdoor_route_page_test.dart' show TestLocation, RecordingSpeaker;
 import 'outdoor_route_fixtures.dart' show at, elapsed;
 import 'support/g15_capture.dart';
 import 'support/g68_direction_fixture.dart';
+import 'support/g71_test_events.dart';
+
+// Delay only the actual final authenticated map read: all previous
+// camera, map and store operations are the real implementation.
+class _FinalExitReadBarrier implements MallStore {
+  _FinalExitReadBarrier(this.real, this.cameraStopped);
+  final MallStore real;
+  final bool Function() cameraStopped;
+  final entered = Completer<void>(), release = Completer<void>();
+  int _afterStopReads = 0;
+  bool reject = false;
+  @override
+  Future<MallSavedMap> readCurrent(String id) => real.readCurrent(id);
+  @override
+  Stream<void> invalidations(MallSavedMap saved) => real.invalidations(saved);
+  @override
+  Stream<void> get catalogChanges => real.catalogChanges;
+  @override
+  int get catalogGeneration => real.catalogGeneration;
+  @override
+  Future<bool> isCurrent(MallSavedMap saved) async {
+    final current = await real.isCurrent(saved);
+    if (cameraStopped() && ++_afterStopReads == 2) {
+      entered.complete();
+      await release.future;
+      if (reject) throw StateError('actual storage read unavailable');
+    }
+    return current;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _ExitClock extends MallCamera {
+  Duration value = const Duration(milliseconds: 500);
+  @override
+  Duration get now => value;
+}
 
 class ReturnHost {
   ReturnHost(this.t);
@@ -46,6 +86,7 @@ class ReturnHost {
   final settings = AppSettings.memory();
   final destinations = gps.MemoryStore();
   final place = gps.place();
+  _ExitClock? _exitClock;
   int compared = 0, sequence = 0, activeReference = 0;
   (int, int, bool)? next;
   int finished = 0;
@@ -76,7 +117,11 @@ class ReturnHost {
     });
   }
 
-  Future<void> setup({bool recorded = true, bool alternate = false}) async {
+  Future<void> setup({
+    bool recorded = true,
+    bool alternate = false,
+    bool secondVersion = false,
+  }) async {
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     t.view.physicalSize = const Size(430, 932);
     t.view.devicePixelRatio = 1;
@@ -120,7 +165,24 @@ class ReturnHost {
         );
         d.recordExit(gate.id);
       }
-      final map = await mall.saveRecording(d);
+      var map = await mall.saveRecording(d);
+      if (secondVersion) {
+        final revision = MallRecording(
+          id: map.map.id,
+          name: map.map.name,
+          floor: MallFork.floor,
+          existing: map,
+        );
+        revision.continueFrom(f.fork.start.id);
+        revision.beginSegment(MallDirection.straight);
+        revision.recordApproach(mallCapture(revision.id, 31));
+        revision.finishSegment(
+          name: 'Additional annex',
+          capture: mallCapture(revision.id, 32),
+        );
+        map = await mall.saveRecording(revision);
+        expect(map.version, 2);
+      }
       final outdoor = OutdoorRouteStore(
         await EncryptedRouteStore.open(
           root: Directory('${root.path}/outdoor'),
@@ -196,6 +258,8 @@ class ReturnHost {
     bool arrived = true,
     bool expectPark = true,
     bool outdoorUnavailable = false,
+    MallStore? guidanceStore,
+    bool controlClock = false,
     Widget Function(Place, VoidCallback, VoidCallback)? mapBuilder,
     Widget Function(
       RouteSnapshot,
@@ -210,7 +274,7 @@ class ReturnHost {
         debugShowCheckedModeBanner: false,
         home: MallReturnPage(
           settings: settings,
-          store: store,
+          store: guidanceStore ?? store,
           saved: saved,
           initialShopId: arrived ? f.fork.bookShop.id : null,
           onFinished: () => finished++,
@@ -221,6 +285,9 @@ class ReturnHost {
             return outdoor;
           },
           mapPageBuilder: mapBuilder,
+          exitCameraFactory: controlClock
+              ? () => _exitClock = _ExitClock()
+              : null,
           recordedPageBuilder: recordedBuilder,
         ),
       ),
@@ -251,6 +318,9 @@ class ReturnHost {
 
   Future<void> frame(int ref, int steps, bool stationary) async {
     final expected = compared + 1;
+    if (_exitClock case final clock?) {
+      clock.value += const Duration(milliseconds: 600);
+    }
     next = (ref, steps, stationary);
     await t.pump(const Duration(milliseconds: 801));
     for (var i = 0; i < 160 && compared < expected; i++) {
@@ -280,6 +350,125 @@ class ReturnHost {
 }
 
 void main() {
+  for (final scenario in [
+    '1999',
+    '2000',
+    '2001',
+    'expired',
+    'background',
+    'closed',
+    'rollback',
+    'read-error',
+  ]) {
+    testWidgets('G72 exit last asynchronous read blocks $scenario', (t) async {
+      final h = ReturnHost(t);
+      await h.setup(secondVersion: scenario == 'rollback');
+      final barrier = _FinalExitReadBarrier(
+        h.store,
+        () => h.native.calls.contains('stop'),
+      );
+      int launches = 0;
+      try {
+        await h.open(
+          guidanceStore: barrier,
+          controlClock: true,
+          mapBuilder: (place, finish, cancel) {
+            launches++;
+            return const Scaffold(body: Text('outdoor-launched'));
+          },
+        );
+        await h.select('測試公園');
+        await h.walkToExitFirstFrame();
+        await h.frame(24, 12, true);
+        await pumpToEvent(
+          t,
+          () => barrier.entered.isCompleted,
+          'last authenticated exit read entered',
+        );
+        expect(launches, 0);
+        final clock = h._exitClock!;
+        // photoReply declares ageMs=1. The real MallCamera uses request
+        // monotonic time minus that exact native age, not callback time.
+        final captureStamp = clock.now - const Duration(milliseconds: 1);
+        final boundary = int.tryParse(scenario);
+        if (boundary != null || scenario == 'expired') {
+          final age = boundary ?? 2100;
+          if (boundary == null) {
+            await t.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 2100)),
+            );
+          }
+          clock.value = captureStamp + Duration(milliseconds: age);
+          debugPrint(
+            'G72 EXIT original frame age before final push = ${clock.now.inMilliseconds - captureStamp.inMilliseconds}ms',
+          );
+        } else if (scenario == 'read-error') {
+          barrier.reject = true;
+        } else if (scenario == 'background') {
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+          await t.pump();
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+          await t.pump();
+        } else if (scenario == 'rollback') {
+          final rolledBack = await t.runAsync(
+            () => h.store.rollback(h.saved, 1),
+          );
+          expect(rolledBack!.version, 1);
+          expect(rolledBack.revision, h.saved.revision + 1);
+        } else {
+          final closed = await t.runAsync(
+            () => h.store.setPassageStatus(
+              h.saved,
+              h.f.outward.id,
+              blocked: true,
+            ),
+          );
+          expect(closed!.map.segments[h.f.outward.id]!.blocked, isTrue);
+        }
+        barrier.release.complete();
+        await pumpToEvent(
+          t,
+          () =>
+              launches > 0 ||
+              find.textContaining('接續未完成').evaluate().isNotEmpty ||
+              find.textContaining('路網已改變或無法讀取').evaluate().isNotEmpty,
+          'handoff decision',
+        );
+        final allowed = boundary == 1999 || boundary == 2000;
+        expect(
+          launches,
+          allowed ? 1 : 0,
+          reason: 'Only the original live exit proof can launch',
+        );
+        expect(
+          find.text('outdoor-launched'),
+          allowed ? findsOneWidget : findsNothing,
+        );
+        if (!allowed && !['closed', 'rollback'].contains(scenario)) {
+          expect(find.text('重新定位並繼續'), findsOneWidget);
+        }
+        expect(h.finished, 0);
+        if (scenario == '2001') {
+          // Recovery keeps the same final destination; an earlier proof
+          // cannot be resurrected by the user pressing Retry.
+          await tapLabel(t, '重新定位並繼續');
+          await waitFor(t, find.text('暫停室內導航'));
+          await h.frame(24, 12, true);
+          expect(launches, 0);
+          await h.frame(24, 12, true);
+          await waitFor(t, find.text('outdoor-launched'));
+          expect(launches, 1);
+          expect(h.finished, 0);
+        }
+      } finally {
+        if (!barrier.release.isCompleted) barrier.release.complete();
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await t.pumpWidget(const SizedBox());
+        await t.pumpAndSettle();
+      }
+    }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));
+  }
+
   testWidgets(
     'sole saved target and path preselected for known shop, no auto navigation',
     (t) async {
@@ -386,7 +575,13 @@ void main() {
       expect(navs.single.destination!.toMap(), h.place.toMap());
       expect(services.single.starts, 0);
       await tapLabel(t, '開始導航');
-      confirmSyntheticDirection(services.last, navs.last);
+      confirmSyntheticDirection(
+        services.last,
+        navs.last,
+        course: 90,
+        firstEast: 0.5,
+        secondEast: 1,
+      );
       await waitFor(t, find.text('暫停導航'));
       expect(services.single.starts, 1);
       await t.tap(find.byTooltip('結束導航'));
@@ -405,14 +600,23 @@ void main() {
       expect(opens, 2);
       expect(navs.last.destination!.toMap(), h.place.toMap());
       await tapLabel(t, '開始導航');
-      confirmSyntheticDirection(services.last, navs.last);
+      confirmSyntheticDirection(
+        services.last,
+        navs.last,
+        course: 90,
+        firstEast: 0.5,
+        secondEast: 1,
+      );
       await waitFor(t, find.text('暫停導航'));
-      approach(services.last);
+      for (var e = 10; e <= 190; e += 10) {
+        services.last.now += const Duration(seconds: 10);
+        emitSyntheticPosition(services.last, e.toDouble());
+      }
       services.last.now += const Duration(seconds: 4);
-      services.last.emit(198);
+      emitSyntheticPosition(services.last, 198);
       await t.pumpAndSettle();
       expect(h.finished, 0);
-      await t.tap(find.byTooltip('確認入口並結束'));
+      await t.tap(find.byTooltip('完成戶外導航'));
       await tapLabel(t, '完成導航');
       await waitFor(t, find.text('重新定位並繼續'));
       expect(h.finished, 1);
@@ -508,15 +712,20 @@ void main() {
             accuracy: 3,
             receivedAt: elapsed(time),
             sampledAt: at(time),
-            speed: 1.4,
+            speed: course == null ? 0 : 1.4,
             speedAccuracy: .2,
             course: course,
+            courseAccuracy: course == null ? null : 3,
           ),
         );
         await t.pumpAndSettle();
       }
 
       await go(51, 0);
+      await go(52, 0);
+      // Position matched alone is not a return direction. Supply two
+      // independently measured movements with explicit native precision.
+      await go(53, 2, course: 90);
       await go(56, 8, course: 90);
       for (final (time, east) in [(62, 20), (69, 35), (76, 50), (79, 59)]) {
         await go(time, east, course: 90);

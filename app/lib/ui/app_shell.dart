@@ -293,17 +293,26 @@ class _AppShellState extends State<AppShell> {
     ),
   );
 
-  void _continueIndoor(MallPlan? plan, bool recognize) {
-    if (!mounted || _section != AppSection.outdoor || _navigationTask) return;
-    _select(AppSection.navigation);
-    Navigator.of(context).push<void>(
+  Future<void> _continueIndoor(MallPlan? plan, bool recognize) async {
+    // The outdoor page pauses and retains its destination before invoking
+    // this explicitly requested independent indoor trip. Do not replace
+    // that controller, even if the indoor picker is cancelled or finished.
+    if (!mounted || _section != AppSection.outdoor || !_navigationTask) return;
+    final originalRoute = ModalRoute.of(context);
+    if (originalRoute == null || !originalRoute.isCurrent) return;
+    await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => MallPage(
           settings: widget.settings,
           initialPlan: plan,
           fromOutdoor: true,
           recognize: recognize,
-          onFinished: _finishAndGoHome,
+          onFinished: () {
+            if (mounted) {
+              Navigator.of(context)
+                  .popUntil((route) => identical(route, originalRoute));
+            }
+          },
         ),
       ),
     );
