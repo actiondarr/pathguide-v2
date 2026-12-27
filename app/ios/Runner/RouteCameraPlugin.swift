@@ -706,7 +706,7 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
         guard let task else { return }
         let observation: ([IOSDetection], Double)?
         let stamp = probe == nil ? nil : ProcessInfo.processInfo.systemUptime
-        probe?("start seq=\(frame.sequence)")
+        probe?("start seq=\(frame.sequence) capturedHostSeconds=\(frame.hostTime.map(CMTimeGetSeconds) ?? -1)")
         let beginAge = probe == nil ? nil :
           frame.hostTime.map { CMTimeGetSeconds(self.now()) - CMTimeGetSeconds($0) }
         var skipped = false
@@ -727,7 +727,10 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
         let modelMetadata = metadata
         DispatchQueue.main.async { [weak self] in
           guard let self, self.objects === task, self.access?.isCurrent == true,
-                self.context?.epoch == task.epoch else { return }
+                self.context?.epoch == task.epoch else {
+            probe?("drop seq=\(frame.sequence) reason=lease-or-task-changed")
+            return
+          }
           let header = frame.header(requestID: task.id, now: self.now())
           if let probe, let stamp {
             let mode = modelMetadata["modelMode"] as? String ?? "single"
@@ -745,7 +748,15 @@ final class RouteCameraPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
                 // turn to invalidate a still-fresh single-frame observation.
                 task.dual == nil || latest.viewEpoch == frame.viewEpoch ||
                   (latest.viewEpoch < 0 && frame.viewEpoch < 0) else {
+            if let probe {
+              let freshness = self.validity(header)
+              probe("drop seq=\(frame.sequence) reason=output-not-publishable active=\(self.isActive()) freshness=\(freshness)")
+            }
             self.scheduleObjects(task, detect: detect, threshold: threshold); return
+          }
+          if let probe {
+            let observed = modelMetadata["observedClassIds"] as? [Int] ?? []
+            probe("result seq=\(frame.sequence) leaseValid=true taskValid=true observedClassIDs=\(observed) skipped=\(wasSkipped)")
           }
           var event = self.failure("objects")
           event["objectId"] = task.id

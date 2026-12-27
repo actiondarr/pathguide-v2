@@ -41,6 +41,10 @@ final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLL
   private let scheduleFixExpiry: (DispatchWorkItem) -> Void
   private var fixCycle: UInt = 0
   private var fixSession: String?
+  // Listener and tracking are separate: Flutter may deliver cancel after a
+  // different task/one-shot is already running on this CLLocationManager.
+  private var listenerSession: String?
+  private var trackingSession: String?
   private var ordinarySession: String?
   private var recoveryExpiry: DispatchWorkItem?
   private var recoveryCycle: UInt = 0
@@ -150,8 +154,23 @@ final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLL
     manager.pausesLocationUpdatesAutomatically = true
     manager.delegate = nil
   }
-  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? { sink = events; return nil }
-  func onCancel(withArguments arguments: Any?) -> FlutterError? { sink = nil; stop(); return nil }
+  private func token(_ arguments: Any?) -> String? {
+    (arguments as? [String: Any])?["navigationSession"] as? String
+  }
+  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
+    let owner = token(arguments)
+    guard !(tracking && trackingSession != owner), sink == nil || listenerSession == owner else {
+      return error("busy", "另一項定位任務仍在使用中。")
+    }
+    listenerSession = owner; sink = events; return nil
+  }
+  func onCancel(withArguments arguments: Any?) -> FlutterError? {
+    let owner = token(arguments)
+    guard sink != nil, listenerSession == owner else { return nil }
+    sink = nil; listenerSession = nil
+    if tracking, trackingSession == owner { stop(preserveFix: true) }
+    return nil
+  }
   private func error(_ code: String, _ text: String) -> FlutterError { FlutterError(code: code, message: text, details: nil) }
   private func coordinate(_ value: Any?) -> CLLocationCoordinate2D? {
     guard let m = value as? [String: Any], let lat = m["latitude"] as? Double, let lng = m["longitude"] as? Double else { return nil }
@@ -183,11 +202,17 @@ final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLL
     if enabled { if idleBefore == nil { idleBefore = UIApplication.shared.isIdleTimerDisabled }; UIApplication.shared.isIdleTimerDisabled = true }
     else if let old = idleBefore { UIApplication.shared.isIdleTimerDisabled = old; idleBefore = nil }
   }
-  private func stop() {
+  private func stop(preserveFix: Bool = false) {
     finishHeading()
     clearOrdinaryRecovery()
-    ordinarySession = nil; ordinaryPaused = false
+    trackingSession = nil; ordinarySession = nil; ordinaryPaused = false
     tracking = false; awaitingTrackAuthorization = false; recordedTracking = false
+    if preserveFix && fixReply != nil {
+      manager.distanceFilter = fixSession == nil ? 2 : kCLDistanceFilterNone
+      manager.pausesLocationUpdatesAutomatically = fixSession == nil
+      awake(false)
+      return
+    }
     manager.stopUpdatingLocation()
     manager.distanceFilter = 2
     manager.pausesLocationUpdatesAutomatically = true
@@ -255,11 +280,15 @@ final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLL
       if manager.authorizationStatus == .notDetermined { manager.requestWhenInUseAuthorization() } else { requestFix() }
     case "startLocation":
       let recorded = args["recordedTrack"] as? Bool == true
-      if !recorded, args["navigationSession"] is String, !isForeground() {
+      let owner = args["navigationSession"] as? String
+      if let listenerSession, listenerSession != owner {
+        result(error("cancelled", "定位任務已經更換。")); return
+      }
+      if owner != nil, !isForeground() {
         result(error("cancelled", "請返回導航畫面再取得新定位。")); return
       }
       if recorded && manager.authorizationStatus == .notDetermined {
-        configureTracking(recorded: true)
+        configureTracking(recorded: true, session: owner)
         awaitingTrackAuthorization = true
         manager.requestWhenInUseAuthorization()
         result(nil)
@@ -278,11 +307,14 @@ final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLL
       // new ordinary or recorded session. Legacy/one-shot callers have no token.
       let trackingToken = args["navigationSession"] as? String
       let oneShotToken = args["fixSession"] as? String
-      if let token = trackingToken, token == ordinarySession {
-        stop()
+      if let token = trackingToken, token == trackingSession {
+        stop(preserveFix: true)
+        if let oneShotToken, oneShotToken == fixSession, fixReply != nil {
+          finishFix(nil, failure: error("cancelled", "已停止定位。"))
+        }
       } else if let token = oneShotToken, token == fixSession, fixReply != nil {
         finishFix(nil, failure: error("cancelled", "已停止定位。"))
-      } else if trackingToken == nil && oneShotToken == nil {
+      } else if trackingToken == nil && oneShotToken == nil && trackingSession == nil && fixSession == nil {
         stop()
       }
       result(nil)
@@ -360,6 +392,7 @@ final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLL
   }
   private func configureTracking(recorded: Bool, session: String? = nil) {
     clearOrdinaryRecovery()
+    trackingSession = session
     ordinarySession = recorded ? nil : session
     ordinaryPaused = false
     recordedTracking = recorded
@@ -391,13 +424,13 @@ final class NavigationPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, CLL
   }
   private func stopForPermission(_ failure: FlutterError) {
     let currentSink = sink
-    let closeOrdinary = ordinarySession != nil
+    let closeOrdinary = trackingSession != nil
     currentSink?(failure)
     stop()
     if closeOrdinary {
       // Tell Flutter this receiver was released, not merely temporarily
       // unavailable. A user retry may subscribe anew after restoring access.
-      sink = nil
+      listenerSession = nil; sink = nil
       currentSink?(FlutterEndOfEventStream)
     }
   }

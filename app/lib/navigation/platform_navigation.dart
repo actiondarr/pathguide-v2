@@ -199,22 +199,94 @@ class NativeNavigationServices
   @override
   Future<LocationFix> current() async =>
       _fix((await _invoke<Map>('currentLocation'))!);
+  static const _locationEvents = EventChannel(
+    'hk.pathguide/navigation/location',
+  );
+  static int _identity = 0;
+  static String? _eventOwner;
+  String? _listeningToken, _hardwareToken;
+
+  String _allocate() => '${recordedTrack ? 'track' : 'gps'}-${++_identity}';
+
   @override
-  Stream<LocationFix> get updates =>
-      const EventChannel('hk.pathguide/navigation/location')
-          .receiveBroadcastStream()
-          .map((event) => _fix(event as Map));
+  Stream<LocationFix> get updates {
+    if (provider != MapProvider.apple) {
+      return _locationEvents.receiveBroadcastStream().map(
+        (e) => _fix(e as Map),
+      );
+    }
+    final token = _allocate();
+    StreamSubscription<dynamic>? underlying;
+    late StreamController<LocationFix> controller;
+    void release() {
+      if (_eventOwner == token) _eventOwner = null;
+      if (_listeningToken == token) _listeningToken = null;
+    }
+
+    controller = StreamController<LocationFix>(
+      onListen: () {
+        // Flutter uses one binary handler per channel name. Never let an old
+        // listener's eventual cancel clear another task's new binary handler.
+        if (_eventOwner != null) {
+          controller.addError(
+            const NavigationFailure('busy', '另一個定位任務正在使用定位。'),
+          );
+          unawaited(controller.close());
+          return;
+        }
+        _eventOwner = _listeningToken = token;
+        underlying = _locationEvents
+            .receiveBroadcastStream({'navigationSession': token})
+            .map((event) => _fix(event as Map))
+            .listen(
+              controller.add,
+              onError: controller.addError,
+              onDone: () {
+                release();
+                unawaited(controller.close());
+              },
+            );
+      },
+      onCancel: () {
+        // receiveBroadcastStream clears the binary handler before awaiting
+        // native cancel. Native checks the same token if that cancel is late.
+        final stopped = underlying?.cancel();
+        release();
+        return stopped;
+      },
+    );
+    return controller.stream;
+  }
+
+  String _claimTrackingToken() {
+    final listener = _listeningToken;
+    if (_eventOwner != null && _eventOwner != listener) {
+      throw const NavigationFailure('busy', '另一個定位任務正在使用定位。');
+    }
+    return _hardwareToken = listener ?? _allocate();
+  }
+
   @override
   Future<void> start() async {
-    await _invoke<void>('startLocation', {
-      if (recordedTrack) 'recordedTrack': true,
-    });
+    final token = provider == MapProvider.apple ? _claimTrackingToken() : null;
+    try {
+      await _invoke<void>('startLocation', {
+        'navigationSession': ?token,
+        if (recordedTrack) 'recordedTrack': true,
+      });
+    } catch (_) {
+      if (_hardwareToken == token) _hardwareToken = null;
+      rethrow;
+    }
   }
 
   @override
   Future<void> stop() async {
+    final token = _hardwareToken;
+    _hardwareToken = null;
+    if (provider == MapProvider.apple && token == null) return;
     try {
-      await _invoke<void>('stopLocation');
+      await _invoke<void>('stopLocation', {'navigationSession': ?token});
     } on NavigationFailure {
       /* Safe on unsupported platforms and disposal. */
     }
@@ -241,7 +313,7 @@ class _OrdinaryAppleNavigationServices extends NativeNavigationServices
     : super._(MapProvider.apple, channel, false);
 
   static int _sessionSequence = 0;
-  String? _session;
+
   String? _pendingFix;
 
   @override
@@ -265,20 +337,8 @@ class _OrdinaryAppleNavigationServices extends NativeNavigationServices
   }
 
   @override
-  Future<void> start() async {
-    final token = 'gps-${++_sessionSequence}';
-    _session = token;
-    try {
-      await _invoke<void>('startLocation', {'navigationSession': token});
-    } catch (_) {
-      if (_session == token) _session = null;
-      rethrow;
-    }
-  }
-
-  @override
   Future<void> setRecoveryMode(bool enabled, {bool refresh = false}) async {
-    final token = _session;
+    final token = _hardwareToken;
     if (token == null) return;
     await _invoke<void>('setLocationRecovery', {
       'navigationSession': token,
@@ -289,9 +349,9 @@ class _OrdinaryAppleNavigationServices extends NativeNavigationServices
 
   @override
   Future<void> stop() async {
-    final token = _session;
+    final token = _hardwareToken;
     final fixToken = _pendingFix;
-    _session = null;
+    _hardwareToken = null;
     _pendingFix = null;
     if (token == null && fixToken == null) return;
     try {

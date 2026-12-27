@@ -65,6 +65,17 @@ import 'platform_navigation.dart';
 
 enum _EndChoice { finish, indoor, review }
 
+typedef _VerifiedOutdoorCue = ({
+  NavigationSession session,
+  int receipt,
+  int step,
+  bool arrival,
+  RecordedMallArrival? offer,
+  AppLanguage language,
+  String displayed,
+  String repeat,
+});
+
 class NavigationPage extends StatefulWidget {
   const NavigationPage({
     super.key,
@@ -1179,14 +1190,15 @@ class _NavigationPageState extends State<NavigationPage>
             : guiding && _nav.progress?.turnPrompt == text
             ? _nav.progress?.turnPromptFor(widget.settings.language) ?? text
             : text;
+        final cue = guiding ? _verifiedCue : null;
+        // A cached speaker request cannot use the current permission to speak
+        // words derived from an older position, step or mall catalogue.
         unawaited(
           _say(
             arrival ? _entrancePrompt(translated) : translated,
             startCue: guiding || checkingPosition,
             proof: guiding
-                ? () =>
-                      sameReceipt() &&
-                      (arrival ? _nav.canConfirmEntrance : _nav.hasDirection)
+                ? () => cue != null && sameReceipt() && _verifiedCue == cue
                 : checkingPosition
                 ? () =>
                       sameReceipt() &&
@@ -1307,8 +1319,11 @@ class _NavigationPageState extends State<NavigationPage>
       } else {
         final tts = _speaker;
         if (tts is FlutterTtsSpeaker) {
+          if (!current()) return;
           await tts.setSpeechRate(widget.settings.speechSpeed.rate);
+          if (!current()) return;
           await tts.setAppLanguage(widget.settings.language);
+          if (!current()) return;
           await tts.initialize();
           if (!current()) {
             return;
@@ -1502,16 +1517,32 @@ class _NavigationPageState extends State<NavigationPage>
         )
       : _nav.nextInstruction(language: widget.settings.language);
 
-  Future<void> _repeatVerifiedCue() async {
-    final session = _nav.session;
-    final receipt = _nav.announcementId;
+  /// Immutable publication witness shared by the displayed turn and every
+  /// app-owned automatic/replay output. It describes what the evidence says,
+  /// not just how recently the output queue was touched. Identical fresh
+  /// observations may keep it valid. A changed instruction cannot.
+  _VerifiedOutdoorCue? get _verifiedCue {
+    final session = _nav.session, progress = _nav.progress;
+    if (!_canRepeatCue || session == null || progress == null) return null;
+    final language = widget.settings.language;
     final arrival = _nav.canConfirmEntrance;
-    bool current() =>
-        _canRepeatCue &&
-        identical(session, _nav.session) &&
-        receipt == _nav.announcementId &&
-        (!arrival || _nav.canConfirmEntrance);
-    if (current()) await _say(_repeatInstruction(), proof: current);
+    return (
+      session: session,
+      receipt: _nav.announcementId,
+      step: progress.stepIndex,
+      arrival: arrival,
+      offer: arrival ? _currentArrival : null,
+      language: language,
+      displayed: arrival
+          ? _repeatInstruction()
+          : progress.turnPromptFor(language) ?? progress.instruction,
+      repeat: _repeatInstruction(),
+    );
+  }
+
+  Future<void> _repeatVerifiedCue() async {
+    final cue = _verifiedCue;
+    if (cue != null) await _say(cue.repeat, proof: () => _verifiedCue == cue);
   }
 
   Future<void> _planIndoor() async {
@@ -2393,8 +2424,9 @@ class _NavigationPageState extends State<NavigationPage>
   Widget _activeGuide() {
     final nav = _nav;
     final paused = nav.state == NavigationState.paused;
-    final nearby = nav.canConfirmEntrance;
-    final guiding = nav.state == NavigationState.navigating && nav.hasDirection;
+    final cue = _verifiedCue;
+    final nearby = cue?.arrival == true;
+    final guiding = nav.state == NavigationState.navigating && cue != null;
     final awaitingCheck =
         !guiding &&
         !nearby &&
@@ -2412,8 +2444,7 @@ class _NavigationPageState extends State<NavigationPage>
     final instruction = _stationaryScene
         ? guideSceneHoldMessage(widget.settings.language == AppLanguage.english)
         : guiding
-        ? nav.progress!.turnPromptFor(widget.settings.language) ??
-              nav.progress!.instruction
+        ? cue.displayed
         : awaitingCheck
         ? _text(
             '正在重新核對位置，方向已暫停。',

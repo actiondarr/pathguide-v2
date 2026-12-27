@@ -250,8 +250,12 @@ class GuideStatus extends StatelessWidget {
       ),
       child: Padding(
         padding: EdgeInsets.symmetric(
-          horizontal: navigationCard ? 22 : 12,
-          vertical: navigationCard ? 18 : 12,
+          horizontal: navigationCard && !_GuideControlDensity.of(context)
+              ? 22
+              : 12,
+          vertical: navigationCard && !_GuideControlDensity.of(context)
+              ? 18
+              : 12,
         ),
         child: Row(
           children: [
@@ -259,7 +263,9 @@ class GuideStatus extends StatelessWidget {
               child: Icon(
                 icon,
                 color: tone.background,
-                size: navigationCard ? 37 : 24,
+                size: navigationCard && !_GuideControlDensity.of(context)
+                    ? 37
+                    : 24,
               ),
             ),
             const SizedBox(width: 12),
@@ -436,7 +442,7 @@ class GuideCameraStage extends StatelessWidget {
                 ),
               ),
               Expanded(
-                flex: compact ? 6 : 2,
+                flex: compact ? 5 : 2,
                 child: Center(
                   child: ConstrainedBox(
                     constraints: BoxConstraints(maxHeight: compact ? 100 : 132),
@@ -453,7 +459,7 @@ class GuideCameraStage extends StatelessWidget {
               ),
               if (help != null)
                 Expanded(
-                  flex: compact ? 2 : 1,
+                  flex: compact ? 3 : 1,
                   child: Align(
                     alignment: Alignment.topRight,
                     child: ordered(8, help!),

@@ -115,7 +115,7 @@ class NavigationController extends ChangeNotifier {
   Place? destination;
   WalkingRoute? route;
   List<WalkingRoute> routeCandidates = const [];
-  bool _mustMatchPreview = false;
+  bool _mustMatchPreview = false, _explicitRouteChoice = false;
   NavigationSession? session;
   RouteProgress? progress;
   LocationFix? fix;
@@ -128,7 +128,7 @@ class NavigationController extends ChangeNotifier {
       : _holdReason;
   String? holdTextFor(AppLanguage language) =>
       state == NavigationState.locationPoor && holdReason != null
-      ? _reasonText(holdReason!, language)
+      ? _holdLabel(holdReason!, language)
       : null;
   LocationFix? _firstMatch;
   int? _firstStep;
@@ -190,6 +190,7 @@ class NavigationController extends ChangeNotifier {
       _authorized &&
       (state == NavigationState.navigating ||
           state == NavigationState.nearby) &&
+      (state != NavigationState.nearby || _usable(_previousWalkingFix)) &&
       _usable(_lastWalkingFix) &&
       identical(fix, _lastWalkingFix);
 
@@ -295,7 +296,7 @@ class NavigationController extends ChangeNotifier {
       final r = current != null && !_timeFresh(current)
           ? NavigationHoldReason.stale
           : _holdReason ?? NavigationHoldReason.waiting;
-      final label = includeHoldReason ? _reasonText(r, language) : '';
+      final label = includeHoldReason ? _holdLabel(r, language) : '';
       if (current == null ||
           !_timeFresh(current) ||
           !current.accuracy.isFinite ||
@@ -344,6 +345,7 @@ class NavigationController extends ChangeNotifier {
   }
 
   void _setDestination(Place? place) {
+    _explicitRouteChoice = false;
     if (!identical(destination, place)) _clearFamiliar();
     destination = place;
     _newGate();
@@ -555,6 +557,7 @@ class NavigationController extends ChangeNotifier {
         index >= routeCandidates.length) {
       return;
     }
+    _explicitRouteChoice = routeCandidates.length > 1;
     _useRoute(routeCandidates[index], place);
     message = '請核對目的地、地址及路線，再開始導航。';
     _changed();
@@ -567,7 +570,12 @@ class NavigationController extends ChangeNotifier {
     // until the first successful start. A retry or background pause must not
     // turn a reviewed route into an unreviewed automatic route choice.
     // An already-started walk can still recalculate after a deviation.
-    final reviewed = begin && _mustMatchPreview ? route : null;
+    final reviewed =
+        begin &&
+            (_explicitRouteChoice ||
+                (_mustMatchPreview && replanOrigin == null))
+        ? route
+        : null;
     final generation = ++_generation;
     _calculationGeneration = generation;
     _newGate();
@@ -638,7 +646,7 @@ class NavigationController extends ChangeNotifier {
         _setHold(NavigationHoldReason.waiting, forceAnnouncement: true);
         await _listen(generation);
         if (!_valid(generation)) return;
-        _mustMatchPreview = false;
+        // Keep the reviewed route binding until the first verified walking pair.
         // A saved gate by itself is not the final shop. Do not replay it as
         // an ordinary destination without verified local graph context.
         if (place.id.startsWith('mall/') || place.id.startsWith('entrance/')) {
@@ -679,7 +687,9 @@ class NavigationController extends ChangeNotifier {
     if (destination == null || _calculating || _background || _disposed) {
       return Future<void>.value();
     }
-    if (state == NavigationState.locationPoor && session != null) {
+    if (session != null &&
+        (state == NavigationState.locationPoor ||
+            (state == NavigationState.nearby && !canConfirmEntrance))) {
       return _retryExisting();
     }
     if (hasDirection) return Future<void>.value();
@@ -714,6 +724,8 @@ class NavigationController extends ChangeNotifier {
     _epochMono = clock();
     _epochUTC = wallClock().toUtc();
     _holdReason = null;
+    _pendingHoldSpeech = null;
+    _recoveryTimedOut = false;
   }
 
   Duration _sampleMono(LocationFix f) =>
@@ -772,6 +784,50 @@ class NavigationController extends ChangeNotifier {
     if (!_usable(f) || f.accuracy > rules.nearAccuracy) {
       return NavigationHoldReason.precision;
     }
+    return null;
+  }
+
+  // A callback received after a loss is not necessarily a measurement made
+  // after it. Keep the high-water marks from previous epochs as well.
+  void _lostEvidence({DateTime? boundary, Duration? elapsedBoundary}) {
+    ++_episode;
+    final utc = boundary ?? wallClock().toUtc();
+    final mono = elapsedBoundary ?? clock();
+    if (_epochUTC == null || utc.isAfter(_epochUTC!)) _epochUTC = utc;
+    if (_epochMono == null || mono > _epochMono!) _epochMono = mono;
+    _withdraw();
+  }
+
+  void _expireEvidence(LocationFix expired) {
+    // Anchor the boundary to the earliest actual expiry, not to a delayed
+    // timer tick. A genuinely fresh callback can still be the first new vote.
+    final now = clock(), wall = wallClock().toUtc();
+    final monotonicExpiry = _sampleMono(expired) + rules.maxAge;
+    var overdue = now - monotonicExpiry;
+    if (expired.sampledAt case final at?) {
+      final rawOverdue = wall.difference(at.toUtc().add(rules.maxAge));
+      if (rawOverdue > overdue) overdue = rawOverdue;
+    }
+    if (overdue.isNegative) overdue = Duration.zero;
+    if (_authorized || _firstMatch != null) {
+      _lostEvidence(
+        boundary: wall.subtract(overdue),
+        elapsedBoundary: now - overdue,
+      );
+    }
+    fix = null;
+    _setHold(NavigationHoldReason.stale);
+    if (!_permissionLost) unawaited(_mode(true));
+  }
+
+  LocationFix? get _expiredEvidence {
+    final first = _previousWalkingFix, last = fix;
+    if (state == NavigationState.nearby &&
+        first != null &&
+        !_timeFresh(first)) {
+      return first;
+    }
+    if (last != null && !_timeFresh(last)) return last;
     return null;
   }
 
@@ -855,10 +911,10 @@ class NavigationController extends ChangeNotifier {
       },
       onError: (Object e) {
         if (!_valid(generation)) return;
-        _permissionLost = _denied(e);
+        _permissionLost = _permissionLost || _denied(e);
         _familiar?.unavailable(permission: _permissionLost);
         fix = null;
-        _withdraw();
+        _lostEvidence();
         _setHold(
           _permissionLost
               ? NavigationHoldReason.permission
@@ -871,7 +927,7 @@ class NavigationController extends ChangeNotifier {
         _streamEnded = true;
         _familiar?.unavailable(permission: _permissionLost);
         fix = null;
-        _withdraw();
+        _lostEvidence();
         _setHold(
           _permissionLost
               ? NavigationHoldReason.permission
@@ -901,13 +957,8 @@ class NavigationController extends ChangeNotifier {
     _staleTimer = _periodicTimer(const Duration(seconds: 1), (_) {
       if (!_valid(generation)) return;
       _familiar?.tick(clock());
-      final current = fix;
-      if (current != null && !_timeFresh(current)) {
-        fix = null;
-        _withdraw();
-        _setHold(NavigationHoldReason.stale);
-        if (!_permissionLost) unawaited(_mode(true));
-      }
+      final expired = _expiredEvidence;
+      if (expired != null) _expireEvidence(expired);
       // Exactly one additional acquisition attempt if the source is silent.
       // Merely redelivering cached data does not reset the watchdog.
       if (state == NavigationState.locationPoor &&
@@ -923,31 +974,64 @@ class NavigationController extends ChangeNotifier {
             unawaited(_mode(true, refresh: true));
           }
         }
-        if (quiet >= _silentRefresh * 2 &&
-            _holdReason != NavigationHoldReason.unavailable) {
-          _setHold(NavigationHoldReason.unavailable);
+        if (quiet >= _silentRefresh * 2 && !_recoveryTimedOut) {
+          _recoveryTimedOut = true;
+          // Keep the real diagnosis rather than reporting 'no reading' when
+          // many new but imprecise readings continue to arrive.
+          final reason = switch (_holdReason) {
+            NavigationHoldReason.precision ||
+            NavigationHoldReason.ambiguous ||
+            NavigationHoldReason.offLine ||
+            NavigationHoldReason.outsideProgress ||
+            NavigationHoldReason.pendingTurn ||
+            NavigationHoldReason.triedReplan => _holdReason!,
+            _ => NavigationHoldReason.unavailable,
+          };
+          _setHold(reason, forceAnnouncement: true);
+        } else if (_pendingHoldSpeech == _holdReason &&
+            _pendingHoldSpeech != null &&
+            (_lastHoldSpeech == null ||
+                clock() - _lastHoldSpeech! >= const Duration(seconds: 8))) {
+          _setHold(_pendingHoldSpeech!);
         }
       }
     });
   }
 
   Duration? _lastHoldSpeech;
+  NavigationHoldReason? _pendingHoldSpeech;
+  bool _recoveryTimedOut = false;
+  String _holdLabel(NavigationHoldReason reason, AppLanguage lang) {
+    final reasonText = _reasonText(reason, lang);
+    if (!_recoveryTimedOut ||
+        reason == NavigationHoldReason.permission ||
+        reason == NavigationHoldReason.unavailable ||
+        reason == NavigationHoldReason.triedReplan) {
+      return reasonText;
+    }
+    return lang == AppLanguage.english
+        ? '$reasonText Directions are paused. Stop and use Help if needed.'
+        : '$reasonText 方向繼續暫停。請停低，需要時使用求助。';
+  }
+
   void _setHold(NavigationHoldReason reason, {bool forceAnnouncement = false}) {
     _quietSince ??= clock();
     final wasGuiding =
         state == NavigationState.navigating || state == NavigationState.nearby;
     final previous = _holdReason;
+    if (previous != reason) _pendingHoldSpeech = reason;
     state = NavigationState.locationPoor;
     _holdReason = reason;
-    message = _reasonText(reason, AppLanguage.chinese);
+    message = _holdLabel(reason, AppLanguage.chinese);
     final now = clock();
     if (forceAnnouncement ||
         wasGuiding ||
-        (previous != reason &&
+        (_pendingHoldSpeech == reason &&
             (reason == NavigationHoldReason.triedReplan ||
                 reason == NavigationHoldReason.permission ||
                 _lastHoldSpeech == null ||
                 (now - _lastHoldSpeech! >= const Duration(seconds: 8))))) {
+      _pendingHoldSpeech = null;
       _lastHoldSpeech = now;
       _say(message);
     }
@@ -1024,16 +1108,13 @@ class NavigationController extends ChangeNotifier {
         progress == null) {
       return;
     }
-    if (fix case final last? when !_timeFresh(last)) {
-      _withdraw();
-    }
+    // A new live sample may replace the oldest arrival vote when the latest
+    // vote remains fresh. With no new sample the timer withdraws the first
+    // expired vote, and the getter never exposes the gap to a caller.
+    final expired = fix;
+    if (expired != null && !_timeFresh(expired)) _expireEvidence(expired);
     if (_permissionLost) return;
     final invalid = _validateIdentity(value);
-    if (invalid == null ||
-        (invalid == NavigationHoldReason.precision && _timeFresh(value))) {
-      _quietSince = clock();
-      _autoRefreshUsed = false;
-    }
     if (invalid != null) {
       // A new receipt of old data cannot replace the previously displayed
       // accuracy, renew its lease, or build a new route/entrance vote.
@@ -1042,16 +1123,31 @@ class NavigationController extends ChangeNotifier {
       } else if (invalid == NavigationHoldReason.stale) {
         fix = null;
       }
-      _withdraw();
-      final timedOut =
-          _quietSince != null && clock() - _quietSince! >= _silentRefresh * 2;
-      _setHold(timedOut ? NavigationHoldReason.unavailable : invalid);
+      if (_authorized || _firstMatch != null) {
+        _lostEvidence();
+      } else {
+        _withdraw();
+      }
+      final noise =
+          invalid == NavigationHoldReason.duplicate ||
+          invalid == NavigationHoldReason.outOfOrder ||
+          invalid == NavigationHoldReason.stale;
+      _setHold(
+        _recoveryTimedOut && noise ? NavigationHoldReason.unavailable : invalid,
+      );
       unawaited(_mode(true));
       return;
     }
     fix = value;
     final tracker = progress!;
-    final update = tracker.update(value, clock());
+    final update = tracker.observeForNavigation(
+      value,
+      clock(),
+      authorized: _authorized,
+      pairedWithStep: _mutuallyConsistent(_firstMatch, value)
+          ? _firstStep
+          : null,
+    );
     final issue = update.issue;
     if (update.uncertain || issue != null) {
       final replan = _qualifiesForReplan(
@@ -1094,9 +1190,9 @@ class NavigationController extends ChangeNotifier {
     if (recovering) {
       final first = _firstMatch;
       if (!_mutuallyConsistent(first, value) ||
-          _firstStep != tracker.stepIndex) {
+          _firstStep != (update.candidateStepIndex ?? tracker.stepIndex)) {
         _firstMatch = value;
-        _firstStep = tracker.stepIndex;
+        _firstStep = update.candidateStepIndex ?? tracker.stepIndex;
         _setHold(NavigationHoldReason.firstMatch);
         unawaited(_mode(true));
         return;
@@ -1105,6 +1201,10 @@ class NavigationController extends ChangeNotifier {
       _firstMatch = null;
       _firstStep = null;
       _authorized = true;
+      _mustMatchPreview = false;
+      _pendingHoldSpeech = null;
+      _recoveryTimedOut = false;
+      _autoRefreshUsed = false;
       _quietSince = null;
       _replanUsed = false;
       _holdReason = null;

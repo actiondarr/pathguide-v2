@@ -111,6 +111,16 @@ abstract class OutdoorRoutePageState<T extends OutdoorRoutePage>
     _locationQueue = _locationQueue.then((_) async {
       if (_nativeStarted) {
         _nativeStarted = false;
+        // On Apple the stream is leased to this tracking session. Detach the
+        // Dart handler now; native cancellation is token-checked even if its
+        // response is late. Other providers retain their page-wide stream.
+        if (_location case NativeNavigationServices(
+          provider: MapProvider.apple,
+        )) {
+          final ended = _updates;
+          _updates = null;
+          if (ended != null) unawaited(ended.cancel());
+        }
         await Future.wait([_location.stop(), _location.keepAwake(false)]);
       }
       if (!enabled || !current()) return;

@@ -18,6 +18,7 @@ import '../route_memory/route_capture_page.dart';
 import '../account/account_ui.dart';
 import '../chat/chat_page.dart';
 import '../mall/mall_page.dart';
+import '../mall/mall_store.dart';
 import '../navigation/navigation_page.dart';
 import '../navigation/navigation_hub_page.dart';
 import '../navigation/destination_store.dart';
@@ -53,6 +54,7 @@ class AppShell extends StatefulWidget {
     this.openOutdoorStore,
     this.outdoorReplayBuilder,
     this.destinationStore,
+    this.navigationMallStore,
   });
 
   final AppSection initialSection;
@@ -60,6 +62,10 @@ class AppShell extends StatefulWidget {
   final AppSettings settings;
   final Future<OutdoorRouteStore> Function()? openOutdoorStore;
   final DestinationStore? destinationStore;
+
+  /// Null in the app. Widget journeys can use an isolated, real saved graph.
+  @visibleForTesting
+  final Future<MallStore> Function()? navigationMallStore;
   final Widget Function(RouteSnapshot, OutdoorReplayDirection, bool)?
   outdoorReplayBuilder;
 
@@ -370,6 +376,7 @@ class _AppShellState extends State<AppShell> {
       settings: widget.settings,
       initialSavedDestination: _initialMapFavourite,
       destinationStore: _destinationStore,
+      openMallStore: widget.navigationMallStore,
       chooseIndoor: _outdoorTracksSupported ? _chooseIndoor : null,
       onIndoor: _outdoorTracksSupported ? _continueIndoor : null,
       onRecordedRoutes: _outdoorTracksSupported ? _openOutdoorLibrary : null,

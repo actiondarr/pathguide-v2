@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/navigation/navigation_models.dart';
+import 'package:pathguide/navigation/navigation_services.dart';
 import 'package:pathguide/navigation/platform_navigation.dart';
 
 void main() {
@@ -62,29 +63,29 @@ void main() {
     await service.stop();
   });
 
-  test(
-    'recorded and Android sessions retain their original platform commands',
-    () async {
-      for (final service in [
-        NativeNavigationServices(
-          MapProvider.apple,
-          channel: channel,
-          recordedTrack: true,
-        ),
-        NativeNavigationServices(MapProvider.google, channel: channel),
-      ]) {
-        calls.clear();
-        await service.start();
-        expect(calls.single.method, 'startLocation');
-        expect(calls.single.arguments['navigationSession'], isNull);
-        expect(
-          calls.single.arguments['recordedTrack'],
-          service.recordedTrack ? true : null,
-        );
-        await service.stop();
-      }
-    },
-  );
+  test('recorded sessions keep their recording flag and use scoped identity; Android commands unchanged', () async {
+    for (final service in [
+      NativeNavigationServices(
+        MapProvider.apple,
+        channel: channel,
+        recordedTrack: true,
+      ),
+      NativeNavigationServices(MapProvider.google, channel: channel),
+    ]) {
+      calls.clear();
+      await service.start();
+      expect(calls.single.method, 'startLocation');
+      final token = calls.single.arguments['navigationSession'];
+      expect(token, service.recordedTrack ? isA<String>() : isNull);
+      expect(service, isNot(isA<NavigationRecoveryLocationService>()));
+      expect(
+        calls.single.arguments['recordedTrack'],
+        service.recordedTrack ? true : null,
+      );
+      await service.stop();
+      expect(calls.last.arguments['navigationSession'], token);
+    }
+  });
 
   test('a late one-shot reply cannot revive a cancelled request or replace a new one', () async {
     final oldFix = Completer<Map<String, Object>>();

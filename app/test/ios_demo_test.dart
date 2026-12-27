@@ -85,6 +85,8 @@ void main() {
   final speechCalls = <MethodCall>[];
   var failSpeechSetup = false;
   var denyCamera = false;
+  var delayedRetryManifest = false;
+  var visionListeners = 0;
   var cameraAuthorization = 'authorized';
   var settingsOpened = true;
   final diagnostics = <String, Object>{};
@@ -104,6 +106,8 @@ void main() {
     speechCalls.clear();
     failSpeechSetup = false;
     denyCamera = false;
+    delayedRetryManifest = false;
+    visionListeners = 0;
     cameraAuthorization = 'authorized';
     settingsOpened = true;
     scenePreparationFailures = 0;
@@ -121,6 +125,15 @@ void main() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMessageHandler('flutter/assets', (message) {
       final key = const StringCodec().decodeMessage(message);
+      if (delayedRetryManifest && key == 'assets/models/detector.json') {
+        // Deterministic delayed fixture, not a delay in the real app or model.
+        return Future<ByteData?>.delayed(
+          const Duration(milliseconds: 250),
+          () => ByteData.sublistView(
+            File('assets/models/detector.json').readAsBytesSync(),
+          ),
+        );
+      }
       final fixture = modelFixtureAssets[key];
       return fixture == null
           ? messenger.delegate.send('flutter/assets', message)
@@ -211,7 +224,11 @@ void main() {
     );
     messenger.setMockMethodCallHandler(
       const MethodChannel('hk.pathguide/vision/frame'),
-      (_) async => null,
+      (call) async {
+        if (call.method == 'listen') visionListeners++;
+        if (call.method == 'cancel') visionListeners--;
+        return null;
+      },
     );
     messenger.setMockMethodCallHandler(
       const MethodChannel('hk.pathguide/vision/scene'),
@@ -251,6 +268,21 @@ void main() {
         i < 4 ? const Duration(milliseconds: 20) : Duration.zero,
       );
     }
+  }
+
+  Future<void> waitForCameraRetryReady(WidgetTester tester) async {
+    final waiting = find.text('等候最新辨識畫面');
+    // Permission retry first reads the model manifest, then verifies model bytes
+    // and subscribes to the EventChannel. Waiting only for startPreview or
+    // modelDir cannot prove that a frame/error would reach the screen.
+    for (var i = 0; i < 150; i++) {
+      if (visionListeners == 1 && waiting.evaluate().length == 1) return;
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    fail('Camera recognition did not become ready with one frame listener');
   }
 
   Future<void> start(
@@ -2474,8 +2506,10 @@ void main() {
       hasLength(1),
     );
     denyCamera = false;
+    delayedRetryManifest = true;
+    expect(visionListeners, 0);
     await tester.tap(find.text('重新嘗試'));
-    await flushAsync(tester);
+    await waitForCameraRetryReady(tester);
     expect(visionCalls.where((c) => c == 'startPreview'), hasLength(2));
     expect(find.text('等候最新辨識畫面'), findsOneWidget);
     await capture(tester, 'u2-standalone-waiting');
@@ -2501,12 +2535,16 @@ void main() {
         hasLength(1),
       );
       denyCamera = false;
+      delayedRetryManifest = true;
+      expect(visionListeners, 0);
       await tester.tap(find.text('重新嘗試'));
-      await flushAsync(tester);
+      await waitForCameraRetryReady(tester);
       expect(
         tester.takeAnnouncements().where((a) => a.message.contains('檢查相機權限')),
         isEmpty,
       );
+      // The simulated stream failure must be sent to the subscribed screen.
+      expect(visionListeners, 1);
       ServicesBinding.instance.channelBuffers.push(
         'hk.pathguide/vision/frame',
         const StandardMethodCodec().encodeErrorEnvelope(

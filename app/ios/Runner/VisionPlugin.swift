@@ -1042,12 +1042,23 @@ final class IOSObjectModel {
   }
 }
 
+// Shared by the real scheduler and the deterministic boundary tests. Times
+// are monotonic seconds. Do not substitute the detector's invoke-only time.
+enum DualFrameTiming {
+  static func fresh(_ age: Double) -> Bool { (0...0.85).contains(age) }
+  static func slow(_ work: Double) -> Bool { work > 0.7 }
+  static func interval(dual: Bool, hot: Bool, overloaded: Bool) -> Double {
+    dual ? (hot || overloaded ? 0.65 : 0.12) : (hot ? 0.65 : 0.0)
+  }
+}
+
 /// Owns all three interpreters on the caller's serial inference queue.
 final class IOSDualDetector {
   typealias Result = (IOSPreparedFrame, [Float32], IOSDecodeResult, [IOSDetection], Double)
   private let fallback: IOSObjectModel
   private let fallbackIds: [Int]
   private let clock: () -> Double
+  private var timingProbe: ((String) -> Void)?
   private var pilots: [IOSObjectModel] = []
   private var next = 0
   private var snapshots: [Int: (at: Double, view: Int64, boxes: [IOSDetection])] = [:]
@@ -1081,6 +1092,7 @@ final class IOSDualDetector {
     } catch { degrade() }
   }
   func observeTimings(_ probe: ((String) -> Void)?) {
+    timingProbe = probe
     fallback.timingProbe = probe
     for model in pilots { model.timingProbe = probe }
   }
@@ -1090,25 +1102,31 @@ final class IOSDualDetector {
   }
   func infer(_ pixels: CVPixelBuffer, rotation: Int, threshold: Float, at: Double,
              view: Int64, thermal: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState) throws -> Result? {
-    guard at > lastFrame else { return nil }
+    guard at > lastFrame else { timingProbe?("drop reason=duplicate-or-out-of-order"); return nil }
     let now = clock()
-    guard (0...0.85).contains(now - at) else { return nil }
+    guard DualFrameTiming.fresh(now - at) else {
+      timingProbe?("drop reason=input-age ageMs=\((now-at)*1000)"); return nil
+    }
     let hot = thermal.rawValue >= ProcessInfo.ThermalState.serious.rawValue
     let firstCriticalFallback = mode == "dual_trial" && thermal == .critical
-    if firstCriticalFallback { degrade() }
-    let interval = mode == "dual_trial" ? (hot || overload > 0 ? 0.65 : 0.12) : (hot ? 0.65 : 0.0)
+    if firstCriticalFallback { timingProbe?("fallback reason=critical"); degrade() }
+    let interval = DualFrameTiming.interval(dual: mode == "dual_trial", hot: hot, overloaded: overload > 0)
     // Only the transition out of dual mode can bypass cooling. Continued
     // critical heat must obey the same fallback interval as serious heat.
-    guard now - lastCompleted >= interval || firstCriticalFallback else { return nil }
+    guard now - lastCompleted >= interval || firstCriticalFallback else {
+      timingProbe?("drop reason=cooldown remainingMs=\((interval - (now-lastCompleted))*1000)"); return nil
+    }
     if mode == "dual_trial" && hot {
       overload += 1
-      if overload >= 4 { degrade() }
+      if overload >= 4 { timingProbe?("fallback reason=thermal-load"); degrade() }
     }
     lastFrame = at
     defer { lastCompleted = clock() }
     guard mode == "dual_trial" else {
       let result = try fallback.detect(pixels, rotation: rotation, threshold: threshold)
-      fallbackObserved = clock() - at <= 0.85
+      let age = clock() - at
+      fallbackObserved = DualFrameTiming.fresh(age)
+      if !fallbackObserved { timingProbe?("drop reason=fallback-age ageMs=\(age*1000)") }
       return fallbackObserved ? result : nil
     }
     let index = next; next = (next + 1) % 2
@@ -1119,19 +1137,24 @@ final class IOSDualDetector {
       value = try pilots[index].detect(pixels, rotation: rotation, threshold: max(threshold, index == 0 ? 0.30 : 0.45))
     } catch {
       degrade()
+      timingProbe?("fallback reason=pilot-error")
       // A failed pilot never leaves its previous snapshots in circulation.
       // Do not invoke fallback twice if it also throws.
       let result = try fallback.detect(pixels, rotation: rotation, threshold: threshold)
-      fallbackObserved = clock() - at <= 0.85
+      let age = clock() - at
+      fallbackObserved = DualFrameTiming.fresh(age)
+      if !fallbackObserved { timingProbe?("drop reason=fallback-age ageMs=\(age*1000)") }
       return fallbackObserved ? result : nil
     }
     let completed = clock()
-    let expired = !(0...0.85).contains(completed - at)
+    let expired = !DualFrameTiming.fresh(completed - at)
+    if expired { timingProbe?("drop reason=completed-age pilot=\(index) ageMs=\((completed-at)*1000)") }
     // Capture-to-result expiry is also load pressure, even when the model
     // invocation alone was fast enough. Never keep dropping indefinitely.
-    if completed - started > 0.7 || expired { overload += 2 }
+    if DualFrameTiming.slow(completed - started) || expired { overload += 2 }
     else if !hot { overload = max(0, overload - 1) }
     if overload >= 4 {
+      timingProbe?("fallback reason=load-or-expiry")
       degrade()
       // Degrade on the next fresh frame instead of delaying this one twice.
       return nil

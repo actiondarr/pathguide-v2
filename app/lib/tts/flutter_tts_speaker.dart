@@ -187,8 +187,11 @@ class FlutterTtsSpeaker implements Speaker {
     VoidCallback? onSubmit,
   }) async {
     final generation = ++_speechGeneration;
+    bool current() =>
+        generation == _speechGeneration && (isCurrent?.call() ?? true);
+    if (!current()) return;
     if (!_ready) await initialize();
-    if (generation != _speechGeneration || isCurrent?.call() == false) return;
+    if (!current()) return;
     if (_resolved == null) {
       if (cantoneseOnly) throw StateError('Cantonese voice unavailable');
       return;
@@ -197,6 +200,7 @@ class FlutterTtsSpeaker implements Speaker {
     // every utterance, including when language initialization was cached.
     if (defaultTargetPlatform == TargetPlatform.iOS) {
       await _tts.setSharedInstance(true);
+      if (!current()) return;
       await _tts.setIosAudioCategory(
         IosTextToSpeechAudioCategory.playback,
         <IosTextToSpeechAudioCategoryOptions>[
@@ -204,7 +208,7 @@ class FlutterTtsSpeaker implements Speaker {
         ],
       );
     }
-    if (generation != _speechGeneration || isCurrent?.call() == false) return;
+    if (!current()) return;
     _finishSpeech();
     final pending = Completer<void>();
     _pendingSpeech = pending;

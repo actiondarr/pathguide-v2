@@ -11,6 +11,7 @@ import 'package:pathguide/settings/app_settings.dart';
 import 'package:pathguide/ui/guide_design.dart';
 import 'package:pathguide/tts/flutter_tts_speaker.dart';
 import 'package:pathguide/vision/vision_source.dart';
+import 'package:pathguide/vision/detection.dart';
 
 import 'navigation_test.dart' as gps;
 import 'recognition_session_test.dart' show Camera;
@@ -121,9 +122,9 @@ class _Voice extends gps.RecordingNavigationSpeaker {
 
 void main() {
   testWidgets(
-    'G68 replay expires DURING native voice preparation, before the next GPS tick: no obsolete words submitted',
+    'G69 R12 persistent 25m explains why guidance stopped without repeating every second',
     (t) async {
-      final svc = _Stream(), voice = _DelayedNative();
+      final svc = _Stream(), voice = _Voice();
       final nav = NavigationController(
         searchService: svc,
         routeService: svc,
@@ -157,37 +158,115 @@ void main() {
       await t.ensureVisible(start);
       await t.tap(start);
       await t.pumpAndSettle();
-      svc.observation(1);
-      await t.pump();
-      svc.observation(2);
-      await t.pumpAndSettle();
-      expect(nav.hasDirection, isTrue);
-      expect(voice.words.any((m) => m.contains('測試街')), isTrue);
-      final more = find.bySemanticsLabel('更多操作');
-      await t.ensureVisible(more);
-      await t.tap(more);
-      await t.pumpAndSettle();
-      final repeat = find.widgetWithText(OutlinedButton, '重播下一步');
-      expect(t.widget<OutlinedButton>(repeat).onPressed, isNotNull);
-      final sent = List.of(voice.words), starts = voice.starts;
-      final waiting = voice.hold = Completer<void>();
-      await t.ensureVisible(repeat);
-      await t.tap(repeat);
-      await t.pump();
-      await t.pump();
-      expect(voice.starts, greaterThan(starts));
-      // No controller notification and no timer tick while native initialization
-      // is outstanding. The last publishing check must still reject this cue.
-      svc.now = const Duration(seconds: 14);
+      final before = voice.words.length;
+      for (var sec = 1; sec <= 31; sec++) {
+        svc.observation(sec, accuracy: 25);
+        await t.pump(const Duration(seconds: 1));
+      }
       expect(nav.hasDirection, isFalse);
-      waiting.complete();
-      await t.pump();
-      expect(voice.words, sent);
+      final spoken = voice.words.skip(before).where((w) => w.contains('誤差'));
+      expect(spoken, isNotEmpty);
+      expect(spoken.length, lessThanOrEqualTo(2));
+      expect(voice.words.skip(before).where((w) => w.contains('左轉')), isEmpty);
       await t.pumpWidget(const SizedBox());
       await t.pumpAndSettle();
       await svc.stream.close();
     },
   );
+  for (final moved in [true, false]) {
+    testWidgets(
+      moved ? 'G69 R08 a fresh 11m position revokes the queued 44m replay' : 'G68 replay expires DURING native voice preparation, before the next GPS tick: no obsolete words submitted',
+      (t) async {
+        final svc = _Stream(), voice = _DelayedNative();
+        final nav = NavigationController(
+          searchService: svc,
+          routeService: svc,
+          location: svc,
+          store: gps.MemoryStore(),
+          clock: () => svc.now,
+          wallClock: () => _epoch.add(svc.now),
+        );
+        final settings = AppSettings.memory();
+        await settings.setNavigationRecognition(false);
+        t.view.devicePixelRatio = 1;
+        t.view.physicalSize = const Size(430, 932);
+        addTearDown(t.view.reset);
+        await t.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: NavigationPage(
+                settings: settings,
+                controller: nav,
+                speech: gps.SilentSpeech(),
+                speaker: voice,
+                mapBuilder: (_, _) => const SizedBox(),
+              ),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        await nav.select(gps.place());
+        await t.pumpAndSettle();
+        final start = find.byKey(const ValueKey('outdoor-preview-start'));
+        await t.ensureVisible(start);
+        await t.tap(start);
+        await t.pumpAndSettle();
+        svc.observation(1);
+        await t.pump();
+        svc.observation(2);
+        await t.pumpAndSettle();
+        expect(nav.hasDirection, isTrue);
+        expect(voice.words.any((m) => m.contains('測試街')), isTrue);
+        if (moved) {
+          var sec = 3;
+          for (final east in [16.0, 36.0, 56.0]) {
+            svc.observation(2 + (sec++ - 2) * 5, east: east, accuracy: 3);
+            await t.pumpAndSettle();
+          }
+          expect(nav.nextInstruction(), contains('44'));
+        }
+        final more = find.bySemanticsLabel('更多操作');
+        await t.ensureVisible(more);
+        await t.tap(more);
+        await t.pumpAndSettle();
+        final repeat = find.widgetWithText(OutlinedButton, '重播下一步');
+        expect(t.widget<OutlinedButton>(repeat).onPressed, isNotNull);
+        final sent = List.of(voice.words), starts = voice.starts;
+        final waiting = voice.hold = Completer<void>();
+        await t.ensureVisible(repeat);
+        await t.tap(repeat);
+        await t.pump();
+        await t.pump();
+        expect(voice.starts, greaterThan(starts));
+        // No controller notification and no timer tick while native initialization
+        // is outstanding. The last publishing check must still reject this cue.
+        if (moved) {
+          svc.observation(22, east: 74, accuracy: 3);
+          await t.pump();
+          svc.observation(27, east: 89, accuracy: 3);
+          await t.pump();
+          expect(nav.hasDirection, isTrue);
+          expect(nav.progress!.nextDistance.round(), 11);
+        } else {
+          svc.now = const Duration(seconds: 14);
+          expect(nav.hasDirection, isFalse);
+        }
+        waiting.complete();
+        await t.pump();
+        if (moved) {
+          expect(
+            voice.words.skip(sent.length).where((m) => m.contains('44')),
+            isEmpty,
+          );
+        } else {
+          expect(voice.words, sent);
+        }
+        await t.pumpWidget(const SizedBox());
+        await t.pumpAndSettle();
+        await svc.stream.close();
+      },
+    );
+  }
   testWidgets(
     'G68 real navigation surface: automatic replan revokes an in-flight cue and holds the replacement until newly matched',
     (t) async {
@@ -273,6 +352,26 @@ void main() {
       String card() => t.widget<GuideStatus>(find.byType(GuideStatus)).message;
       expect(card(), isNot(contains('測試街')));
       expect(camera.disposed, 0);
+      camera.events.add(
+        VisionFrame(
+          observedAtMs: DateTime.now().millisecondsSinceEpoch,
+          frameWidth: 100,
+          frameHeight: 100,
+          inferenceMs: 0,
+          detections: const [
+            Detection(id: 7, score: .95, cx: .2, cy: .5, w: .1, h: .1),
+          ],
+        ),
+      );
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 16));
+      expect(find.text('物件辨識運作中'), findsOneWidget);
+      expect(
+        nav.hasDirection,
+        isFalse,
+        reason: 'New camera evidence is not outdoor positioning evidence.',
+      );
+      expect(card(), isNot(contains('測試街')));
       svc.routePending!.complete(gps.route());
       await t.pumpAndSettle();
       expect(nav.hasDirection, isFalse);

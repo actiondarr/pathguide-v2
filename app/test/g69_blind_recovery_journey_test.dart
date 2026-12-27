@@ -1,0 +1,995 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:pathguide/mall/mall_guidance_page.dart';
+import 'package:pathguide/mall/mall_return_page.dart';
+import 'package:pathguide/mall/mall_map.dart';
+import 'package:pathguide/l10n/app_language.dart';
+
+import 'g66_navigation_arrival_test.dart' as arrival;
+import 'g110_indoor_return_test.dart' show ReturnFixture;
+import 'navigation_test.dart' as gps;
+import 'captured_route_store_test.dart' show TestVault;
+import 'mall_page_test.dart' show analyzeReply, photoReply, waitFor;
+
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:pathguide/mall/mall_destination.dart';
+import 'package:pathguide/navigation/navigation_page.dart';
+import 'package:pathguide/settings/app_settings.dart';
+import 'package:pathguide/ui/app_shell.dart';
+import 'package:pathguide/ui/guide_design.dart';
+import 'package:pathguide/ui/app_theme.dart';
+import 'package:pathguide/ui/demo_page.dart';
+import 'package:pathguide/vision/vision_preview.dart';
+
+import 'package:pathguide/vision/pilot_frame_capabilities.dart';
+import 'package:pathguide/vision/platform_vision.dart'
+    show dualModelTrialEnabled;
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+// Same isolated test platform override as the existing recording fixtures.
+// ignore: depend_on_referenced_packages
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:pathguide/mall/mall_store.dart';
+
+import 'package:pathguide/navigation/navigation_models.dart';
+import 'package:pathguide/navigation/navigation_services.dart'
+    show SavedDestination;
+import 'package:pathguide/navigation/destination_store.dart';
+import 'package:pathguide/outdoor_routes/outdoor_route_store.dart';
+
+import 'outdoor_route_fixtures.dart';
+
+import 'route_camera_fixture.dart';
+
+class IsolatedPath extends PathProviderPlatform {
+  IsolatedPath(this.dir);
+  final String dir;
+  @override
+  Future<String?> getApplicationSupportPath() async => dir;
+  @override
+  Future<String?> getTemporaryPath() async => dir;
+  @override
+  Future<String?> getApplicationDocumentsPath() async => dir;
+}
+
+void main() {
+  late MallStore journeyMall;
+  late Directory models;
+  final modelFixtureAssets = <String, ByteData>{};
+  setUpAll(() {
+    models = Directory.systemTemp.createTempSync('pg-vision-');
+    // Widgets exercise native replies rather than asset-channel scheduling.
+    // Use the exact bundled bytes, loaded outside the fake widget clock;
+    // production SHA-256, size, extraction and manifest checks still run.
+    // Default-mode UI tests use mixed10 only; the exact pilot bytes are
+    // mandatory when and only when the compile-time trial is enabled.
+    for (final name
+        in dualModelTrialEnabled
+            ? ['yolo26s-pathguide', 'yolo26n-coco']
+            : <String>[]) {
+      for (final suffix in ['json', 'tflite']) {
+        final key = 'assets/models/$name.$suffix';
+        modelFixtureAssets[key] = ByteData.sublistView(
+          File(key).readAsBytesSync(),
+        );
+      }
+    }
+  });
+  tearDownAll(() => models.deleteSync(recursive: true));
+  final testerBinding = TestWidgetsFlutterBinding.ensureInitialized();
+  final visionCalls = <String>[];
+  final loadedModels = <Map<Object?, Object?>>[];
+  // Legacy UI fixtures deliberately simulate a successful mixed10 fallback
+  // when the pilot compile flag is enabled. Real dual-capability transitions
+  // are exercised separately by pilot_frame_capabilities_test.
+  Map<String, Object> fallbackMetadata({bool loaded = false}) {
+    if (loadedModels.isEmpty || loadedModels.last['dualTrialPaths'] == null) {
+      return const {};
+    }
+    final classes = PilotFrameCapabilities.mixed10;
+    return {
+      'modelMode': 'mixed10_fallback',
+      'supportedClassIds': classes.toList(),
+      'observedClassIds': loaded ? <int>[] : classes.toList(),
+      'modelEvidenceAgeMs': 0,
+      if (!loaded) 'observedAtMs': DateTime.now().millisecondsSinceEpoch,
+    };
+  }
+
+  final speechCalls = <MethodCall>[];
+  var sceneObservationEnabled = false;
+  const speechLanguages = <String>['zh-HK', 'yue-HK'];
+
+  setUp(() {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    visionCalls.clear();
+    loadedModels.clear();
+    speechCalls.clear();
+    sceneObservationEnabled = false;
+    rootBundle.evict('assets/models/detector.json');
+    rootBundle.evict('assets/models/detector.tflite');
+    for (final key in modelFixtureAssets.keys) {
+      rootBundle.evict(key);
+    }
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMessageHandler('flutter/assets', (message) {
+      final key = const StringCodec().decodeMessage(message);
+      final fixture = modelFixtureAssets[key];
+      return fixture == null
+          ? messenger.delegate.send('flutter/assets', message)
+          : SynchronousFuture<ByteData?>(fixture);
+    });
+    messenger.setMockMethodCallHandler(const MethodChannel('flutter_tts'), (
+      call,
+    ) async {
+      speechCalls.add(call);
+      if (call.method == 'speak') {
+        scheduleMicrotask(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .handlePlatformMessage(
+                'flutter_tts',
+                const StandardMethodCodec().encodeMethodCall(
+                  const MethodCall('speak.onStart'),
+                ),
+                (_) {},
+              );
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .handlePlatformMessage(
+                'flutter_tts',
+                const StandardMethodCodec().encodeMethodCall(
+                  const MethodCall('speak.onComplete'),
+                ),
+                (_) {},
+              );
+        });
+      }
+      if (call.method == 'getLanguages') return speechLanguages;
+      return 1;
+    });
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('hk.pathguide/vision'),
+      (call) async {
+        visionCalls.add(call.method);
+        if (call.method == 'loadModel') {
+          loadedModels.add(Map<Object?, Object?>.from(call.arguments as Map));
+        }
+        if (call.method == 'setSceneObservation') {
+          sceneObservationEnabled = (call.arguments as Map)['enabled'] == true;
+          return {
+            'enabled': sceneObservationEnabled,
+            'epoch': 1,
+            'motionAvailable': true,
+          };
+        }
+        return switch (call.method) {
+          'startPreview' => <String, Object>{'started': true},
+          'modelDir' => models.path,
+          'loadModel' => <String, Object>{
+            ...fallbackMetadata(loaded: true),
+            'loaded': true,
+            'classes':
+                (call.arguments as Map)['model'].toString().contains(
+                  'detector-hk9',
+                )
+                ? 9
+                : 10,
+            'inputSize': 640,
+          },
+          'status' => <String, Object>{
+            'ready': true,
+            'sceneObservationEnabled': sceneObservationEnabled,
+          },
+          'captureSceneFrame' => Uint8List.fromList([1]),
+          _ => null,
+        };
+      },
+    );
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('hk.pathguide/vision/frame'),
+      (_) async => null,
+    );
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('hk.pathguide/vision/scene'),
+      (_) async => null,
+    );
+  });
+
+  tearDown(() {
+    debugDefaultTargetPlatformOverride = null;
+    testerBinding.platformDispatcher.clearAccessibilityFeaturesTestValue();
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMessageHandler('flutter/assets', null);
+    for (final name in [
+      'flutter_tts',
+      'hk.pathguide/vision',
+      'hk.pathguide/vision/frame',
+      'hk.pathguide/vision/scene',
+    ]) {
+      messenger.setMockMethodCallHandler(MethodChannel(name), null);
+    }
+  });
+
+  Future<void> flushAsync(WidgetTester tester) async {
+    // PlatformVision materializes the bundled model through multiple real async
+    // hops. A plain fake-clock pump can observe the UI before that chain finishes.
+    bool verifyingModel() =>
+        visionCalls.lastIndexOf('modelDir') >
+            visionCalls.lastIndexOf('loadModel') &&
+        visionCalls.lastIndexOf('modelDir') >
+            visionCalls.lastIndexOf('release');
+    for (var i = 0; i < 4 || (i < 150 && verifyingModel()); i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump(
+        i < 4 ? const Duration(milliseconds: 20) : Duration.zero,
+      );
+    }
+  }
+
+  Future<void> start(
+    WidgetTester tester, {
+    SourceMode initialMode = SourceMode.camera,
+    AppSection initialSection = AppSection.visionDiagnostics,
+    required AppSettings settings,
+  }) async {
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    });
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    const screenshotDirectory = String.fromEnvironment('PATHGUIDE_SCREENSHOTS');
+    if (screenshotDirectory.isNotEmpty && Platform.isMacOS) {
+      await tester.runAsync(() async {
+        final loader = FontLoader('PathGuidePreview')
+          ..addFont(
+            File('/System/Library/Fonts/STHeiti Light.ttc')
+                .readAsBytes()
+                .then((bytes) => ByteData.sublistView(bytes)),
+          );
+        await loader.load();
+        final icons = FontLoader('MaterialIcons')
+          ..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
+        await icons.load();
+      });
+    }
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: const ValueKey('test-preview'),
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: screenshotDirectory.isNotEmpty && Platform.isMacOS
+              ? buildAppTheme().copyWith(
+                  textTheme: buildAppTheme().textTheme.apply(
+                    fontFamily: 'PathGuidePreview',
+                  ),
+                  primaryTextTheme: buildAppTheme().primaryTextTheme.apply(
+                    fontFamily: 'PathGuidePreview',
+                  ),
+                )
+              : buildAppTheme(),
+          builder: (ctx, child) =>
+              AppLanguageScope(language: settings.language, child: child!),
+          home: AppShell(
+            initialSection: initialSection,
+            initialVisionMode: initialMode,
+            settings: settings,
+            navigationMallStore: () => Future.value(journeyMall),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await flushAsync(tester);
+    await tester.pump(const Duration(milliseconds: 240));
+  }
+
+  Future<void> close(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    // 廣播流取消的完成通知可能在測試假時鐘以外的 zone。
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    debugDefaultTargetPlatformOverride = null;
+  }
+
+  Future<void> capture(WidgetTester tester, String name) async {
+    const dir = String.fromEnvironment('PATHGUIDE_SCREENSHOTS');
+    if (dir.isEmpty) return;
+    await tester.pump();
+    final boundary = tester.renderObject<RenderRepaintBoundary>(
+      find.byKey(const ValueKey('test-preview')),
+    );
+    await tester.runAsync(() async {
+      final image = await boundary.toImage(pixelRatio: 1);
+      final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+      await Directory(dir).create(recursive: true);
+      await File('$dir/$name.png').writeAsBytes(bytes!.buffer.asUint8List());
+      image.dispose();
+    });
+  }
+
+  void questionFrame(double x, {int? observedAtMs, bool empty = false}) {
+    ServicesBinding.instance.channelBuffers.push(
+      'hk.pathguide/vision/frame',
+      const StandardMethodCodec().encodeSuccessEnvelope({
+        ...fallbackMetadata(),
+        'detections': [
+          if (!empty)
+            {'id': 7, 'score': .95, 'cx': x, 'cy': .5, 'w': .1, 'h': .2},
+        ],
+        'frameWidth': 1280,
+        'frameHeight': 720,
+        // Native pilot and fallback frames must carry fresh evidence time (R7).
+        'observedAtMs': observedAtMs ?? DateTime.now().millisecondsSinceEpoch,
+      }),
+      (_) {},
+    );
+  }
+
+  testWidgets(
+    'G69 single AppShell navigation journey, isolated native sensors and real encrypted map',
+    (t) async {
+      // No native rendering or Maps network. Only the binary method boundary is substituted.
+      final platform =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      platform.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        (_) async => null,
+      );
+      addTearDown(
+        () => platform.setMockMethodCallHandler(
+          SystemChannels.platform_views,
+          null,
+        ),
+      );
+      final semantics = t.ensureSemantics();
+      var disposedSemantics = false;
+      addTearDown(() {
+        if (!disposedSemantics) semantics.dispose();
+      });
+      Map<String, Object?>? sharedModel;
+      final routeNative = RouteNativeFixture()
+        ..startObjects = (args) {
+          sharedModel = args;
+          return {
+            'loaded': true,
+            'classes': 10,
+            'inputSize': 640,
+            if (dualModelTrialEnabled) ...{
+              'modelMode': 'mixed10_fallback',
+              'supportedClassIds': PilotFrameCapabilities.mixed10.toList(),
+              'observedClassIds': <int>[],
+            },
+          };
+        }
+        ..attach();
+      addTearDown(routeNative.detach);
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(430, 932);
+      addTearDown(t.view.reset);
+      final sandbox = Directory.systemTemp.createTempSync('pg56-flow-');
+      addTearDown(() => sandbox.deleteSync(recursive: true));
+      final oldPath = PathProviderPlatform.instance;
+      PathProviderPlatform.instance = IsolatedPath(sandbox.path);
+      addTearDown(() => PathProviderPlatform.instance = oldPath);
+      FlutterSecureStorage.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({});
+      final settings = await AppSettings.load();
+      final park = Place(
+        provider: MapProvider.apple,
+        id: 'g69-park',
+        name: '測試公園',
+        address: '測試位置',
+        coordinate: gps.point(0),
+      );
+      await SecureDestinationStore().save([
+        SavedDestination.fromPlace(park, park.name),
+      ], []);
+      expect(AppShell(settings: settings).navigationMallStore, isNull);
+      final returned = ReturnFixture(), fork = returned.fork;
+      await t.runAsync(() async {
+        final ms = await MallStore.open(
+          root: Directory('${sandbox.path}/paired-mall'),
+          vault: TestVault(),
+        );
+        final rec = fork.recording;
+        rec.continueFrom(fork.start.id);
+        rec.connectGate(
+          MallGate(
+            fork.start.id,
+            gps.point(200),
+            accuracy: 5,
+            stepFree: true,
+            appleVenueId: arrival.venue,
+          ),
+        );
+        await ms.saveRecording(rec);
+        journeyMall = ms;
+        final os = await OutdoorRouteStore.open();
+        await os.save('fixture_walk', '測試熟路', cornerRoute());
+      });
+      await settings.recordCompletedOutdoorRoute('fixture_walk');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const menu = MethodChannel('hk.pathguide/menu');
+      const connectivity = MethodChannel(
+        'dev.fluttercommunity.plus/connectivity',
+      );
+      const nav = MethodChannel('hk.pathguide/navigation');
+      const legacy = MethodChannel('plugins.flutter.io/firebase_functions');
+      const callable = BasicMessageChannel<Object?>(
+        'dev.flutter.pigeon.cloud_functions_platform_interface.CloudFunctionsHostApi.call',
+        StandardMessageCodec(),
+      );
+      final jpeg = File('test/fixtures/route_camera/synthetic-detail-grid.jpg')
+          .readAsBytesSync();
+      final navCalls = <String>[], cloudCalls = <Object?>[];
+      messenger.setMockMethodCallHandler(menu, (_) async => null);
+      messenger.setMockMethodCallHandler(connectivity, (_) async => ['none']);
+      messenger.setMockMethodCallHandler(legacy, (c) async {
+        cloudCalls.add(c.method);
+        throw PlatformException(code: 'unexpected_cloud');
+      });
+      messenger.setMockDecodedMessageHandler<Object?>(callable, (v) async {
+        cloudCalls.add(v);
+        return ['unexpected_cloud', 'Blocked', null];
+      });
+
+      Map<String, Object> fixMap(double x, double y, double radius) => {
+        'coordinate': gps.point(x, y).toMap(),
+        'accuracy': radius,
+        'ageSeconds': 0.0,
+        'sampledAtMillis': DateTime.now().toUtc().millisecondsSinceEpoch,
+      };
+      final matched = arrival.place();
+      final corners = [
+        gps.point(0),
+        gps.point(78),
+        gps.point(78, 30),
+        gps.point(200, 30),
+        gps.point(200),
+      ];
+      WalkingRoute way(int n) => WalkingRoute(
+        provider: MapProvider.apple,
+        id: 'route-$n',
+        polyline: corners,
+        distance: 260 + n.toDouble(),
+        duration: 200 + n.toDouble(),
+        notices: ["測試通道 $n"],
+        steps: [
+          for (var i = 0; i < corners.length - 1; i++)
+            RouteStep(
+              instructions: ['沿通道向前', '左轉上斜路', '右轉向商場', '右轉向入口'][i],
+              polyline: [corners[i], corners[i + 1]],
+            ),
+        ],
+      );
+      final backCorners = corners.reversed.toList();
+      WalkingRoute returnWay() => WalkingRoute(
+        provider: MapProvider.apple,
+        id: 'return-park',
+        polyline: backCorners,
+        distance: 260,
+        duration: 200,
+        steps: [
+          for (var i = 0; i < backCorners.length - 1; i++)
+            RouteStep(
+              instructions: ['沿回程通道向前', '左轉離開商場', '左轉落斜路', '右轉向公園'][i],
+              polyline: [backCorners[i], backCorners[i + 1]],
+            ),
+        ],
+      );
+      var latestX = 0.0, latestY = 0.0;
+      bool returnRequest(MethodCall c) =>
+          (c.arguments as Map)['destination']['id'] == park.id;
+      final matchedOffer = await t.runAsync(
+        () => matchRecordedMallArrival(
+          journeyMall,
+          matched,
+          way(2),
+          const NavigationRules(),
+        ),
+      );
+      expect(
+        matchedOffer,
+        isNotNull,
+        reason: 'fixture map/route/venue lookup must be valid',
+      );
+      messenger.setMockMethodCallHandler(nav, (call) async {
+        navCalls.add(call.method);
+        switch (call.method) {
+          case 'searchPlaces':
+            return [matched.toMap()];
+          case 'currentLocation':
+            return fixMap(latestX, latestY, 5);
+          case 'calculateRouteAlternatives':
+            return returnRequest(call)
+                ? [returnWay().toMap()]
+                : [way(1).toMap(), way(2).toMap()];
+          case 'calculateRoute':
+            return returnRequest(call) ? returnWay().toMap() : way(1).toMap();
+          default:
+            return null;
+        }
+      });
+      const locationWire = MethodChannel('hk.pathguide/navigation/location');
+      messenger.setMockMethodCallHandler(locationWire, (_) async => null);
+      addTearDown(() => messenger.setMockMethodCallHandler(locationWire, null));
+      // All observations below enter the real application's location-event channel.
+      Future<void> gpsFix(double x, double y, {double accuracy = 5}) async {
+        latestX = x;
+        latestY = y;
+        await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        ServicesBinding.instance.channelBuffers.push(
+          locationWire.name,
+          const StandardMethodCodec().encodeSuccessEnvelope(
+            fixMap(x, y, accuracy),
+          ),
+          (_) {},
+        );
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 15));
+      }
+
+      String card() => t
+          .widget<GuideStatus>(
+            find.byWidgetPredicate((w) => w is GuideStatus && w.navigationCard),
+          )
+          .message;
+      // Feed only at the native observation boundary. Map evidence and progression are real.
+      (int, int, bool)? next;
+      var ref = 0, sequence = 0, compared = 0;
+      routeNative.changeCapture = (incoming) {
+        final obs = next;
+        if (obs == null) return {'status': 'no_frame'};
+        next = null;
+        ref = obs.$1;
+        final reply = photoReply(incoming, jpeg, ++sequence, steps: obs.$2);
+        final h = reply['header'] as Map;
+        if (obs.$3) {
+          h['stationaryHostSeconds'] = 100.0 + sequence - .05;
+        } else {
+          h.remove('stationaryHostSeconds');
+        }
+        return reply;
+      };
+      const landmark = MethodChannel('hk.pathguide/route_landmark');
+      messenger.setMockMethodCallHandler(landmark, (c) async {
+        if (c.method == 'cancel') return null;
+        final a = Map<String, Object?>.from(c.arguments as Map);
+        if (c.method == 'analyze') {
+          return analyzeReply(
+            a,
+            Uint8List.fromList(utf8.encode('feature $ref')),
+          );
+        }
+        compared++;
+        return {
+          ...a,
+          'status': 'ok',
+          'distances': [
+            for (final r in (a['references'] as List).cast<Uint8List>())
+              listEquals(r, a['query'] as Uint8List) ? 2.0 : 20.0,
+          ],
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(landmark, null));
+      Future<void> see(int frame, int steps, {bool still = true}) async {
+        final prior = compared;
+        next = (frame, steps, still);
+        await t.pump(const Duration(milliseconds: 801));
+        for (var i = 0; i < 170 && compared == prior; i++) {
+          await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 3)),
+          );
+          await t.pump(const Duration(milliseconds: 20));
+        }
+        expect(
+          compared,
+          greaterThan(prior),
+          reason:
+              'actual reference matcher did not receive frame $frame / $steps',
+        );
+        for (var i = 0; i < 28; i++) {
+          await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 3)),
+          );
+          await t.pump(const Duration(milliseconds: 10));
+        }
+      }
+
+      addTearDown(() {
+        for (final c in [menu, connectivity, nav, legacy]) {
+          messenger.setMockMethodCallHandler(c, null);
+        }
+        messenger.setMockDecodedMessageHandler<Object?>(callable, null);
+      });
+      Future<void> wait(Finder f) async {
+        for (var i = 0; i < 1200; i++) {
+          await t.pump(const Duration(milliseconds: 16));
+          if (f.evaluate().isNotEmpty &&
+              find.byType(LinearProgressIndicator).evaluate().isEmpty &&
+              find.byType(CircularProgressIndicator).evaluate().isEmpty) {
+            return;
+          }
+          await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)),
+          );
+        }
+        expect(
+          f,
+          findsWidgets,
+          reason: find
+              .byType(Text)
+              .evaluate()
+              .map((e) => (e.widget as Text).data)
+              .whereType<String>()
+              .join(' | '),
+        );
+      }
+
+      Future<void> revealHub(Finder f, {double delta = 125}) async {
+        final scroll = find
+            .descendant(
+              of: find.byKey(
+                const ValueKey('navigation-hub-favourites-scroll'),
+              ),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        if (scroll.evaluate().isNotEmpty) {
+          for (var i = 0; i < 30 && f.evaluate().isEmpty; i++) {
+            final action = delta > 0
+                ? ui.SemanticsAction.scrollUp
+                : ui.SemanticsAction.scrollDown;
+            final found = find.semantics.byPredicate(
+              (node) => node.getSemanticsData().hasAction(action),
+            );
+            if (found.evaluate().isNotEmpty) {
+              final id = found.evaluate().first.id;
+              t.semantics.performAction(
+                find.semantics.byPredicate((node) => node.id == id),
+                action,
+              );
+            }
+            await t.pumpAndSettle();
+            await t.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 30)),
+            );
+            await t.pumpAndSettle();
+          }
+        }
+        await wait(f);
+        await t.ensureVisible(f.first);
+        await t.pumpAndSettle();
+      }
+
+      var semanticActivations = 0;
+      Future<void> tap(Finder f) async {
+        await wait(f);
+        await t.pumpAndSettle();
+        await t.ensureVisible(f.first);
+        await t.pumpAndSettle();
+        expect(f.first.hitTestable(), findsOneWidget);
+        {
+          // Select the accessible control from traversal order, then invoke its
+          // actual semantics tap action instead of using screen coordinates.
+          try {
+            final wanted = t.getSemantics(f.first);
+            final traversable = t.semantics
+                .simulatedAccessibilityTraversal()
+                .any((node) => node.id == wanted.id);
+            final data = wanted.getSemanticsData();
+            if (traversable &&
+                data.hasAction(ui.SemanticsAction.tap) &&
+                (data.label.isNotEmpty || data.tooltip.isNotEmpty)) {
+              debugPrintSynchronously('AX-TAP ${data.label} / ${data.tooltip}');
+              t.semantics.tap(
+                find.semantics.byPredicate((node) => node.id == wanted.id),
+              );
+              semanticActivations++;
+            } else {
+              fail(
+                'AX-NO-TAP label=${data.label} tooltip=${data.tooltip} action=${data.hasAction(ui.SemanticsAction.tap)} inTraversal=$traversable',
+              );
+            }
+          } catch (ex) {
+            fail('AX-LOOKUP-FAILED $ex');
+          }
+        }
+        await t.pump(const Duration(milliseconds: 400));
+        await flushAsync(t);
+      }
+
+      Future<void> shot(String label) async {
+        expect(t.takeException(), isNull);
+        await capture(t, label);
+        debugPrintSynchronously('AX-BEGIN $label');
+
+        for (final node in t.semantics.simulatedAccessibilityTraversal()) {
+          final data = node.getSemanticsData();
+          if (data.label.isNotEmpty || data.tooltip.isNotEmpty) {
+            debugPrintSynchronously('AX ${data.label} | ${data.tooltip}');
+          }
+        }
+        debugPrintSynchronously('AX-END $label');
+        debugPrintSynchronously(
+          'TTS-LATEST ${speechCalls.where((call) => call.method == "speak").map((call) => call.arguments).toList().reversed.take(3).join(" || ")}',
+        );
+        debugPrintSynchronously('PASS $label');
+      }
+
+      await start(t, initialSection: AppSection.home, settings: settings);
+      expect(visionCalls, isEmpty);
+      await shot('01-home-camera-not-started');
+      await tap(find.text('即時物件辨識'));
+      await tap(find.text('開相機開始辨識'));
+      await flushAsync(t);
+      expect(visionCalls, contains('startPreview'));
+      questionFrame(.15);
+      await flushAsync(t);
+      await shot('02-recognition-mocked-frame');
+      questionFrame(.15);
+      await t.pump();
+      await flushAsync(t);
+      await tap(find.byKey(const ValueKey('ask-recognition')));
+      await t.pumpAndSettle();
+      questionFrame(.15);
+      await t.pump();
+      await tap(find.text('左邊有咩？'));
+      await t.pumpAndSettle();
+      expect(
+        speechCalls.where((c) => c.method == 'speak').last.arguments,
+        contains('垃圾桶'),
+      );
+      await shot('03-offline-ask');
+      await tap(find.byTooltip('辨識設定'));
+      await shot('02a-runtime-settings');
+      await tap(find.byKey(const ValueKey('runtime-recognition-done')));
+      await shot('02b-settings-closed');
+      final scene = t.widget<GuideRoundAction>(
+        find.byKey(const ValueKey('live-scene-auto')),
+      );
+      if (!const bool.fromEnvironment('SCENE_DESCRIPTION_ENABLED')) {
+        expect(scene.label, '場景描述未啟用');
+        expect(scene.onPressed, isNull);
+      }
+      debugPrintSynchronously(
+        'SCENE-BUTTON-ENABLED: ${scene.onPressed != null}',
+      );
+      // Do not tap a consent or service entry, even if a live provider is configured.
+
+      await tap(find.byKey(const ValueKey('recognition-start-pause')));
+      await shot('04-paused-recognition');
+      await tap(find.byKey(const ValueKey('recognition-start-pause')));
+      await flushAsync(t);
+      questionFrame(.85);
+      await flushAsync(t);
+      await shot('05-resumed-recognition');
+      await tap(find.byTooltip('結束'));
+      expect(find.byType(VisionPreview), findsNothing);
+      await tap(find.text('路線導航'));
+      await tap(find.text('略過說明'));
+      await waitFor(
+        t,
+        find.byKey(const ValueKey('navigation-hub-favourites-scroll')),
+      );
+      await t.pumpAndSettle();
+      await shot('10-navigation-hub');
+      await revealHub(find.text('最近完成重行'));
+      expect(find.text('測試熟路'), findsOneWidget);
+      await shot('10a-recent-walk-shortcut');
+      await revealHub(find.text('搜尋目的地'), delta: -125);
+      await tap(find.text('搜尋目的地'));
+      await t.enterText(find.byType(TextField).first, '測試商場');
+      await tap(find.text('搜尋'));
+      await wait(find.text('測試商場'));
+      expect(navCalls, contains('searchPlaces'));
+      await shot('11-outdoor-search-mocked-place');
+
+      await tap(find.text('測試商場').last);
+      await wait(find.text('路線 2'));
+      await tap(find.text('路線 2'));
+      await shot('g69-12-route-selected');
+      await tap(
+        find.descendant(
+          of: find.byKey(const ValueKey('outdoor-preview-start')),
+          matching: find.byType(FilledButton),
+        ),
+      );
+      await wait(find.byKey(const ValueKey('navigation-help')));
+      await gpsFix(0, 0, accuracy: 25);
+      await gpsFix(0, 0, accuracy: 25);
+      expect(card(), isNot(contains('沿通道向前')));
+      final retry = find.bySemanticsLabel('重新定位並繼續');
+      await tap(retry);
+      await gpsFix(0, 0);
+      expect(card(), isNot(contains('沿通道向前')));
+      await gpsFix(0, 0);
+      expect(card(), contains('沿通道向前'));
+      await shot('g69-13-stationary-recovery');
+      for (var x = 4; x <= 76; x += 4) {
+        await gpsFix(x.toDouble(), 0);
+      }
+      await gpsFix(78, 0, accuracy: 45);
+      expect(card(), isNot(contains('沿通道向前')));
+      await gpsFix(78, 2);
+      await gpsFix(78, 2);
+      await gpsFix(78, 6);
+      await gpsFix(78, 10);
+      await gpsFix(78, 14);
+      await gpsFix(78, 18);
+      await shot('g69-14-after-covered-corner');
+      for (var y = 22; y <= 30; y += 4) {
+        await gpsFix(78, y.toDouble());
+      }
+      for (var x = 80; x <= 200; x += 4) {
+        await gpsFix(x.toDouble(), 30);
+      }
+      for (var y = 28; y >= 0; y -= 4) {
+        await gpsFix(200, y.toDouble());
+      }
+      await gpsFix(200, 0);
+      await gpsFix(200, 0);
+      final page = t.widget<NavigationPage>(find.byType(NavigationPage));
+      expect(
+        page.openMallStore,
+        isNotNull,
+        reason: 'isolated production AppShell store seam',
+      );
+      await waitFor(t, find.byKey(const ValueKey('continue-recorded-mall')));
+      await shot('g69-15-verified-recorded-mall-arrival');
+      await tap(find.byKey(const ValueKey('continue-recorded-mall')));
+      await tap(find.text('書店'));
+      await wait(find.byType(MallGuidancePage));
+      await shot('g69-16-entrance-not-yet-verified');
+      await see(1, 0);
+      await see(1, 0);
+      expect(card(), contains('直行'));
+      // Native inference is a fixture, but the actual recorded-camera session,
+      // object-owner token, evidence time, UI and subscriber all remain real.
+      await waitFor(t, find.text('等候最新辨識畫面'));
+      final owner = sharedModel!;
+      expect(owner['session'], routeNative.current!['session']);
+      Future<void> sharedIndoorFrame(int sequence, {int? evidenceAgeMs}) async {
+        ServicesBinding.instance.channelBuffers.push(
+          RouteNativeFixture.events.name,
+          const StandardMethodCodec().encodeSuccessEnvelope({
+            ...routeNative.current!,
+            'status': 'objects',
+            'objectId': owner['objectId'],
+            'sequence': sequence,
+            'rotationDegrees': 90,
+            'observedAtMs': DateTime.now().millisecondsSinceEpoch,
+            'frameWidth': 1280,
+            'frameHeight': 720,
+            'inferenceMs': 0.0,
+            if (dualModelTrialEnabled) ...{
+              'modelMode': 'mixed10_fallback',
+              'supportedClassIds': PilotFrameCapabilities.mixed10.toList(),
+              'observedClassIds': PilotFrameCapabilities.mixed10.toList(),
+              'modelEvidenceAgeMs': ?evidenceAgeMs,
+            },
+            'detections': [
+              {'id': 7, 'score': .95, 'cx': .2, 'cy': .5, 'w': .1, 'h': .1},
+            ],
+          }),
+          (_) {},
+        );
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 30));
+      }
+
+      if (dualModelTrialEnabled) {
+        expect(owner['dualTrialPaths'], isNotNull);
+        // Keep the failed historical payload: even a fresh timestamp and box
+        // cannot stand in for missing pilot model-evidence timing.
+        await sharedIndoorFrame(1);
+        expect(find.text('物件辨識運作中'), findsNothing);
+      }
+      // Swift supplies the capture-to-capture offset independently of the
+      // newest observation timestamp. A single mixed10 capture has zero offset.
+      await sharedIndoorFrame(2, evidenceAgeMs: 0);
+      expect(find.text('物件辨識運作中'), findsOneWidget);
+      expect(card(), contains('直行'));
+      await shot('g69-17-entrance-verified');
+      await see(2, 1, still: false);
+      await see(3, 4, still: false);
+      expect(card(), contains('轉'));
+      await see(5, 5, still: false);
+      await see(6, 8, still: false);
+      await see(6, 8);
+      await see(6, 8);
+      await wait(find.text('完成導航'));
+      expect(find.textContaining('已到 書店'), findsWidgets);
+      await shot('g69-18-indoor-shop-arrived');
+      expect(find.text('離開商場，去下一個地方'), findsOneWidget);
+      await tap(find.text('離開商場，去下一個地方'));
+      await wait(find.byType(MallReturnPage));
+      await waitFor(t, find.text(park.name));
+      await shot('g69-19-return-planning');
+      await tap(find.text(park.name));
+      expect(find.text('最終目的地：測試公園'), findsOneWidget);
+      await tap(find.text('開始離開商場'));
+      await waitFor(t, find.text('暫停室內導航'));
+      for (var i = 0; i < 3; i++) {
+        await see(20, 0);
+      }
+      await see(21, 3, still: false);
+      await see(22, 6, still: false);
+      await see(23, 9, still: false);
+      await see(24, 12);
+      expect(find.byKey(const ValueKey('outdoor-preview-start')), findsNothing);
+      await see(24, 12);
+      await waitFor(t, find.byKey(const ValueKey('outdoor-preview-start')));
+      expect(
+        t
+            .widget<NavigationPage>(find.byType(NavigationPage))
+            .initialDestination
+            ?.id,
+        park.id,
+      );
+      await shot('g69-20-verified-exit-outdoor-preview');
+      await tap(
+        find.descendant(
+          of: find.byKey(const ValueKey('outdoor-preview-start')),
+          matching: find.byType(FilledButton),
+        ),
+      );
+      await gpsFix(200, 0);
+      await gpsFix(200, 0);
+      expect(card(), contains('沿回程通道向前'));
+      await shot('g69-21-outdoor-return-directions');
+      for (var y = 4; y <= 28; y += 4) {
+        await gpsFix(200, y.toDouble());
+      }
+      await gpsFix(200, 30);
+      for (var x = 196; x >= 80; x -= 4) {
+        await gpsFix(x.toDouble(), 30);
+      }
+      await gpsFix(78, 30);
+      for (var y = 28; y >= 0; y -= 4) {
+        await gpsFix(78, y.toDouble());
+      }
+      for (var x = 76; x >= 0; x -= 4) {
+        await gpsFix(x.toDouble(), 0);
+      }
+      await gpsFix(0, 0);
+      await gpsFix(0, 0);
+      await waitFor(t, find.byTooltip('確認入口並結束'));
+      await tap(find.byTooltip('確認入口並結束'));
+      await tap(find.text('完成導航'));
+      await waitFor(t, find.text('即時物件辨識'));
+      await t.pumpAndSettle();
+      expect(find.byType(NavigationPage), findsNothing);
+      await shot('g69-22-final-park-arrival-confirmed');
+
+      expect(cloudCalls, isEmpty);
+
+      debugPrintSynchronously(
+        'JOURNEY COUNT: AX=$semanticActivations; fallback=0; cloud=${cloudCalls.length}',
+      );
+      await close(t);
+      semantics.dispose();
+      disposedSemantics = true;
+    },
+  );
+}

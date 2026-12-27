@@ -128,6 +128,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(nav.state, NavigationState.navigating);
       expect(speaker.words.where((s) => s.startsWith('開始戶外導航，目的地：')), isEmpty);
+      final beforeRestart = speaker.words.length;
       await tester.runAsync(nav.pause);
       speaker.delayedStop!.complete();
       speaker.delayedStop = null;
@@ -160,6 +161,11 @@ void main() {
         hasLength(1),
         reason:
             'state=${nav.state}; msg=${nav.message}; speech=${speaker.words}',
+      );
+      expect(
+        speaker.words.skip(beforeRestart),
+        contains(contains('沿測試街前進')),
+        reason: 'A direction heard before the pause cannot prove this restart.',
       );
       await tester.pumpWidget(const SizedBox());
       await tester.pumpAndSettle();

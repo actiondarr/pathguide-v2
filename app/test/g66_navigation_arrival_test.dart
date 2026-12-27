@@ -143,6 +143,18 @@ Future<void> anotherBoundMap(MallStore s) async {
   await s.saveRecording(d);
 }
 
+class _DelayedArrivalSpeech extends gps.RecordingNavigationSpeaker {
+  Completer<void>? hold;
+  int heldStops = 0;
+  @override
+  Future<void> stop() async {
+    if (hold case final pending?) {
+      heldStops++;
+      await pending.future;
+    }
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test(
@@ -312,6 +324,8 @@ void main() {
     'compact shop',
     'stale GPS',
     'closure while choosing',
+    'G69 R10 closure during replay',
+    'G69 R09 first entrance fix expires',
     'second map paired during choice',
     'second map paired before facing check',
     'retry protected store',
@@ -330,7 +344,9 @@ void main() {
       addTearDown(t.view.reset);
       final s = (await t.runAsync(testStore))!;
       final m = (await t.runAsync(() => record(s)))!;
-      final timed = scenario == 'same device location twice'
+      final timed =
+          (scenario == 'same device location twice' ||
+              scenario.startsWith('G69'))
           ? _TimedArrivalLocation()
           : null;
       final service = timed ?? gps.Services();
@@ -344,7 +360,7 @@ void main() {
               clock: () => timed.now,
               wallClock: () => timed.wall,
             );
-      final speaker = gps.RecordingNavigationSpeaker();
+      final speaker = _DelayedArrivalSpeech();
       final settings = AppSettings.memory(
         language: en ? AppLanguage.english : AppLanguage.chinese,
       );
@@ -460,7 +476,38 @@ void main() {
         await t.pumpAndSettle();
         expect(find.bySemanticsLabel(label), findsOneWidget);
         expect(find.byTooltip(label).hitTestable(), findsOneWidget);
-        if (scenario == 'finish') {
+        if (scenario == 'G69 R10 closure during replay') {
+          final more = find.bySemanticsLabel('更多操作');
+          await t.ensureVisible(more);
+          await t.tap(more);
+          await t.pumpAndSettle();
+          final repeat = find.widgetWithText(OutlinedButton, '重播到達提示');
+          final prior = speaker.words.length;
+          final wait = speaker.hold = Completer<void>();
+          await t.ensureVisible(repeat);
+          await t.tap(repeat);
+          await t.pump();
+          expect(speaker.heldStops, greaterThan(0));
+          await t.runAsync(
+            () =>
+                s.setPassageStatus(m.saved, m.fork.corridor.id, blocked: true),
+          );
+          await t.pump();
+          expect(find.byKey(key), findsNothing);
+          wait.complete();
+          await t.pumpAndSettle();
+          expect(
+            speaker.words.skip(prior).where((s) => s.contains('揀店舖')),
+            isEmpty,
+          );
+        } else if (scenario == 'G69 R09 first entrance fix expires') {
+          service.now += const Duration(milliseconds: 9500);
+          await t.pump(const Duration(seconds: 1));
+          await t.pump();
+          expect(nav.canConfirmEntrance, isFalse);
+          expect(find.byKey(key), findsNothing);
+          expect(find.bySemanticsLabel('重新定位並繼續'), findsOneWidget);
+        } else if (scenario == 'finish') {
           await t.tap(find.byTooltip('完成戶外導航'));
           await t.pumpAndSettle();
           expect(find.text('完成導航').hitTestable(), findsOneWidget);

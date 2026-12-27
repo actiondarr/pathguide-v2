@@ -1643,6 +1643,53 @@ class RunnerTests: XCTestCase {
     XCTAssertEqual(failure?.code, "invalid_argument")
   }
 
+  func testG69LateRecordingOrOrdinaryCancelDoesNotClearReplacementSink() {
+    for oldRecorded in [false, true] {
+      let manager = NavigationTestLocationManager()
+      let plugin = NavigationPlugin(messenger: NavigationTestMessenger(), locationManager: manager,
+        locationServicesEnabled: { true }, isForeground: { true })
+      let a: [String: Any] = ["navigationSession": "track-A", "recordedTrack": oldRecorded]
+      let b: [String: Any] = ["navigationSession": "track-B", "recordedTrack": !oldRecorded]
+      func invoke(_ method: String, _ arguments: [String: Any]) {
+        plugin.handle(FlutterMethodCall(methodName: method, arguments: arguments)) { XCTAssertNil($0) }
+      }
+      _ = plugin.onListen(withArguments: a) { _ in }
+      invoke("startLocation", a)
+      _ = plugin.onCancel(withArguments: a)
+      var observed = 0
+      _ = plugin.onListen(withArguments: b) { if $0 is [String: Any] { observed += 1 } }
+      invoke("startLocation", b)
+      let stops = manager.stops
+      _ = plugin.onCancel(withArguments: a)
+      _ = plugin.onCancel(withArguments: nil)
+      invoke("stopLocation", a)
+      invoke("stopLocation", [:])
+      plugin.locationManager(manager, didUpdateLocations: [CLLocation(latitude: 0, longitude: 0)])
+      XCTAssertEqual(manager.stops, stops, "neither a retired nor anonymous stream owns B")
+      XCTAssertEqual(observed, 1, "B still receives its own fresh frame")
+      invoke("stopLocation", b)
+      XCTAssertEqual(manager.distanceFilter, 2)
+      XCTAssertEqual(manager.stops, stops + 1)
+    }
+  }
+
+  func testG69RetiredStreamCancelDoesNotCancelNewOneShot() {
+    let manager = NavigationTestLocationManager()
+    let plugin = NavigationPlugin(messenger: NavigationTestMessenger(), locationManager: manager,
+      locationServicesEnabled: { true }, isForeground: { true })
+    let a = ["navigationSession": "gps-A"]
+    _ = plugin.onListen(withArguments:a) { _ in }
+    plugin.handle(FlutterMethodCall(methodName:"startLocation",arguments:a)) { XCTAssertNil($0) }
+    plugin.handle(FlutterMethodCall(methodName:"stopLocation",arguments:a)) { XCTAssertNil($0) }
+    var result: [Any?] = []
+    plugin.handle(FlutterMethodCall(methodName:"currentLocation",arguments:["fixSession":"fix-B"])) { result.append($0) }
+    _ = plugin.onCancel(withArguments:a)
+    XCTAssertTrue(result.isEmpty)
+    plugin.locationManager(manager, didUpdateLocations:[CLLocation(coordinate: CLLocationCoordinate2D(latitude:0,longitude:0), altitude:0, horizontalAccuracy:3, verticalAccuracy:5, timestamp:Date())])
+    XCTAssertEqual(result.count,1)
+    XCTAssertNotNil(result.first as? [String:Any])
+  }
+
   func testG68OrdinaryRecoveryAfterStartBoundedNoExtraListenerAndRestoresPolicy() throws {
     let manager = NavigationTestLocationManager()
     var deadlines: [DispatchWorkItem] = []
@@ -2332,6 +2379,38 @@ class RunnerTests: XCTestCase {
     XCTAssertNotNil(try detector.infer(pixels, rotation: 90, threshold: 0.3, at: now, view: 1, thermal: .critical))
   }
 
+  func testG69DualFrameTimingChecksBothSidesOfEachBoundary() {
+    func accepted(_ work: Double, _ gap: Double) -> Bool {
+      let slow = DualFrameTiming.slow(work)
+      return DualFrameTiming.fresh(work) &&
+        gap >= DualFrameTiming.interval(dual: true, hot: false, overloaded: slow)
+    }
+    XCTAssertFalse(accepted(0.699999, 0.119999))
+    XCTAssertTrue(accepted(0.699999, 0.120))
+    XCTAssertTrue(accepted(0.700, 0.152))
+    XCTAssertFalse(accepted(0.700001, 0.152))
+    XCTAssertFalse(accepted(0.815, 0.649))
+    XCTAssertTrue(accepted(0.815, 0.650))
+    XCTAssertTrue(DualFrameTiming.fresh(0.850))
+    XCTAssertFalse(DualFrameTiming.fresh(0.850001))
+    XCTAssertFalse(DualFrameTiming.fresh(-0.000001))
+  }
+
+  func testG69ArchivedNineClassModelContractAndRealSyntheticInference() throws {
+    let dir = Bundle.main.bundleURL.appendingPathComponent("Frameworks/App.framework/flutter_assets/assets/models")
+    let manifest = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("detector-hk9.json"))) as? [String: Any])
+    let ids = try XCTUnwrap(manifest["modelClassIds"] as? [Int])
+    let url = dir.appendingPathComponent("detector-hk9.tflite")
+    let data = try Data(contentsOf: url)
+    XCTAssertEqual(SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined(), manifest["sha256"] as? String)
+    let model = try IOSObjectModel(path: url.path, ids: ids, threads: 2)
+    let (_, values, _, boxes, _) = try model.detect(gradientBuffer(width: 8, height: 6, fullRange: true), rotation: 90, threshold: 0.3)
+    XCTAssertEqual(ids.count, 9)
+    XCTAssertEqual(values.count, 13 * 8400)
+    XCTAssertTrue(values.allSatisfy { $0.isFinite })
+    XCTAssertTrue(boxes.allSatisfy { ids.contains($0.id) })
+  }
+
   func testDualTrialAlternatesAndFallsBackUsingBundledModels() throws {
     let folder = Bundle.main.bundleURL.appendingPathComponent("Frameworks/App.framework/flutter_assets/assets/models")
     let ids = [6,11,7,8,9,24,1,49,26,18]
@@ -2339,33 +2418,38 @@ class RunnerTests: XCTestCase {
     let paths = Dictionary(uniqueKeysWithValues: [IOSObjectModelContract.primary, .auxiliary].map {
       ($0.file, folder.appendingPathComponent($0.file).path)
     })
-    let detector = IOSDualDetector(fallback: base, ids: ids, pilotPaths: paths)
-    // Diagnostic only: log actual preprocessing, inference and decode time
-    // without altering the assertions, receiver, input, clocks or limits.
-    detector.observeTimings { print("B68_MODEL_DIAG \($0)") }
+    // Real bundled interpreters, controlled monotonic time. End at zero to
+    // exercise the inclusive 650 ms boundary without epoch subtraction noise.
+    var now = -0.815518
+    let detector = IOSDualDetector(fallback: base, ids: ids, pilotPaths: paths, clock: { now })
+    detector.observeTimings { measurement in
+      if measurement.hasPrefix("model classes=18 ") { now = 0 }
+    }
     XCTAssertEqual(detector.mode, "dual_trial")
     XCTAssertEqual(detector.supportedIds.count, 98)
     let pixels = try gradientBuffer(width: 8, height: 6, fullRange: true)
-    let now = ProcessInfo.processInfo.systemUptime
-    let a = try XCTUnwrap(detector.infer(pixels, rotation: 90, threshold: 0.3, at: now, view: 1, thermal: .nominal))
-    let primaryFinished = ProcessInfo.processInfo.systemUptime
-    print("B68_MODEL_DIAG primary capture-to-return ms=\((primaryFinished-now)*1000)")
+    let primaryCapture = now
+    let a = try XCTUnwrap(detector.infer(pixels, rotation: 90, threshold: 0.3, at: primaryCapture, view: 1, thermal: .nominal))
     XCTAssertEqual(a.1.count, 22 * 8400)
-    XCTAssertNil(try detector.infer(pixels, rotation: 90, threshold: 0.3, at: now, view: 1, thermal: .nominal))
-    Thread.sleep(forTimeInterval: 0.15)
-    print("B68_MODEL_DIAG before auxiliary gap ms=\((ProcessInfo.processInfo.systemUptime-primaryFinished)*1000)")
+    XCTAssertNil(try detector.infer(pixels, rotation: 90, threshold: 0.3, at: primaryCapture, view: 1, thermal: .nominal))
+    now = 0.152053
+    XCTAssertNil(try detector.infer(pixels, rotation: 90, threshold: 0.3, at: now, view: 2, thermal: .nominal))
+    now = 0.64999
+    XCTAssertNil(try detector.infer(pixels, rotation: 90, threshold: 0.3, at: now, view: 2, thermal: .nominal))
+    now = 0.65
     let b = try XCTUnwrap(detector.infer(pixels, rotation: 90, threshold: 0.3,
-      at: ProcessInfo.processInfo.systemUptime, view: 2, thermal: .nominal))
+      at: now, view: 2, thermal: .nominal))
     XCTAssertEqual(b.1.count, 84 * 8400)
+    now += 0.01
     let c = try XCTUnwrap(detector.infer(pixels, rotation: 90, threshold: 0.3,
-      at: ProcessInfo.processInfo.systemUptime, view: 3, thermal: .critical))
+      at: now, view: 3, thermal: .critical))
     XCTAssertEqual(c.1.count, 14 * 8400)
     XCTAssertEqual(detector.mode, "mixed10_fallback")
     XCTAssertEqual(detector.supportedIds, ids)
-    let missing = IOSDualDetector(fallback: base, ids: ids, pilotPaths: [:])
+    let missing = IOSDualDetector(fallback: base, ids: ids, pilotPaths: [:], clock: { now })
     XCTAssertEqual(missing.mode, "mixed10_fallback")
     let d = try XCTUnwrap(missing.infer(pixels, rotation: 90, threshold: 0.3,
-      at: ProcessInfo.processInfo.systemUptime, view: 1, thermal: .nominal))
+      at: now, view: 1, thermal: .nominal))
     XCTAssertEqual(d.1.count, 14 * 8400)
   }
 

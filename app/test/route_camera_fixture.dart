@@ -25,12 +25,17 @@ class RouteNativeFixture {
   String? latestViewHealth;
   Map<String, Object?> Function(Map<String, Object?>)? changeCapture;
 
+  // Optional native-model boundary; legacy camera-only fixtures still fail closed.
+  Map<String, Object?> Function(Map<String, Object?>)? startObjects;
+
   void attach() {
     messenger.setMockMethodCallHandler(events, (_) async => null);
     messenger.setMockMethodCallHandler(methods, (call) async {
       final args = Map<String, Object?>.from(call.arguments as Map);
       calls.add(call.method);
       switch (call.method) {
+        case 'startObjects':
+          return startObjects?.call(args) ?? {...args, 'status': 'failed'};
         case 'start':
           current = args;
           if (delayStart) {
