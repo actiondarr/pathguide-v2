@@ -531,13 +531,27 @@ void main() {
       const locationWire = MethodChannel('hk.pathguide/navigation/location');
       messenger.setMockMethodCallHandler(locationWire, (_) async => null);
       addTearDown(() => messenger.setMockMethodCallHandler(locationWire, null));
-      // All observations below enter the real application's location-event channel.
+      // All observations below enter the real application's location-event
+      // channel, including the production receive clock. The original replay
+      // delivered four metres after 5ms of wall time; that is not a walking
+      // observation. Retain the entire route and every UI assertion while
+      // spacing actual synthetic native samples at a plausible walking rate.
+      DateTime? lastOutdoorSample;
       Future<void> gpsFix(double x, double y, {double accuracy = 5}) async {
+        final meters = gps.point(latestX, latestY).distanceTo(gps.point(x, y));
+        final interval = Duration(
+          milliseconds: (meters / 2.5 * 1000).ceil() + 50,
+        );
+        final earliest = lastOutdoorSample?.add(interval);
+        final remaining =
+            earliest?.difference(DateTime.now()) ??
+            const Duration(milliseconds: 50);
+        if (remaining > Duration.zero) {
+          await t.runAsync(() => Future<void>.delayed(remaining));
+        }
         latestX = x;
         latestY = y;
-        await t.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 5)),
-        );
+        lastOutdoorSample = DateTime.now();
         ServicesBinding.instance.channelBuffers.push(
           locationWire.name,
           const StandardMethodCodec().encodeSuccessEnvelope(

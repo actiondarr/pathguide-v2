@@ -12,15 +12,67 @@ class RouteProjection {
   final double along, distance;
 }
 
+class _GeometricRun {
+  _GeometricRun(this.first, this.last);
+  final int first;
+  int last;
+}
+
 class RouteGeometry {
   RouteGeometry(this.points) {
     for (var i = 1; i < points.length; i++) {
-      cumulative.add(cumulative.last + points[i - 1].distanceTo(points[i]));
+      final segment = i - 1;
+      final distance = points[segment].distanceTo(points[i]);
+      cumulative.add(cumulative.last + distance);
+      if (distance < .01) continue;
+      final last = _runs.lastOrNull;
+      if (last != null && _sameAxis(last.first, segment)) {
+        last.last = segment;
+      } else {
+        _runs.add(_GeometricRun(segment, segment));
+      }
+      _runOfSegment[segment] = _runs.length - 1;
     }
   }
   final List<Coordinate> points;
   final List<double> cumulative = [0];
+  final List<_GeometricRun> _runs = [];
+  final Map<int, int> _runOfSegment = {};
   double get length => cumulative.last;
+
+  bool _sameAxis(int a, int b) {
+    // Only contiguous segments with the same forward axis can merge. Compare
+    // with the first segment of the run (not the previous segment) so a chain
+    // of small bends cannot remove a real curved road or reversal.
+    return _cosine(points[a], points[a + 1], points[b], points[b + 1]) >=
+        1 - 1e-8;
+  }
+
+  static double _cosine(
+    Coordinate u,
+    Coordinate v,
+    Coordinate w,
+    Coordinate z,
+  ) {
+    final cos = math.cos((u.latitude + v.latitude) / 2 * math.pi / 180);
+    final ax = (v.longitude - u.longitude) * cos, ay = v.latitude - u.latitude;
+    final bx = (z.longitude - w.longitude) * cos, by = z.latitude - w.latitude;
+    final norm = math.sqrt((ax * ax + ay * ay) * (bx * bx + by * by));
+    return norm == 0 ? -1 : (ax * bx + ay * by) / norm;
+  }
+
+  // Planned navigation only: one closest actual projection per continuous
+  // collinear run. Familiar-route replay keeps all original segment candidates
+  // from the public projection API, including clipped marker candidates.
+  List<RouteProjection> _navigationProjections(Coordinate p) {
+    final nearest = <int, RouteProjection>{};
+    for (final projection in projections(p)) {
+      final run = _runOfSegment[projection.segment];
+      if (run != null) nearest.putIfAbsent(run, () => projection);
+    }
+    return nearest.values.toList();
+  }
+
   List<RouteProjection> projections(Coordinate p) {
     const scale = 6371000 * math.pi / 180;
     final cos = math.cos(p.latitude * math.pi / 180);
@@ -47,6 +99,8 @@ class RouteGeometry {
   }
 
   double align(Coordinate p, double minimum) {
+    // Provider step alignment keeps the original polyline and segment
+    // ordering, rather than altering step start distances during matching.
     final match = projections(p)
         .where((c) => c.along >= minimum - 2)
         .firstOrNull;
@@ -66,6 +120,7 @@ enum RouteMatchIssue {
   outsideProgressWindow,
   ambiguous,
   progressJump,
+  motionInconsistent,
   precision,
   pendingTurn,
 }
@@ -148,7 +203,66 @@ class RouteProgress {
   double get furthestConfirmedAlong => _furthestConfirmedAlong;
   // along is the latest committed projection (it may move backwards).
   LocationFix? _committedFix;
+  static const double _walkingMetresPerSecond = 3;
+  static const double stationaryUpperSpeed = .5;
+  // Intersection of all time-adjusted, confirmed position intervals.
+  // For a fix at time t with measured along x and accuracy a, a later fix
+  // cannot attest travel beyond x + a + 3 * elapsed + its own accuracy.
+  // An equal lower bound prevents false backward movement. Taking the
+  // intersection retains the previous evidence instead of paying
+  // both accuracy allowances anew at every hop. Rejected observations never
+  // move this bound. It is a veto only; it does not estimate a position.
+  Duration? _motionOrigin, _stationaryOrigin, _stationaryLastObservation;
+  double? _forwardBound,
+      _backwardBound,
+      _stationaryBound,
+      _stationaryLowerBound;
+
+  double _secondsSince(Duration at, Duration origin) =>
+      (at - origin).inMicroseconds / Duration.microsecondsPerSecond;
+
+  static bool reliablyStationary(LocationFix fix) {
+    final speed = fix.speed, accuracy = fix.speedAccuracy;
+    return speed != null &&
+        accuracy != null &&
+        speed.isFinite &&
+        accuracy.isFinite &&
+        speed >= 0 &&
+        accuracy >= 0 &&
+        speed + accuracy <= stationaryUpperSpeed;
+  }
+
   void _commit(double value, Duration at, LocationFix fix) {
+    _motionOrigin ??= at;
+    final constraint =
+        value +
+        fix.accuracy -
+        _walkingMetresPerSecond * _secondsSince(at, _motionOrigin!);
+    _forwardBound = math.min(_forwardBound ?? constraint, constraint);
+    final lower =
+        value -
+        fix.accuracy +
+        _walkingMetresPerSecond * _secondsSince(at, _motionOrigin!);
+    _backwardBound = math.max(_backwardBound ?? lower, lower);
+    if (reliablyStationary(fix)) {
+      _stationaryOrigin ??= at;
+      final stationary =
+          value +
+          fix.accuracy -
+          stationaryUpperSpeed * _secondsSince(at, _stationaryOrigin!);
+      _stationaryBound = math.min(_stationaryBound ?? stationary, stationary);
+      final stationaryLower =
+          value -
+          fix.accuracy +
+          stationaryUpperSpeed * _secondsSince(at, _stationaryOrigin!);
+      _stationaryLowerBound = math.max(
+        _stationaryLowerBound ?? stationaryLower,
+        stationaryLower,
+      );
+    } else {
+      _stationaryOrigin = null;
+      _stationaryBound = _stationaryLowerBound = null;
+    }
     _committedFix = fix;
     along = value;
     _furthestConfirmedAlong = math.max(_furthestConfirmedAlong, value);
@@ -168,12 +282,16 @@ class RouteProgress {
     return '${text.isEmpty ? '沿目前路線前進。' : text}${notice.isEmpty ? '' : ' $notice'}';
   }
 
-  bool _advanced = false;
+  // A completed incoming maneuver belongs to its verified leg, independently
+  // of which leg is currently selected. Reacquiring an older leg must never
+  // replay the maneuver that originally entered that leg.
+  final Set<int> _completedManeuverSteps = {};
+  int? _reversalCandidate;
 
   String get instruction {
     final step = route.steps[stepIndex];
     final completedTurn =
-        _advanced &&
+        _completedManeuverSteps.contains(stepIndex) &&
         (step.maneuver.toUpperCase().contains('TURN') ||
             RegExp(
               r'^(?:(?:最後)?(?:左轉|右轉|掉頭|轉左|轉右)|(?:turn|bear|keep)\s+(?:slightly\s+)?(?:left|right)|make a u-turn)',
@@ -208,6 +326,7 @@ class RouteProgress {
     _previousAfterTurn = null;
     _pendingTurn = false;
     _canOfferTurn = false;
+    _reversalCandidate = null;
   }
 
   ProgressUpdate _hold(RouteMatchIssue reason) {
@@ -236,17 +355,20 @@ class RouteProgress {
   );
 
   bool _conflictingLegs(RouteProjection a, RouteProjection b) {
-    if (a.segment == b.segment || (a.along - b.along).abs() < 1) return false;
+    final ai = geometry._runOfSegment[a.segment];
+    final bi = geometry._runOfSegment[b.segment];
+    if (ai == null || bi == null || ai == bi || (a.along - b.along).abs() < 1) {
+      return false;
+    }
+    final ar = geometry._runs[ai], br = geometry._runs[bi];
     final points = geometry.points;
-    final u = points[a.segment], v = points[a.segment + 1];
-    final w = points[b.segment], z = points[b.segment + 1];
-    final cos = math.cos((u.latitude + v.latitude) / 2 * math.pi / 180);
-    final ax = (v.longitude - u.longitude) * cos, ay = v.latitude - u.latitude;
-    final bx = (z.longitude - w.longitude) * cos, by = z.latitude - w.latitude;
-    final norm = math.sqrt((ax * ax + ay * ay) * (bx * bx + by * by));
-    if (norm == 0) return false;
-    final cosine = (ax * bx + ay * by) / norm;
-    if ((a.segment - b.segment).abs() != 1) {
+    final cosine = RouteGeometry._cosine(
+      points[ar.first],
+      points[ar.last + 1],
+      points[br.first],
+      points[br.last + 1],
+    );
+    if ((ai - bi).abs() != 1) {
       // Even locally parallel, same-heading paths can lead to different
       // instructions. Distinguish a genuine intervening detour from two
       // clipped vertices on the same short stretch of footpath.
@@ -259,10 +381,11 @@ class RouteProgress {
                     s <= math.max(a.along, b.along),
               ));
     }
-    // At a normal bend, the shared endpoint projects onto both arms.
-    // If either projection is the shared point it is not an alternative
-    // route from a different location. A real hairpin overlap still is.
-    final vertex = geometry.cumulative[math.max(a.segment, b.segment)];
+    // At an ordinary bend, the shared closest endpoint is one physical
+    // location. Use the real run junction, regardless of how many collinear
+    // provider points were supplied on either arm. A genuine hairpin still
+    // has two different interior projections and remains ambiguous.
+    final vertex = geometry.cumulative[math.max(ar.first, br.first)];
     return cosine < 0.71 &&
         (a.along - vertex).abs() > 1 &&
         (b.along - vertex).abs() > 1;
@@ -281,6 +404,11 @@ class RouteProgress {
       if (!_usingSourceTime) {
         resetEvidence();
         _lastObservation = _lastAt = null;
+        // Monotonic receipt times cannot constrain a new source-clock epoch.
+        // The confirmed geometric anchor/window itself remains unchanged.
+        _motionOrigin = _stationaryOrigin = _stationaryLastObservation = null;
+        _forwardBound = _backwardBound = _stationaryBound =
+            _stationaryLowerBound = null;
         _usingSourceTime = true;
       }
       observation = Duration(microseconds: stamp.microsecondsSinceEpoch);
@@ -311,8 +439,21 @@ class RouteProgress {
     }
     _lastObservation = observation;
     if (!fix.usable(now, rules)) return _hold(RouteMatchIssue.invalidFix);
+    // A contradictory position does not erase continuous independent speed
+    // evidence. Track only when the separate reliable speed measurement was
+    // observed; a rejected fix cannot contribute position or uncertainty to
+    // the trusted stationary interval. An actual source-time gap or missing,
+    // moving or unreliable speed ends that episode, never a rejected position.
+    final continuesStationary = reliablyStationary(fix);
+    if (!continuesStationary ||
+        (_stationaryLastObservation != null &&
+            observation - _stationaryLastObservation! > rules.maxAge)) {
+      _stationaryOrigin = null;
+      _stationaryBound = _stationaryLowerBound = null;
+    }
+    _stationaryLastObservation = continuesStationary ? observation : null;
 
-    final candidates = geometry.projections(fix.coordinate);
+    final candidates = geometry._navigationProjections(fix.coordinate);
     if (candidates.isEmpty) return _hold(RouteMatchIssue.noProjection);
     final best = candidates.first;
     if (best.distance > math.max(rules.offRouteMetres, 2 * fix.accuracy)) {
@@ -337,18 +478,84 @@ class RouteProgress {
     }
     bool inWindow(RouteProjection p) =>
         p.along >= along - 20 && p.along <= along + 120;
-    bool ambiguousNear(RouteProjection anchor) => candidates.any(
-      (p) =>
-          ((p.along - anchor.along).abs() > 40 ||
-              _conflictingLegs(anchor, p)) &&
+    bool ambiguousNear(RouteProjection anchor) => candidates.any((p) {
+      final conflict = _conflictingLegs(anchor, p);
+      final separated = (p.along - anchor.along).abs() > 40;
+      if (!separated && !conflict) return false;
+      final priorAmbiguity =
           p.distance <= anchor.distance + 5 &&
-          p.distance <= math.max(10, fix.accuracy),
-    );
+          p.distance <= math.max(10, fix.accuracy);
+      // An accuracy radius containing two direction-conflicting road legs
+      // remains ambiguous even if their residual distances differ by >5m.
+      // Keep the old near-tie check as well; no ambiguity gate is relaxed.
+      final bothPlausible =
+          conflict &&
+          anchor.distance <= fix.accuracy &&
+          p.distance <= fix.accuracy;
+      return priorAmbiguity || bothPlausible;
+    });
     if (ambiguousNear(best)) return _hold(RouteMatchIssue.ambiguous);
     final selected = candidates.where(inWindow).firstOrNull;
     // A route can be close enough to avoid recalculation while still too
     // far away to justify a turn, e.g. a separate parallel pavement.
     final corridor = math.max(6, fix.accuracy.clamp(0, 12));
+    final elapsed = _lastAt == null
+        ? 10.0
+        : (observation - _lastAt!).inMilliseconds / 1000;
+    final anchor = _committedFix;
+    // A previously verified position is not a licence for successive
+    // inconsistent fixes to move the anchor. Use the same pair-consistency
+    // rule as the controller, not a larger recovery window.
+    if (usePairGate &&
+        best.distance <= corridor &&
+        authorized &&
+        anchor != null &&
+        anchor.coordinate.distanceTo(fix.coordinate) >
+            anchor.accuracy + fix.accuracy + elapsed * 3) {
+      return _hold(RouteMatchIssue.motionInconsistent);
+    }
+    if (usePairGate &&
+        best.distance <= corridor &&
+        anchor != null &&
+        _lastAt != null) {
+      final delta = best.along - along;
+      // A large measured displacement that mostly consumes the two fixes'
+      // uncertainty is not confirmed motion in either direction. The old
+      // -20/+120m geometric window is unchanged; a genuine return still
+      // requires elapsed physical evidence and an independent location pair.
+      final locallyPlausible =
+          delta.abs() <=
+          _walkingMetresPerSecond * elapsed +
+              math.min(anchor.accuracy, fix.accuracy);
+      final travel = _motionOrigin == null
+          ? 0.0
+          : _walkingMetresPerSecond *
+                _secondsSince(observation, _motionOrigin!);
+      final cumulativelyPlausible =
+          (_forwardBound == null ||
+              best.along <= _forwardBound! + fix.accuracy + travel) &&
+          (_backwardBound == null ||
+              best.along >= _backwardBound! - fix.accuracy - travel);
+      // Reliable consecutive stationary speed reports may contradict apparent
+      // movement. Missing/invalid/uncertain speed never means stationary.
+      // Do not extend that assumption across an outage; it cannot infer a fix.
+      final stationaryTravel = _stationaryOrigin == null
+          ? 0.0
+          : stationaryUpperSpeed *
+                _secondsSince(observation, _stationaryOrigin!);
+      final stationaryConflict =
+          reliablyStationary(anchor) &&
+          reliablyStationary(fix) &&
+          _stationaryBound != null &&
+          _stationaryLowerBound != null &&
+          _stationaryLastObservation == observation &&
+          (best.along > _stationaryBound! + fix.accuracy + stationaryTravel ||
+              best.along <
+                  _stationaryLowerBound! - fix.accuracy - stationaryTravel);
+      if (!locallyPlausible || !cumulativelyPlausible || stationaryConflict) {
+        return _hold(RouteMatchIssue.motionInconsistent);
+      }
+    }
     // Never replace an out-of-window best match by a less likely vertex
     // inside the window just because the latter is within the corridor.
     if (selected == null || !inWindow(best)) {
@@ -358,20 +565,6 @@ class RouteProgress {
       return _hold(RouteMatchIssue.outsideCorridor);
     }
     if (ambiguousNear(selected)) return _hold(RouteMatchIssue.ambiguous);
-    final elapsed = _lastAt == null
-        ? 10.0
-        : (observation - _lastAt!).inMilliseconds / 1000;
-    final anchor = _committedFix;
-    // A previously verified position is not a licence for successive
-    // inconsistent fixes to move the anchor. Use the same pair-consistency
-    // rule as the controller, not a larger recovery window.
-    if (usePairGate &&
-        authorized &&
-        anchor != null &&
-        anchor.coordinate.distanceTo(fix.coordinate) >
-            anchor.accuracy + fix.accuracy + elapsed * 3) {
-      return _hold(RouteMatchIssue.progressJump);
-    }
     if (selected.along - along > math.max(30, elapsed * 3)) {
       return _hold(RouteMatchIssue.progressJump);
     }
@@ -397,6 +590,15 @@ class RouteProgress {
     final reversing = leg < stepIndex;
     if (reversing && (stepIndex - leg > 1 || pairedWithStep != leg)) {
       resetEvidence();
+      _pendingTurn = true;
+      // The first independent fix on the earlier leg can vote only for the
+      // next turn on that leg, not an already completed entering maneuver.
+      if (stepIndex - leg == 1) {
+        _reversalCandidate = leg;
+        if (starts[leg + 1] - selected.along <= rules.nearNotice) {
+          _nearEvidence = 1;
+        }
+      }
       return ProgressUpdate(
         uncertain: true,
         issue: RouteMatchIssue.pendingTurn,
@@ -413,10 +615,15 @@ class RouteProgress {
     _pendingTurn = false;
     _canOfferTurn = commit;
     if (reversing) {
+      final matchedNearVote =
+          _reversalCandidate == leg &&
+          pairedWithStep == leg &&
+          _nearEvidence == 1;
       stepIndex = leg;
-      _advanced = false;
+      _nearEvidence = matchedNearVote ? 1 : 0;
       _announced.removeWhere((key) => key.startsWith('${leg + 1}:'));
     }
+    _reversalCandidate = null;
     final turn = stepIndex + 1;
     if (turn <= _lastGuidanceStep) {
       final beyond = selected.along - starts[turn];
@@ -439,7 +646,7 @@ class RouteProgress {
       if (commit && (_nextEvidence >= 2 || progressingOnNewLeg)) {
         _commit(selected.along, observation, fix);
         stepIndex++;
-        _advanced = true;
+        _completedManeuverSteps.add(stepIndex);
         _nextEvidence = _nearEvidence = _arrivalEvidence = 0;
         _previousAfterTurn = null;
         return ProgressUpdate(message: instruction);

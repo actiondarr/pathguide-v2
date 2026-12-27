@@ -101,6 +101,19 @@ class _DelayedNative extends FlutterTtsSpeaker {
   }
 
   @override
+  Future<void> speakLatestIfCurrent(
+    String? Function() latestText, {
+    required bool Function() isCurrent,
+    void Function(String)? onSubmit,
+  }) async {
+    if (!isCurrent()) return;
+    final text = latestText();
+    if (text == null || !isCurrent()) return;
+    onSubmit?.call(text);
+    await speak(text);
+  }
+
+  @override
   Future<void> stop() async {
     stopCount++;
   }
@@ -219,8 +232,10 @@ void main() {
         expect(voice.words.any((m) => m.contains('測試街')), isTrue);
         if (moved) {
           var sec = 3;
+          // Establish 44m at a plausible walking pace; the G70 route bound
+          // must not be bypassed merely to reproduce an old audio race.
           for (final east in [16.0, 36.0, 56.0]) {
-            svc.observation(2 + (sec++ - 2) * 5, east: east, accuracy: 3);
+            svc.observation(2 + (sec++ - 2) * 7, east: east, accuracy: 3);
             await t.pumpAndSettle();
           }
           expect(nav.nextInstruction(), contains('44'));
@@ -241,9 +256,9 @@ void main() {
         // No controller notification and no timer tick while native initialization
         // is outstanding. The last publishing check must still reject this cue.
         if (moved) {
-          svc.observation(22, east: 74, accuracy: 3);
+          svc.observation(30, east: 74, accuracy: 3);
           await t.pump();
-          svc.observation(27, east: 89, accuracy: 3);
+          svc.observation(35, east: 89, accuracy: 3);
           await t.pump();
           expect(nav.hasDirection, isTrue);
           expect(nav.progress!.nextDistance.round(), 11);

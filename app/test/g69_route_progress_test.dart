@@ -200,12 +200,12 @@ void _controllerGeometryChecks() {
     await _journey(l, [0, 1], (nav, put) async {
       var t = 0;
       for (final x in [0, 1, 21, 41, 61, 81, 99]) {
-        put(x.toDouble(), 0, t += 6000, 3);
+        put(x.toDouble(), 0, t += 10000, 3);
       }
       expect(nav.hasDirection, true);
       final highest = nav.progress!.furthestConfirmedAlong;
       put(99, 0, t += 1000, 50);
-      put(80, 0, t += 1000, 3);
+      put(80, 0, t += 8000, 3); // 19m return needs physical walking time.
       expect(nav.hasDirection, false);
       expect(nav.entranceFixes, isEmpty);
       expect(nav.progress!.furthestConfirmedAlong, highest);
@@ -220,14 +220,14 @@ void _controllerGeometryChecks() {
     await _journey(l, [0, 1], (nav, put) async {
       var t = 0;
       for (final x in [0, 1, 21, 41, 61, 81, 99]) {
-        put(x.toDouble(), 0, t += 6000, 3);
+        put(x.toDouble(), 0, t += 10000, 3);
       }
       put(100, 8, t += 3000, 3);
       put(100, 9, t += 1000, 3);
       expect(nav.progress!.stepIndex, 1);
       expect(nav.hasDirection, true);
       put(100, 9, t += 1000, 50);
-      put(95, 0, t += 1000, 3);
+      put(95, 0, t += 8000, 3); // Return before the bend at a plausible speed.
       expect(nav.hasDirection, false);
       put(95, 0, t += 1000, 3);
       expect(nav.hasDirection, true);

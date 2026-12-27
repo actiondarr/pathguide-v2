@@ -88,8 +88,10 @@ void main() {
     () async {
       await build();
       var t = 0;
+      // Walk at 2m/s, not 5m/s (which is rejected by the new cumulative
+      // motion bound). Keep both arrival votes' ages and expiry assertions.
       for (var east = 0; east <= 200; east += 10) {
-        t += 2000;
+        t += 5000;
         send(t, east: east.toDouble());
       }
       t += 8000;

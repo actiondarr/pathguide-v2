@@ -76,6 +76,27 @@ typedef _VerifiedOutdoorCue = ({
   String repeat,
 });
 
+// One automatic turn may be waiting for TTS setup or for a native stop.
+// Before its actual submission, newer verified distance information on the
+// same turn and the same advance/near phase may replace the pending words.
+// After submission it becomes the same exact evidence-bound cue as replay.
+class _AutomaticTurnOutput {
+  _AutomaticTurnOutput(this.resolve);
+  final _VerifiedOutdoorCue? Function() resolve;
+  _VerifiedOutdoorCue? _submitted;
+  String prefix = '';
+
+  _VerifiedOutdoorCue? get _eligible => resolve();
+  bool get current =>
+      _submitted == null ? _eligible != null : _eligible == _submitted;
+  String? latestText() {
+    final cue = _eligible;
+    return cue == null ? null : '$prefix${cue.displayed}';
+  }
+
+  void submitted() => _submitted = _eligible;
+}
+
 class NavigationPage extends StatefulWidget {
   const NavigationPage({
     super.key,
@@ -196,6 +217,7 @@ class _NavigationPageState extends State<NavigationPage>
   // voice setup can finish after a fix expires, even before the next timer.
   bool Function()? _navigationOutputCurrent;
   bool Function()? _locationCueCurrent;
+  _AutomaticTurnOutput? _pendingAutomaticTurn;
   bool get _canRepeatCue =>
       !_blocked &&
       !_stationaryScene &&
@@ -1088,6 +1110,7 @@ class _NavigationPageState extends State<NavigationPage>
     if (oldCue != null && !oldCue()) {
       _locationCueCurrent = null;
       _navigationOutputCurrent = null;
+      _pendingAutomaticTurn = null;
       _pendingStartSpeech = null;
       ++_outputGeneration;
       unawaited(_voiceOutput.stopOwned(SpeechChannel.navigation));
@@ -1163,6 +1186,7 @@ class _NavigationPageState extends State<NavigationPage>
         ++_outputGeneration;
         _locationCueCurrent = null;
         _navigationOutputCurrent = null;
+        _pendingAutomaticTurn = null;
         _pendingStartSpeech = null;
         unawaited(_voiceOutput.stopOwned(SpeechChannel.navigation));
       } else if (!_blocked) {
@@ -1191,14 +1215,25 @@ class _NavigationPageState extends State<NavigationPage>
             ? _nav.progress?.turnPromptFor(widget.settings.language) ?? text
             : text;
         final cue = guiding ? _verifiedCue : null;
+        final automaticTurn =
+            cue != null &&
+                !arrival &&
+                (_nav.progress?.turnPrompt == text ||
+                    _nav.nextInstruction() == text) &&
+                _nav.progress?.turnPromptFor(cue.language) == cue.displayed
+            ? _pendingTurnFor(cue)
+            : null;
         // A cached speaker request cannot use the current permission to speak
         // words derived from an older position, step or mall catalogue.
         unawaited(
           _say(
             arrival ? _entrancePrompt(translated) : translated,
             startCue: guiding || checkingPosition,
+            automaticTurn: automaticTurn,
             proof: guiding
-                ? () => cue != null && sameReceipt() && _verifiedCue == cue
+                ? () =>
+                      automaticTurn?.current ??
+                      (cue != null && sameReceipt() && _verifiedCue == cue)
                 : checkingPosition
                 ? () =>
                       sameReceipt() &&
@@ -1220,6 +1255,7 @@ class _NavigationPageState extends State<NavigationPage>
     ++_outputGeneration;
     _locationCueCurrent = null;
     _navigationOutputCurrent = null;
+    _pendingAutomaticTurn = null;
     _pendingStartSpeech = null;
     await _voiceOutput.stop();
   }
@@ -1229,6 +1265,7 @@ class _NavigationPageState extends State<NavigationPage>
     bool startCue = false,
     bool Function()? proof,
     bool visibleLiveCue = false,
+    _AutomaticTurnOutput? automaticTurn,
   }) async {
     if (!mounted || _blocked || proof?.call() == false) return;
     // Without announcement support the visible guidance is a live region.
@@ -1257,6 +1294,7 @@ class _NavigationPageState extends State<NavigationPage>
         return;
       }
       text = '$prefix ${appText(text, widget.settings.language)}';
+      if (automaticTurn != null) automaticTurn.prefix = '$prefix ';
       _pendingStartSpeech = text;
     } else {
       _pendingStartSpeech = null;
@@ -1271,6 +1309,7 @@ class _NavigationPageState extends State<NavigationPage>
         (proof?.call() ?? true);
     _locationCueCurrent = proof;
     _navigationOutputCurrent = current;
+    _pendingAutomaticTurn = automaticTurn;
     await _voiceOutput.speakNavigation(text, isCurrent: current);
     if (mounted) _announceCameraNotice();
   }
@@ -1280,6 +1319,9 @@ class _NavigationPageState extends State<NavigationPage>
     final generation = _backendGeneration;
     final navigationCurrent = _voiceOutput.owner == SpeechChannel.navigation
         ? _navigationOutputCurrent
+        : null;
+    final automaticTurn = _voiceOutput.owner == SpeechChannel.navigation
+        ? _pendingAutomaticTurn
         : null;
     final trip = _nav.destination;
     final start =
@@ -1294,10 +1336,14 @@ class _NavigationPageState extends State<NavigationPage>
         // A starting prefix names the selected destination, not a verified
         // position. The per-utterance proof above governs movement cues.
         (!start || (identical(trip, _nav.destination) && _nav.hasTask));
-    void submitted(bool voiceOver) {
+    void submitted(bool voiceOver, String actualText) {
+      automaticTurn?.submitted();
       if (start) _announcedTrip = trip;
-      _feedback.submitted(text, voiceOver: voiceOver);
+      _feedback.submitted(actualText, voiceOver: voiceOver);
     }
+
+    String? latestWords() =>
+        automaticTurn == null ? text : automaticTurn.latestText();
 
     // A completed search already has a visible live result message on
     // systems without announce support. Do not also send an unsupported
@@ -1312,10 +1358,12 @@ class _NavigationPageState extends State<NavigationPage>
     if (!start) text = context.tr(text);
     try {
       if (MediaQuery.accessibleNavigationOf(context)) {
-        _voiceOutput.protectScreenReaderCue(text);
         if (!current()) return;
-        submitted(true);
-        await context.announceToScreenReader(text);
+        final latest = latestWords();
+        if (latest == null || !current()) return;
+        _voiceOutput.protectScreenReaderCue(latest);
+        submitted(true, latest);
+        await context.announceToScreenReader(latest);
       } else {
         final tts = _speaker;
         if (tts is FlutterTtsSpeaker) {
@@ -1335,15 +1383,23 @@ class _NavigationPageState extends State<NavigationPage>
           }
         }
         if (!current()) return;
-        if (tts is FlutterTtsSpeaker && navigationCurrent != null) {
+        if (tts is FlutterTtsSpeaker && automaticTurn != null) {
+          await tts.speakLatestIfCurrent(
+            latestWords,
+            isCurrent: current,
+            onSubmit: (actual) => submitted(false, actual),
+          );
+        } else if (tts is FlutterTtsSpeaker && navigationCurrent != null) {
           await tts.speakIfCurrent(
             text,
             isCurrent: current,
-            onSubmit: () => submitted(false),
+            onSubmit: () => submitted(false, text),
           );
         } else {
-          submitted(false);
-          await tts.speak(text);
+          final latest = latestWords();
+          if (latest == null || !current()) return;
+          submitted(false, latest);
+          await tts.speak(latest);
         }
       }
     } catch (_) {
@@ -1538,6 +1594,25 @@ class _NavigationPageState extends State<NavigationPage>
           : progress.turnPromptFor(language) ?? progress.instruction,
       repeat: _repeatInstruction(),
     );
+  }
+
+  _AutomaticTurnOutput _pendingTurnFor(_VerifiedOutdoorCue original) {
+    final near = _nav.progress!.nextDistance <= _nav.rules.nearNotice;
+    return _AutomaticTurnOutput(() {
+      final cue = _verifiedCue, progress = _nav.progress;
+      if (cue == null ||
+          progress == null ||
+          cue.arrival ||
+          !identical(cue.session, original.session) ||
+          cue.receipt != original.receipt ||
+          cue.step != original.step ||
+          cue.language != original.language ||
+          (progress.nextDistance <= _nav.rules.nearNotice) != near ||
+          progress.turnPromptFor(cue.language) != cue.displayed) {
+        return null;
+      }
+      return cue;
+    });
   }
 
   Future<void> _repeatVerifiedCue() async {

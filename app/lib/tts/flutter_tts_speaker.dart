@@ -181,10 +181,27 @@ class FlutterTtsSpeaker implements Speaker {
     VoidCallback? onSubmit,
   }) => _speak(text, isCurrent: isCurrent, onSubmit: onSubmit);
 
+  /// A still-pending automatic navigation turn may have a newer verified
+  /// distance when native audio setup completes. Resolve its words at the
+  /// command boundary, never by authorizing an earlier text with a new fix.
+  /// The supplier returns null when the route, phase or evidence was revoked.
+  Future<void> speakLatestIfCurrent(
+    String? Function() latestText, {
+    required bool Function() isCurrent,
+    ValueChanged<String>? onSubmit,
+  }) => _speak(
+    null,
+    latestText: latestText,
+    isCurrent: isCurrent,
+    onActualSubmit: onSubmit,
+  );
+
   Future<void> _speak(
-    String text, {
+    String? text, {
     bool Function()? isCurrent,
     VoidCallback? onSubmit,
+    String? Function()? latestText,
+    ValueChanged<String>? onActualSubmit,
   }) async {
     final generation = ++_speechGeneration;
     bool current() =>
@@ -209,13 +226,16 @@ class FlutterTtsSpeaker implements Speaker {
       );
     }
     if (!current()) return;
+    final utterance = latestText == null ? text : latestText();
+    if (utterance == null || !current()) return;
     _finishSpeech();
     final pending = Completer<void>();
     _pendingSpeech = pending;
     try {
       onSubmit?.call();
+      onActualSubmit?.call(utterance);
       await Future.wait<void>([
-        _tts.speak(text).then((result) {
+        _tts.speak(utterance).then((result) {
           if (result == 0) throw StateError('語音服務未接受播報');
         }),
         pending.future,

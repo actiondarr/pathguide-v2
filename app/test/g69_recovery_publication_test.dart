@@ -123,6 +123,11 @@ void main() {
         await fix(80, accuracy: 50);
         expect(nav.hasDirection, isFalse);
         final sinceSpeech = voice.words.length, sinceAX = ax.length;
+        // R01 retains the exact 99 -> 80m geometry, but a 19m return needs a
+        // plausible walking interval. Use eight seconds after loss before the
+        // first fresh fix; the fix itself is not old, and the same two-fix and
+        // 20m output assertions below still apply.
+        svc.now += const Duration(seconds: 7);
         await fix(80);
         expect(
           nav.hasDirection,
