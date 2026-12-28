@@ -774,6 +774,8 @@ class RouteLibraryEntry {
     this.activeVersion,
     this.draftVersion,
     this.problem,
+    this.isCloudShare = false,
+    this.sharedUnavailable = false,
   }) : versions = List.unmodifiable(versions),
        rollbackVersions = List.unmodifiable(rollbackVersions);
   final String id, name;
@@ -781,6 +783,7 @@ class RouteLibraryEntry {
   final int? activeVersion, draftVersion;
   final List<int> versions, rollbackVersions;
   final RouteProblem? problem;
+  final bool isCloudShare, sharedUnavailable;
 }
 
 @immutable

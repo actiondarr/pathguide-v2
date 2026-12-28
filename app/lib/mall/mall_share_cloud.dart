@@ -1,0 +1,396 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:crypto/crypto.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
+
+import 'mall_share_package.dart';
+
+class MallCloudShare {
+  const MallCloudShare({
+    required this.ownerUid,
+    required this.shareId,
+    required this.label,
+    required this.version,
+    required this.revision,
+    required this.digest,
+    required this.byteLength,
+    required this.recipientUids,
+    this.sourceId = '',
+    this.sourceRevision = 0,
+  });
+  final String ownerUid, shareId, label, digest, sourceId;
+  final int version, revision, byteLength, sourceRevision;
+  final List<String> recipientUids;
+  static MallCloudShare _read(Map value) {
+    final id = value['shareId'],
+        digest = value['digest'],
+        size = value['byteLength'];
+    if (id is! String ||
+        !RegExp(r'^[a-f0-9]{32}$').hasMatch(id) ||
+        digest is! String ||
+        !RegExp(r'^[a-f0-9]{64}$').hasMatch(digest) ||
+        size is! int ||
+        size <= 0 ||
+        size > MallShareCloud.maxBytes ||
+        value['version'] is! int ||
+        value['version'] < 1 ||
+        value['revision'] is! int ||
+        value['revision'] < 1 ||
+        value['sourceRevision'] is! int ||
+        value['sourceRevision'] < 1) {
+      throw const FormatException('Invalid shared map metadata');
+    }
+    return MallCloudShare(
+      ownerUid: value['ownerUid'] as String,
+      shareId: id,
+      label: value['label'] as String,
+      version: value['version'] as int,
+      revision: value['revision'] as int,
+      digest: digest,
+      byteLength: size,
+      sourceId: value['sourceId'] as String,
+      sourceRevision: value['sourceRevision'] as int,
+      recipientUids: List.unmodifiable(
+        (value['recipientUids'] as List).cast<String>(),
+      ),
+    );
+  }
+}
+
+enum MallSnapshotAccess { allowed, noAccess, newerVersion, unverified }
+
+class MallShareCloud {
+  MallShareCloud({
+    String? Function()? uidForTest,
+    Future<Map> Function(Map<String, Object?>)? callForTest,
+  }) : _readUid = uidForTest ?? _firebaseUid,
+       _invoke = callForTest ?? _firebaseCall;
+  static const maxBytes = 32 * 1024 * 1024, _chunk = 384 * 1024;
+  final String? Function() _readUid;
+  final Future<Map> Function(Map<String, Object?>) _invoke;
+  static const verifyDeadline = Duration(seconds: 8);
+  String? get currentUid => _readUid();
+  static String? _firebaseUid() {
+    if (!const bool.fromEnvironment('MALL_SHARE_CLOUD_ENABLED') ||
+        Firebase.apps.isEmpty) {
+      return null;
+    }
+    final user = FirebaseAuth.instance.currentUser;
+    return user != null &&
+            user.providerData.any((p) => p.providerId == 'google.com')
+        ? user.uid
+        : null;
+  }
+
+  static Future<Map> _firebaseCall(Map<String, Object?> data) async {
+    final result = await FirebaseFunctions.instanceFor(region: 'asia-east2')
+        .httpsCallable(
+          'mallShare',
+          options: HttpsCallableOptions(
+            timeout: switch (data['op']) {
+              'verify' || 'status' => const Duration(seconds: 10),
+              'publish' => const Duration(minutes: 3),
+              _ => const Duration(seconds: 30),
+            },
+          ),
+        )
+        .call(data);
+    return result.data as Map;
+  }
+
+  String _who() =>
+      currentUid ?? (throw StateError('Sign in to a Google account first'));
+  Future<Map> _send(String who, String op, Map<String, Object?> values) async {
+    if (currentUid != who) throw StateError('Account changed');
+    // Callable requests are online-only. Do not queue a Firestore write or use
+    // cached ACLs after connection loss, account deletion, or sign-out.
+    final out = await _invoke({...values, 'op': op, 'expectedUid': who});
+    if (currentUid != who) throw StateError('Account changed');
+    return out;
+  }
+
+  /// A signal can withdraw permission but cannot grant a trip on its own.
+  /// The callable separately verifies owner, digest, version and identity.
+  Stream<MallSnapshotAccess> watchSnapshot({
+    required String ownerUid,
+    required String shareId,
+    required int version,
+  }) {
+    final uid = currentUid;
+    if (uid == null || Firebase.apps.isEmpty) {
+      return Stream.value(MallSnapshotAccess.unverified);
+    }
+    StreamSubscription<User?>? auth;
+    StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? marker;
+    late final StreamController<MallSnapshotAccess> events;
+    bool seenServer = false;
+    void unavailable([Object? error]) {
+      if (!events.isClosed) events.add(MallSnapshotAccess.unverified);
+    }
+
+    events = StreamController<MallSnapshotAccess>(
+      onListen: () {
+        try {
+          auth = FirebaseAuth.instance.authStateChanges().listen(
+            (user) {
+              if (user?.uid != uid || currentUid != uid) unavailable();
+            },
+            onError: unavailable,
+            onDone: unavailable,
+          );
+          marker = FirebaseFirestore.instance
+              .collection('mallShareSignals')
+              .doc(shareId)
+              .snapshots(includeMetadataChanges: true)
+              .listen(
+                (doc) {
+                  if (currentUid != uid || doc.metadata.hasPendingWrites) {
+                    unavailable();
+                    return;
+                  }
+                  // An initial offline cache hit is not proof of anything. Once
+                  // live, a transition back to cache immediately stops this trip.
+                  if (doc.metadata.isFromCache) {
+                    if (seenServer) unavailable();
+                    return;
+                  }
+                  seenServer = true;
+                  final data = doc.data();
+                  if (data == null ||
+                      data['version'] is! int ||
+                      data['revision'] is! int ||
+                      (data['revision'] as int) < 1) {
+                    unavailable();
+                    return;
+                  }
+                  events.add(
+                    data['version'] == version
+                        ? MallSnapshotAccess.allowed
+                        : MallSnapshotAccess.newerVersion,
+                  );
+                },
+                onError: (Object e) {
+                  events.add(
+                    e is FirebaseException && e.code == 'permission-denied'
+                        ? MallSnapshotAccess.noAccess
+                        : MallSnapshotAccess.unverified,
+                  );
+                },
+                onDone: unavailable,
+              );
+        } catch (_) {
+          unavailable();
+        }
+      },
+      onCancel: () async {
+        await Future.wait([
+          if (auth != null) auth!.cancel(),
+          if (marker != null) marker!.cancel(),
+        ]);
+      },
+    );
+    return events.stream;
+  }
+
+  Future<MallSnapshotAccess> checkSnapshot({
+    required String ownerUid,
+    required String shareId,
+    required int version,
+    required String digest,
+  }) async {
+    final who = currentUid;
+    if (who == null) return MallSnapshotAccess.unverified;
+    try {
+      final result = await _send(who, 'verify', {
+        'shareId': shareId,
+        'ownerUid': ownerUid,
+        'version': version,
+        'digest': digest,
+      }).timeout(verifyDeadline);
+      return switch (result['state']) {
+        'current' => MallSnapshotAccess.allowed,
+        'different' => MallSnapshotAccess.newerVersion,
+        _ => MallSnapshotAccess.unverified,
+      };
+    } on FirebaseFunctionsException catch (e) {
+      return e.code == 'permission-denied'
+          ? MallSnapshotAccess.noAccess
+          : MallSnapshotAccess.unverified;
+    } catch (_) {
+      return MallSnapshotAccess.unverified;
+    }
+  }
+
+  Future<bool> canUseSnapshot({
+    required String ownerUid,
+    required String shareId,
+    required int version,
+    required String digest,
+  }) async =>
+      await checkSnapshot(
+        ownerUid: ownerUid,
+        shareId: shareId,
+        version: version,
+        digest: digest,
+      ) ==
+      MallSnapshotAccess.allowed;
+  Future<List<MallCloudShare>> listShares() async {
+    final who = _who();
+    final entries = <String, MallCloudShare>{};
+    for (final kind in ['owned', 'received']) {
+      String? after;
+      do {
+        final page = await _send(who, 'list', {'kind': kind, 'after': after});
+        for (final row in (page['shares'] as List).cast<Map>()) {
+          final share = MallCloudShare._read(row);
+          entries[share.shareId] = share;
+        }
+        final next = page['after'] as String?;
+        if (next != null &&
+            (after != null && next.compareTo(after) <= 0 ||
+                !RegExp(r'^[a-f0-9]{32}$').hasMatch(next))) {
+          throw const FormatException('Invalid page');
+        }
+        after = next;
+      } while (after != null);
+    }
+    return List.unmodifiable(entries.values);
+  }
+
+  Future<MallCloudShare> publish({
+    required Uint8List bytes,
+    required String label,
+    required List<String> recipientUids,
+    MallCloudShare? previous,
+  }) async {
+    final who = _who();
+    if (bytes.length > maxBytes) {
+      throw RangeError(
+        'Cloud share supports up to 32 MiB. Use local export for larger maps.',
+      );
+    }
+    // Freeze caller-owned memory before the first await.
+    final payload = Uint8List.fromList(bytes);
+    final preview = MallShareCodec.decode(payload).preview;
+    final id = sha256
+        .convert(
+          utf8.encode('PathGuide mall share v1|$who|${preview.sourceId}'),
+        )
+        .toString()
+        .substring(0, 32);
+    if (previous != null &&
+        (previous.ownerUid != who ||
+            previous.shareId != id ||
+            previous.sourceId != preview.sourceId ||
+            preview.revision <= previous.sourceRevision)) {
+      throw StateError('Choose a newer recording of the same map');
+    }
+    final data = <String, Object?>{
+      'shareId': id,
+      'digest': preview.digest,
+      'byteLength': payload.length,
+      'expectedRevision': previous?.revision ?? 0,
+      'recipientUids': List<String>.of(recipientUids),
+      'label': label.trim(),
+    };
+    final start = await _send(who, 'begin', data);
+    if (start['ready'] != true) {
+      for (var off = 0; off < payload.length; off += _chunk) {
+        final piece = Uint8List.sublistView(
+          payload,
+          off,
+          math.min(payload.length, off + _chunk),
+        );
+        await _send(who, 'put', {
+          'shareId': id,
+          'digest': preview.digest,
+          'byteLength': payload.length,
+          'expectedRevision': previous?.revision ?? 0,
+          'index': off ~/ _chunk,
+          'data': base64Encode(piece),
+        });
+      }
+    }
+    final row = MallCloudShare._read(await _send(who, 'publish', data));
+    if (row.ownerUid != who ||
+        row.shareId != id ||
+        row.digest != preview.digest ||
+        row.sourceRevision != preview.revision ||
+        row.sourceId != preview.sourceId) {
+      throw const FormatException('Unexpected published map');
+    }
+    return row;
+  }
+
+  Future<MallCloudShare> setRecipients(
+    MallCloudShare share,
+    List<String> recipientUids,
+  ) async {
+    final who = _who();
+    if (share.ownerUid != who) {
+      throw StateError('Only the owner can change sharing');
+    }
+    return MallCloudShare._read(
+      await _send(who, 'members', {
+        'shareId': share.shareId,
+        'expectedRevision': share.revision,
+        'recipientUids': List<String>.of(recipientUids),
+      }),
+    );
+  }
+
+  Future<Uint8List> download(MallCloudShare share) async {
+    final who = _who();
+    final key = <String, Object?>{
+      'shareId': share.shareId,
+      'version': share.version,
+      'revision': share.revision,
+      'digest': share.digest,
+    };
+    Future<void> check() async {
+      final actual = MallCloudShare._read(await _send(who, 'status', key));
+      if (actual.digest != share.digest ||
+          actual.byteLength != share.byteLength ||
+          actual.ownerUid != share.ownerUid ||
+          actual.shareId != share.shareId ||
+          actual.version != share.version ||
+          actual.revision != share.revision) {
+        throw const FormatException('The selected copy changed');
+      }
+    }
+
+    await check();
+    final bytes = Uint8List(share.byteLength);
+    for (var off = 0; off < bytes.length; off += _chunk) {
+      final result = await _send(who, 'get', {...key, 'index': off ~/ _chunk});
+      final expected = math.min(_chunk, bytes.length - off);
+      final encoded = result['data'];
+      if (encoded is! String || encoded.length != (expected + 2) ~/ 3 * 4) {
+        throw const FormatException('Incomplete download');
+      }
+      final b = base64Decode(encoded);
+      if (b.length != expected) {
+        throw const FormatException('Incomplete download');
+      }
+      bytes.setRange(off, off + b.length, b);
+    }
+    if (sha256.convert(bytes).toString() != share.digest) {
+      throw const FormatException('Corrupt shared map');
+    }
+    // Check the package structure as well as the binding, then online access
+    // again before handing even a complete buffer to the local import flow.
+    final preview = MallShareCodec.decode(bytes).preview;
+    if (preview.sourceId != share.sourceId ||
+        preview.revision != share.sourceRevision) {
+      throw const FormatException('Unexpected shared map');
+    }
+    await check();
+    return bytes;
+  }
+}

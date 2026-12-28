@@ -20,6 +20,8 @@ import 'mall_recording.dart';
 import 'mall_repair_review.dart';
 import 'mall_repair_history.dart';
 import 'mall_store.dart';
+import 'mall_share_page.dart';
+import 'mall_share_cloud.dart' show MallSnapshotAccess;
 import 'mall_topology_page.dart';
 import 'mall_widgets.dart';
 
@@ -923,6 +925,20 @@ class _MallPageState extends State<MallPage> {
     return (store, entries);
   }
 
+  String _shareUnavailable(MallSharedAccessFailure e) => switch (e.access) {
+    MallSnapshotAccess.noAccess => t(
+      '你而家冇呢份共享路網嘅使用權。請核對登入帳號，或者請同行者重新分享。',
+      'You do not currently have access to this shared map. Check your account or ask the companion to share it again.',
+    ),
+    MallSnapshotAccess.newerVersion => t(
+      '共享路網已有新版本。請由「接收商場路網」下載更新。',
+      'This shared map has been updated. Receive the latest copy before using it.',
+    ),
+    _ => t(
+      '未能連線核對呢份共享路網。請檢查網絡同登入帳號，再重試。未有開始導航。',
+      'Could not verify this shared map online. Check your connection and account, then retry. Navigation has not started.',
+    ),
+  };
   Future<void> _manage(
     MallStore store,
     RouteLibraryEntry entry,
@@ -937,6 +953,39 @@ class _MallPageState extends State<MallPage> {
       if (action == SavedRouteAction.rename) {
         final name = await askSavedRouteName(context, entry.name, t);
         if (name != null && mounted) await store.rename(entry, name);
+      } else if (entry.isCloudShare || entry.sharedUnavailable) {
+        // The local encrypted catalogue still identifies the downloaded row,
+        // even when online access is gone. No network/media read or owner-side
+        // deletion is needed. delete() retains the name/revision CAS guard.
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (d) => AlertDialog(
+            scrollable: true,
+            title: Text(
+              t(
+                '只刪除呢部手機嘅「${entry.name}」副本？',
+                'Remove “${entry.name}” from this iPhone?',
+              ),
+            ),
+            content: Text(
+              t(
+                '呢個動作唔會刪除同行者嘅原路網，亦唔會改其他組員嘅權限。',
+                'This does not delete the original map or change anyone else’s access.',
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(d, false),
+                child: Text(t('取消', 'Cancel')),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(d, true),
+                child: Text(t('刪除本機副本', 'Remove local copy')),
+              ),
+            ],
+          ),
+        );
+        if (confirmed == true && mounted) await store.delete(entry);
       } else {
         final saved = await store.read(entry);
         if (!mounted) return;
@@ -1015,6 +1064,21 @@ class _MallPageState extends State<MallPage> {
     String? shopId,
   }) async {
     if (_opening) return;
+    // A downloaded map cannot seed an editable local journal.
+    if (entry.isCloudShare &&
+        widget.management &&
+        !widget.planning &&
+        (widget.companionTask == MallCompanionTask.extend ||
+            widget.companionTask == MallCompanionTask.update ||
+            widget.managementFocus != MallManagementFocus.all)) {
+      setState(
+        () => _notice = t(
+          '呢份係共享副本。請聯絡分享者更新路網。',
+          'This shared copy is read-only. Ask the sender to update the map.',
+        ),
+      );
+      return;
+    }
     setState(() {
       _opening = true;
       _notice = null;
@@ -1023,6 +1087,7 @@ class _MallPageState extends State<MallPage> {
       final saved = await store.read(entry);
       if (!mounted) return;
       if (widget.management &&
+          saved.shareOrigin?.isCloud != true &&
           widget.companionTask == MallCompanionTask.extend) {
         final journal = await _journalOpener?.call();
         if (!mounted || journal == null) return;
@@ -1039,6 +1104,7 @@ class _MallPageState extends State<MallPage> {
         return;
       }
       if (widget.management &&
+          saved.shareOrigin?.isCloud != true &&
           widget.managementFocus != MallManagementFocus.all) {
         await Navigator.of(context).push<void>(
           MaterialPageRoute(
@@ -1089,8 +1155,9 @@ class _MallPageState extends State<MallPage> {
             changeOnly:
                 widget.management &&
                 !widget.planning &&
+                saved.shareOrigin?.isCloud != true &&
                 widget.companionTask == MallCompanionTask.update,
-            management: widget.management,
+            management: widget.management && saved.shareOrigin?.isCloud != true,
             settings: widget.settings,
             store: store,
             initial: saved,
@@ -1106,6 +1173,8 @@ class _MallPageState extends State<MallPage> {
       } else {
         _refreshLibrary();
       }
+    } on MallSharedAccessFailure catch (e) {
+      if (mounted) _notice = _shareUnavailable(e);
     } catch (_) {
       if (mounted) {
         _notice = t(
@@ -1194,7 +1263,11 @@ class _MallPageState extends State<MallPage> {
             onTrial: widget.management && !widget.planning
                 ? () => _trialRecorded(previewContext, store, saved)
                 : null,
-            onRepairTarget: widget.management && !widget.planning
+            onRepairTarget:
+                widget.management &&
+                    !widget.planning &&
+                    !entry.isCloudShare &&
+                    !entry.sharedUnavailable
                 ? (item) async {
                     final updated = await _recordTargeted(
                       previewContext,
@@ -1214,6 +1287,8 @@ class _MallPageState extends State<MallPage> {
           ),
         ),
       );
+    } on MallSharedAccessFailure catch (e) {
+      if (mounted) _notice = _shareUnavailable(e);
     } catch (_) {
       if (mounted) {
         _notice = t(
@@ -1468,12 +1543,49 @@ class _MallPageState extends State<MallPage> {
                     child: Text(t('已錄商場', 'Recorded malls')),
                   ),
               ],
+              if (!widget.planning &&
+                  !showHandoff &&
+                  ((!widget.management) ||
+                      (widget.management &&
+                          widget.managementFocus == MallManagementFocus.all &&
+                          (widget.managementHeading == null ||
+                              widget.managementHeading ==
+                                  MallManagementHeading.maps))))
+                OutlinedButton.icon(
+                  onPressed: _opening
+                      ? null
+                      : () async {
+                          await Navigator.of(context).push<void>(
+                            MaterialPageRoute(
+                              builder: (_) => MallSharePage(
+                                settings: widget.settings,
+                                store: store,
+                                entries: entries,
+                                canPublish: widget.management,
+                              ),
+                            ),
+                          );
+                          if (mounted) _refreshLibrary();
+                        },
+                  icon: const Icon(Icons.folder_shared_outlined),
+                  label: Text(
+                    widget.management
+                        ? t('分享與接收路網', 'Share and receive maps')
+                        : t('接收商場路網', 'Receive a mall map'),
+                  ),
+                ),
               if (entries.isEmpty && !showHandoff)
                 Text(
                   widget.managementFocus == MallManagementFocus.drafts
                       ? t(
                           '未有手動錄路草稿。智能錄路草稿另列。',
                           'No manual recording drafts. Guided drafts are listed separately.',
+                        )
+                      : !widget.planning &&
+                            widget.managementFocus == MallManagementFocus.all
+                      ? t(
+                          '呢部手機未有商場路網。可以接收同行者分享嘅路網，或者請同行者先錄路。',
+                          'No mall map on this phone. Receive a map from a companion, or ask them to record one.',
                         )
                       : t(
                           '呢部手機未有商場路網。請同行者先錄一條商場路線，或返回揀戶外目的地。',
@@ -1483,9 +1595,23 @@ class _MallPageState extends State<MallPage> {
               for (final entry in entries)
                 ListTile(
                   title: Text(entry.name),
-                  subtitle: entry.problem == null
-                      ? null
-                      : Text(t('資料未能核對', 'Map could not be verified')),
+                  subtitle: entry.problem != null
+                      ? Text(t('資料未能核對', 'Map could not be verified'))
+                      : entry.sharedUnavailable
+                      ? Text(
+                          t(
+                            '舊副本或未有權限；開啟以重新核對。',
+                            'Older copy or access unavailable. Open to check again.',
+                          ),
+                        )
+                      : entry.isCloudShare
+                      ? Text(
+                          t(
+                            '組員共享；開啟要連線核對。',
+                            'Shared map. An online access check is required.',
+                          ),
+                        )
+                      : null,
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -1501,6 +1627,8 @@ class _MallPageState extends State<MallPage> {
                       ),
                       SavedRouteActions(
                         mall: true,
+                        localCopy:
+                            entry.isCloudShare || entry.sharedUnavailable,
                         name: entry.name,
                         tr: t,
                         enabled: !_opening && entry.problem == null,

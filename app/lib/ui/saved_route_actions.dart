@@ -12,12 +12,13 @@ class SavedRouteActions extends StatelessWidget {
     required this.enabled,
     this.allowRename = true,
     this.mall = false,
+    this.localCopy = false,
     this.favorite,
   });
   final String name;
   final String Function(String, String) tr;
   final ValueChanged<SavedRouteAction> onSelected;
-  final bool enabled, allowRename, mall;
+  final bool enabled, allowRename, mall, localCopy;
   final bool? favorite;
 
   @override
@@ -49,7 +50,9 @@ class SavedRouteActions extends StatelessWidget {
       PopupMenuItem(
         value: SavedRouteAction.delete,
         child: Text(
-          mall
+          localCopy
+              ? tr('移除「$name」本機副本', 'Remove local copy of "$name"')
+              : mall
               ? tr('刪除整個商場「$name」', 'Delete entire mall "$name"')
               : tr('刪除整條路線「$name」', 'Delete entire route "$name"'),
         ),

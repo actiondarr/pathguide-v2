@@ -1,3 +1,5 @@
+import 'mall_share_origin.dart';
+
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -76,6 +78,7 @@ class MallSavedMap {
     Iterable<CapturedRouteView> views,
     Map<String, Uint8List> media, {
     Map<String, bool> catalogClosures = const {},
+    this.shareOrigin,
   }) : views = List.unmodifiable(views),
        media = Map.unmodifiable(media),
        catalogClosures = Map.unmodifiable(catalogClosures);
@@ -83,6 +86,7 @@ class MallSavedMap {
   // Authenticated active closure overlay, distinct from the immutable saved
   // map's built-in closed segments. Memory only; no document format change.
   final Map<String, bool> catalogClosures;
+  final MallShareOrigin? shareOrigin;
   final MallMap map;
   final int version, revision;
   final List<CapturedRouteView> views;

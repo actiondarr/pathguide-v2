@@ -41,6 +41,7 @@ import 'mall_navigation.dart';
 import 'mall_initial_localizer.dart';
 import 'mall_recording.dart';
 import 'mall_store.dart';
+import 'mall_share_cloud.dart' show MallSnapshotAccess;
 import 'mall_widgets.dart';
 
 class MallGuidancePage extends StatefulWidget {
@@ -134,6 +135,98 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   }
 
   bool _startAnnounced = false;
+  int _shareCheckTicket = 0;
+  bool _shareReady = false;
+  String? _shareVerifiedUser;
+  Timer? _shareRenew, _shareDeadline, _shareTimeout;
+  StreamSubscription<MallSnapshotAccess>? _shareSignals;
+  Completer<bool>? _firstSignal;
+  void _clearShareTimers() {
+    _shareTimeout?.cancel();
+    _shareRenew?.cancel();
+    _shareDeadline?.cancel();
+  }
+
+  void _cancelShareCheck() {
+    ++_shareCheckTicket;
+    _clearShareTimers();
+    _shareReady = false;
+    _shareVerifiedUser = null;
+    final pending = _firstSignal;
+    _firstSignal = null;
+    if (pending != null && !pending.isCompleted) pending.complete(false);
+    final sub = _shareSignals;
+    _shareSignals = null;
+    if (sub != null) unawaited(sub.cancel());
+  }
+
+  void _loseShare([MallSnapshotAccess reason = MallSnapshotAccess.unverified]) {
+    if (!mounted || _disposed || _invalidRoute || !_foreground) return;
+    _shareStop = switch (reason) {
+      MallSnapshotAccess.noAccess => t(
+        '請停低。共享權限已失效，方向已停止。請聯絡分享者。',
+        'Stop. Shared access is no longer valid. Directions stopped. Contact the sender.',
+      ),
+      MallSnapshotAccess.newerVersion => t(
+        '請停低。路網已更新，方向已停止。請重新下載。',
+        'Stop. This map changed. Directions stopped. Download the latest copy.',
+      ),
+      _ => t(
+        '請停低。未能核對共享權限，方向已停止。請檢查網絡同帳戶。',
+        'Stop. Cannot verify shared access. Directions stopped. Check your connection and account.',
+      ),
+    };
+    unawaited(_stopForChangedMap());
+  }
+
+  void _armShareLease(int ticket) {
+    _clearShareTimers();
+    // One independent check a minute during a continuously active session,
+    // no background poll or per-frame network access. Allow only a bounded
+    // overlap; an old answer cannot re-open a paused or replaced session.
+    _shareRenew = Timer(const Duration(minutes: 1), () async {
+      if (!mounted ||
+          !_foreground ||
+          _ending ||
+          _invalidRoute ||
+          ticket != _shareCheckTicket) {
+        return;
+      }
+      try {
+        _shareTimeout = Timer(const Duration(seconds: 10), () {
+          if (ticket == _shareCheckTicket) _loseShare();
+        });
+        await widget.store.recheckSharedTrip(
+          _saved,
+          stillCurrent: () => ticket == _shareCheckTicket,
+        );
+        if (!mounted ||
+            ticket != _shareCheckTicket ||
+            !_foreground ||
+            _ending ||
+            _invalidRoute) {
+          return;
+        }
+        if (_shareVerifiedUser != widget.store.cloudUserId) {
+          _loseShare();
+          return;
+        }
+        _armShareLease(ticket);
+      } catch (_) {
+        if (ticket == _shareCheckTicket) _loseShare();
+      }
+    });
+    _shareDeadline = Timer(const Duration(seconds: 75), () {
+      if (ticket == _shareCheckTicket) _loseShare();
+    });
+  }
+
+  String? _shareStop;
+  bool get _shareSessionOK =>
+      _saved.shareOrigin?.isCloud != true ||
+      (_shareReady &&
+          _shareVerifiedUser != null &&
+          _shareVerifiedUser == widget.store.cloudUserId);
   String? _pendingStartSpeech;
   MallCue? _justEnteredWith, _justLeftLiftWith;
   String? _justLeftLiftFloor;
@@ -198,7 +291,11 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   bool get _canAskGuide => guideQuestionReady(
     _vision,
     taskCurrent:
-        !_stationaryScene && _camera.running && speechAllowed && !_viewBlocked,
+        !_invalidRoute &&
+        !_stationaryScene &&
+        _camera.running &&
+        speechAllowed &&
+        !_viewBlocked,
   );
   Future<void> _askGuide() async {
     if (_guideQuestionOpen || !_canAskGuide) return;
@@ -230,7 +327,11 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   void _syncVision() {
     unawaited(
       _vision.setRunning(
-        _recognize && _camera.running && speechAllowed && !_viewBlocked,
+        !_invalidRoute &&
+            _recognize &&
+            _camera.running &&
+            speechAllowed &&
+            !_viewBlocked,
       ),
     );
   }
@@ -415,6 +516,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   String? _walkingStatus;
   @override
   bool get speechAllowed =>
+      (_shareSessionOK || _invalidRoute) &&
       !_helpOpen &&
       !_ending &&
       !_exitTransferring &&
@@ -512,6 +614,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   @override
   void dispose() {
     _disposed = true;
+    _cancelShareCheck();
     unawaited(_mapEvents.cancel());
     unawaited(_entryCatalogEvents?.cancel());
     for (final item in _pendingReads.entries) {
@@ -533,12 +636,87 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     super.dispose();
   }
 
+  Future<bool> _recheckSharedTrip() async {
+    if (_saved.shareOrigin?.isCloud != true) return true;
+    if (!_foreground || _ending || _invalidRoute || _disposed) return false;
+    _cancelShareCheck();
+    if (mounted) setState(() {});
+    final ticket = _shareCheckTicket;
+    final user = widget.store.cloudUserId;
+    bool current() =>
+        mounted &&
+        !_disposed &&
+        ticket == _shareCheckTicket &&
+        _foreground &&
+        !_invalidRoute;
+    if (user == null) {
+      _loseShare();
+      return false;
+    }
+    final ready = _firstSignal = Completer<bool>();
+    void failed([Object? error]) {
+      if (current()) _loseShare();
+    }
+
+    try {
+      _shareSignals = widget.store
+          .watchSharedTrip(_saved)
+          .listen(
+            (access) {
+              if (!current()) return;
+              if (access != MallSnapshotAccess.allowed ||
+                  widget.store.cloudUserId != user) {
+                _loseShare(access);
+              } else if (!ready.isCompleted) {
+                ready.complete(true);
+              }
+            },
+            onDone: failed,
+            onError: failed,
+          );
+      // Neither a local download nor the revision signal grants a trip.
+      // Both checks must belong to this foreground attempt.
+      _shareTimeout = Timer(const Duration(seconds: 12), failed);
+      final verified = await Future.wait<bool>([
+        ready.future,
+        widget.store
+            .recheckSharedTrip(_saved, stillCurrent: current)
+            .then((_) => true),
+      ], eagerError: true);
+      if (!current() || _ending || !verified.every((v) => v)) return false;
+    } catch (e) {
+      if (current()) {
+        _loseShare(
+          e is MallSharedAccessFailure
+              ? e.access
+              : MallSnapshotAccess.unverified,
+        );
+      }
+      return false;
+    }
+    if (user != widget.store.cloudUserId) {
+      _loseShare();
+      return false;
+    }
+    _shareVerifiedUser = user;
+    _shareReady = true;
+    _armShareLease(ticket);
+    if (mounted) setState(() {});
+    return true;
+  }
+
   Future<void> _start() async {
     if (_exitTransferring || _invalidRoute || _ending) return;
+    if (_saved.shareOrigin?.isCloud == true && !await _recheckSharedTrip())
+      return;
     if (!await _verifyEntryProof()) return;
     _exitNotice = null;
     await _camera.start(_saved.map.id, _saved.version, walking: true);
-    if (!mounted || _ending || _invalidRoute || !await _verifyEntryProof()) {
+    if (!mounted ||
+        _ending ||
+        _invalidRoute ||
+        !_shareSessionOK ||
+        !await _verifyEntryProof()) {
       return;
     }
     if (!_camera.running) {
@@ -607,6 +785,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     if (state == AppLifecycleState.inactive) return;
     _foreground = state == AppLifecycleState.resumed;
     if (!_foreground) {
+      _cancelShareCheck();
       ++_poseEpoch;
       invalidateSpeech();
       _initialLocator?.reset();
@@ -625,6 +804,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       _announceMapStopIfReady();
       return;
     }
+    if (_saved.shareOrigin?.isCloud == true && !await _recheckSharedTrip())
+      return;
     if (!await _verifyPublishedMap()) return;
     if (mounted &&
         _foreground &&
@@ -651,12 +832,17 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   };
 
   Future<void> _poll() async {
+    if (_shareReady && _shareVerifiedUser != widget.store.cloudUserId) {
+      _loseShare();
+      return;
+    }
     if (mounted && !_invalidRoute && !_entranceProofCurrent) {
       await _verifyEntryProof();
       return;
     }
     if (!mounted ||
         _stationaryScene ||
+        !_shareSessionOK ||
         !_foreground ||
         !_camera.running ||
         _ending ||
@@ -687,7 +873,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         !_viewBlocked &&
         _camera.running &&
         generation == _camera.generation &&
-        epoch == _poseEpoch;
+        epoch == _poseEpoch &&
+        _shareSessionOK;
     try {
       final result = await _camera.observe(
         _references,
@@ -820,13 +1007,18 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   }
 
   Future<bool> _mapStillCurrent() {
-    if (!mounted || _disposed || _invalidRoute) return Future.value(false);
+    if (!mounted || _disposed || _invalidRoute || !_shareSessionOK)
+      return Future.value(false);
     final result = Completer<bool>();
     void finish(bool value) {
       _pendingReads.remove(result)?.cancel();
       if (!result.isCompleted) {
         result.complete(
-          value && !_invalidRoute && !_disposed && _entryCatalogCurrent,
+          value &&
+              _shareSessionOK &&
+              !_invalidRoute &&
+              !_disposed &&
+              _entryCatalogCurrent,
         );
       }
     }
@@ -872,6 +1064,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     ++_poseEpoch;
     invalidateSpeech();
     _invalidRoute = true;
+    _cancelShareCheck();
     _mapStopNeedsSpeech = true;
     if (_ending) {
       _arrivalCompletion = false;
@@ -1064,6 +1257,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         _foreground &&
         !_ending &&
         !_invalidRoute &&
+        _shareSessionOK &&
         !_helpOpen &&
         ModalRoute.of(context)?.isCurrent == true;
     if (exit == null ||
@@ -1330,25 +1524,27 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     }
   }
 
-  String get _invalidMessage => _entryProofExpired
-      ? t(
-          '戶外入口定位已失效，未核對入口。已停方向；返回原本戶外路線重新核對。',
-          'Outdoor entrance evidence expired. Entrance not verified. Directions stopped; return to your outdoor trip and recheck.',
-        )
-      : _outward
-      ? t(
-          '路網已改變或無法讀取，已停方向。請返回路線選擇再核對返程。',
-          'Map changed or unavailable. Directions stopped. Return to route selection and check the return trip.',
-        )
-      : widget.onEntranceVerified != null
-      ? t(
-          '路網已改變或無法讀取，已停方向。請返回原本戶外路線重新規劃。',
-          'Map changed or unavailable. Directions stopped. Return to the outdoor trip and replan.',
-        )
-      : t(
-          '路網已改變或無法讀取，方向已停。原目的地係 $_destinationName。請返回商場導航核對；如果未有可用路線，再揀目的地。',
-          'Map changed or unavailable. Directions stopped. Your destination was $_destinationName. Go back to mall navigation to check; choose another destination if no route is available.',
-        );
+  String get _invalidMessage =>
+      _shareStop ??
+      (_entryProofExpired
+          ? t(
+              '戶外入口定位已失效，未核對入口。已停方向；返回原本戶外路線重新核對。',
+              'Outdoor entrance evidence expired. Entrance not verified. Directions stopped; return to your outdoor trip and recheck.',
+            )
+          : _outward
+          ? t(
+              '路網已改變或無法讀取，已停方向。請返回路線選擇再核對返程。',
+              'Map changed or unavailable. Directions stopped. Return to route selection and check the return trip.',
+            )
+          : widget.onEntranceVerified != null
+          ? t(
+              '路網已改變或無法讀取，已停方向。請返回原本戶外路線重新規劃。',
+              'Map changed or unavailable. Directions stopped. Return to the outdoor trip and replan.',
+            )
+          : t(
+              '路網已改變或無法讀取，方向已停。原目的地係 $_destinationName。請返回商場導航核對；如果未有可用路線，再揀目的地。',
+              'Map changed or unavailable. Directions stopped. Your destination was $_destinationName. Go back to mall navigation to check; choose another destination if no route is available.',
+            ));
 
   // The complete message remains the authoritative spoken and accessible
   // instruction. On a short viewport at large text, display its essential
@@ -1357,8 +1553,12 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   // the same current cue; they cannot grant or extend a navigation lease.
   String? _compactPrimary(MallCue cue) {
     if (_invalidRoute) {
-      return t('請停低。路網已變更或無法讀取。', 'Stop. Map unavailable or changed.');
+      return _shareStop != null
+          ? t('請停低。共享路網未能使用。', 'Stop. Shared map unavailable.')
+          : t('請停低。路網已變更或無法讀取。', 'Stop. Map unavailable or changed.');
     }
+    if (!_shareSessionOK)
+      return t('請停低。核對共享權限。', 'Stop. Checking shared access.');
     if (_viewBlocked && _camera.running) {
       return switch (_camera.viewIssue) {
         CameraViewIssue.lowLight => t('請停低。畫面太暗。', 'Stop. View too dark.'),
@@ -1446,6 +1646,11 @@ class _MallGuidancePageState extends State<MallGuidancePage>
 
   String _message(MallCue cue) {
     if (_invalidRoute) return _invalidMessage;
+    if (!_shareSessionOK)
+      return t(
+        '請停低。正在核對共享權限。方向已停。',
+        'Stop. Checking shared access. Directions paused.',
+      );
     if (_viewBlocked && _camera.running) {
       return t('方向提示已暫停。請停低。', 'Directions paused. Please stop. ') +
           appText(_camera.viewIssue!.message, settings.language);
@@ -1751,6 +1956,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       mounted &&
       !_outward &&
       !_invalidRoute &&
+      _shareSessionOK &&
       _foreground &&
       _camera.running &&
       !_viewBlocked &&
@@ -1821,7 +2027,10 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     if (_ending || _planningReturn) return;
     final arrival = _displayCue;
     final finishing =
-        !_invalidRoute && !_outward && arrival.kind == MallCueKind.arrived;
+        _shareSessionOK &&
+        !_invalidRoute &&
+        !_outward &&
+        arrival.kind == MallCueKind.arrived;
     if (finishing &&
         (!_shopArrivalCurrent(arrival) ||
             !await _verifyPublishedMap() ||
@@ -1870,7 +2079,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   }) {
     final feed = _camera.sceneFeed();
     final floor = _saved.map.floors[_destinationFloor]?.label;
-    final direction = _displayCue.direction;
+    final direction = _shareSessionOK ? _displayCue.direction : null;
     final fullMessage = _message(_displayCue);
     final largeText = MediaQuery.textScalerOf(context).scale(16) >= 24;
     final shortViewport = MediaQuery.sizeOf(context).width <= 360;
@@ -2193,9 +2402,11 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     ].contains(_camera.status);
     final cameraStatus = mallCameraStatus(settings, _camera.status);
     final arrived =
+        _shareSessionOK &&
         !_outward &&
         (_arrivalCompletion || _displayCue.kind == MallCueKind.arrived);
-    final outwardReady = _outward && _displayCue.kind == MallCueKind.arrived;
+    final outwardReady =
+        _shareSessionOK && _outward && _displayCue.kind == MallCueKind.arrived;
     final recoverWithCamera =
         _camera.running &&
         !_invalidRoute &&

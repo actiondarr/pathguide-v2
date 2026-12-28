@@ -13,8 +13,10 @@ import 'package:pathguide/mall/mall_map.dart';
 import 'package:pathguide/mall/mall_page.dart';
 import 'package:pathguide/mall/mall_recording.dart';
 import 'package:pathguide/mall/mall_store.dart';
+import 'package:pathguide/mall/mall_share_cloud.dart';
 import 'package:pathguide/mall/mall_widgets.dart';
 import 'package:pathguide/navigation/navigation_models.dart';
+import 'package:pathguide/route_memory/route_landmark_client.dart';
 import 'package:pathguide/settings/app_settings.dart';
 import 'package:pathguide/ui/guide_design.dart';
 
@@ -47,6 +49,10 @@ class _ActualIndoorHost {
   late final AppSettings settings;
   late final RouteNativeFixture native;
   late final MallShop chosenShop;
+  bool sharedImported = false;
+  final grant = _TripGrant();
+  String featureFor(int ref) =>
+      '${sharedImported ? 'receiver ' : ''}feature $ref';
   _Frame? next;
   late _Frame current;
   int sequence = 0, compared = 0, captured = 0;
@@ -70,7 +76,13 @@ class _ActualIndoorHost {
     Icons.arrow_upward_rounded,
   ].contains(status.icon);
 
-  Future<void> setup({bool layers = false, bool linked = false}) async {
+  Future<void> setup({
+    bool layers = false,
+    bool linked = false,
+    bool sharedImport = false,
+    bool cloud = false,
+  }) async {
+    sharedImported = sharedImport;
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     settings = AppSettings.memory(
       language: english ? AppLanguage.english : AppLanguage.chinese,
@@ -82,6 +94,63 @@ class _ActualIndoorHost {
     ))!;
     addTearDown(() => root.delete(recursive: true));
     final stores = (await t.runAsync(() async {
+      if (sharedImport) {
+        // Separate simulated installations, roots and vaults. Recording A is
+        // the unchanged upright fixture; B owns a different pre-existing map.
+        final sender = await MallStore.open(
+          root: Directory('${root.path}/sender'),
+          vault: TestVault(),
+        );
+        final receiver = await MallStore.open(
+          shareCloud: cloud ? grant : null,
+          root: Directory('${root.path}/receiver'),
+          vault: TestVault(),
+        );
+        final sent = await sender.saveRecording(f.recording);
+        final oldReceiver = await receiver.saveRecording(MallFork().recording);
+        final package = await sender.exportShared(sent.map.id);
+        final preview = receiver.previewShared(package);
+        expect(preview.sourceId, sent.map.id);
+        expect(preview.version, sent.version);
+        final captureNumbers = {
+          for (final view in sent.views)
+            view.imageSha: view.observation['sequence'] as int,
+        };
+        final rebuilt = <String>{};
+        final received = await receiver.importShared(
+          package,
+          confirmedDigest: preview.digest,
+          cloudOwnerUid: cloud ? 'sender' : null,
+          cloudShareId: cloud ? 'b' * 32 : null,
+          cloudVersion: cloud ? 1 : null,
+          analyzeOnReceiver: (keyframe) async {
+            final original = sent.views.firstWhere(
+              (view) => listEquals(sent.media[view.imageSha], keyframe.bytes),
+            );
+            rebuilt.add(original.imageSha);
+            return LandmarkAnalysis(
+              original.imageSha,
+              utf8.encode(featureFor(captureNumbers[original.imageSha]!)),
+              const [],
+            );
+          },
+        );
+        expect(received.map.id, isNot(oldReceiver.map.id));
+        expect(rebuilt, isNotEmpty);
+        final receiverRetained = await receiver.readCurrent(oldReceiver.map.id);
+        expect(receiverRetained.revision, oldReceiver.revision);
+        expect(receiverRetained.map.toMap(), oldReceiver.map.toMap());
+        expect((await sender.readCurrent(sent.map.id)).revision, sent.revision);
+        final imported = await receiver.readCurrent(received.map.id);
+        expect(imported.views.length, sent.views.length);
+        for (final view in imported.views.where((v) => v.featureSha != null)) {
+          expect(
+            utf8.decode(imported.media[view.featureSha]!),
+            startsWith('receiver feature'),
+          );
+        }
+        return (receiver, imported);
+      }
       final store = await MallStore.open(root: root, vault: TestVault());
       if (!layers) {
         if (linked) {
@@ -137,7 +206,9 @@ class _ActualIndoorHost {
     }))!;
     store = stores.$1;
     saved = stores.$2;
-    chosenShop = layers ? saved.map.search('Top Shop').single : f.bookShop;
+    chosenShop = layers
+        ? saved.map.search('Top Shop').single
+        : saved.map.search('書局').single;
     await settings.rememberIndoorDestination(
       jsonEncode([saved.map.id, chosenShop.id]),
       favorite: true,
@@ -173,7 +244,7 @@ class _ActualIndoorHost {
       if (call.method == 'analyze') {
         return analyzeReply(
           args,
-          Uint8List.fromList(utf8.encode('feature ${current.ref}')),
+          Uint8List.fromList(utf8.encode(featureFor(current.ref))),
           text: current.words,
         );
       }
@@ -188,7 +259,7 @@ class _ActualIndoorHost {
             if (listEquals(ref, args['query'] as Uint8List))
               2.0
             else if (current.ambiguousRef != null &&
-                utf8.decode(ref) == 'feature ${current.ambiguousRef}')
+                utf8.decode(ref) == featureFor(current.ambiguousRef!))
               3.0
             else
               20.0,
@@ -460,6 +531,144 @@ class _ActualIndoorHost {
 }
 
 void main() {
+  for (final (signal, reader) in [
+    (null, true),
+    (MallSnapshotAccess.noAccess, true),
+    (MallSnapshotAccess.noAccess, false),
+    (MallSnapshotAccess.newerVersion, true),
+    (MallSnapshotAccess.unverified, true),
+    (MallSnapshotAccess.allowed, true),
+  ]) {
+    final cloud = signal != null;
+    testWidgets(
+      'shared upright map imports into a separate vault and actual indoor UI '
+      'guides with a verified copy (cloud=$cloud, signal=$signal, reader=$reader)',
+      (t) async {
+        final h = _ActualIndoorHost(t);
+        await h.setup(sharedImport: true, cloud: cloud);
+        final spoken = <String>[];
+        if (!reader) {
+          t.platformDispatcher.accessibilityFeaturesTestValue =
+              const FakeAccessibilityFeatures();
+          const channel = MethodChannel('flutter_tts');
+          h.native.messenger.setMockMethodCallHandler(channel, (call) async {
+            if (call.method == 'getLanguages') return ['zh-HK'];
+            if (call.method == 'speak') {
+              spoken.add(call.arguments as String);
+              scheduleMicrotask(
+                () => h.native.messenger.handlePlatformMessage(
+                  'flutter_tts',
+                  const StandardMethodCodec().encodeMethodCall(
+                    const MethodCall('speak.onComplete'),
+                  ),
+                  (_) {},
+                ),
+              );
+            }
+            return 1;
+          });
+          addTearDown(
+            () => h.native.messenger.setMockMethodCallHandler(channel, null),
+          );
+        }
+        h.native.messenger.setMockDecodedMessageHandler<Object?>(
+          SystemChannels.accessibility,
+          (dynamic event) async {
+            if (event is Map && event['type'] == 'announce') {
+              expect(
+                reader,
+                isTrue,
+                reason: 'Do not duplicate TTS via announcements',
+              );
+              spoken.add(event['data']['message'] as String);
+            }
+            return null;
+          },
+        );
+        addTearDown(
+          () => h.native.messenger.setMockDecodedMessageHandler(
+            SystemChannels.accessibility,
+            null,
+          ),
+        );
+        addTearDown(h.grant.changes.close);
+        try {
+          await h.open();
+          // A wrong/ambiguous alignment cannot give a directional instruction.
+          await h.frame(1, wrongLayout: true);
+          expect(h.directional, isFalse);
+          await h.frame(1);
+          expect(h.directional, isFalse);
+          await h.frame(1);
+          await waitFor(t, find.textContaining('已確認 萬寧'));
+          await h.frame(2, steps: 3, stationary: false);
+          await h.frame(3, steps: 6, stationary: false);
+          await waitFor(t, find.textContaining('到 KFC 分叉，喺呢度右轉'));
+          expect(h.status.icon, Icons.turn_right_rounded);
+          if (signal != null && signal != MallSnapshotAccess.allowed) {
+            expect(spoken.any((s) => s.contains('右轉')), isTrue);
+            final mark = spoken.length;
+            h.grant.send(signal);
+            h.grant.send(
+              MallSnapshotAccess.allowed,
+            ); // late positive must not reopen this trip
+            await t.pump();
+            await t.pump(const Duration(milliseconds: 100));
+            expect(
+              find.textContaining('喺呢度右轉'),
+              findsNothing,
+              reason: 'Access revoked while the last turn is still fresh',
+            );
+            expect(find.byIcon(Icons.turn_right_rounded), findsNothing);
+            await waitFor(t, find.textContaining('方向已停'));
+            expect(spoken.skip(mark).any((s) => s.contains('右轉')), isFalse);
+            expect(spoken.last, contains('方向已停'));
+            final count = spoken.length;
+            await h.tap('重聽目前狀態');
+            expect(spoken.length, greaterThan(count));
+            expect(spoken.last, contains('方向已停'));
+            expect(spoken.skip(mark).any((s) => s.contains('右轉')), isFalse);
+            expect(h.native.calls, contains('stop'));
+            expect(h.grant.changes.hasListener, isFalse);
+            expect(find.textContaining('喺呢度右轉'), findsNothing);
+            expect(h.leases, 1);
+            expect(
+              spoken.last,
+              contains(switch (signal) {
+                MallSnapshotAccess.noAccess => '共享權限已失效',
+                MallSnapshotAccess.newerVersion => '路網已更新',
+                _ => '未能核對共享權限',
+              }),
+            );
+            return;
+          }
+          await h.frame(5, steps: 9, stationary: false);
+          await h.frame(6, steps: 12);
+          expect(find.textContaining('入口喺右邊'), findsNothing);
+          await h.frame(6, steps: 12);
+          await waitFor(t, find.textContaining('入口喺右邊'));
+          // The completed route replaces the active camera status card with
+          // a dedicated arrival panel. Assert its actual destination and side.
+          expect(find.textContaining('已到 書店 記錄嘅入口位置。入口喺右邊'), findsOneWidget);
+          expect(find.text('完成導航').hitTestable(), findsOneWidget);
+          expect(h.leases, 1);
+          expect(h.comparedRefs, everyElement(startsWith('receiver feature')));
+          await captureG15(t, 'shared-map-$cloud-arrival');
+          await h.tap('完成導航');
+          // Completion returns to the destination selection route, not the
+          // underlying mall list (which remains offstage).
+          await waitFor(t, find.text('開始導航'));
+          expect(find.textContaining('目的地：書店 · 地下'), findsOneWidget);
+          expect(find.byType(MallGuidancePage), findsNothing);
+          expect(h.native.calls, contains('stop'));
+        } finally {
+          await h.close();
+        }
+      },
+      variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+    );
+  }
+
   testWidgets(
     'ordinary auto start uses actual arrival, replan restricted to fresh same anchor; stale map stops',
     (t) async {
@@ -822,4 +1031,33 @@ void main() {
       );
     }
   }
+}
+
+class _TripGrant extends MallShareCloud {
+  final changes = StreamController<MallSnapshotAccess>.broadcast(sync: true);
+  MallSnapshotAccess access = MallSnapshotAccess.allowed;
+  @override
+  String? get currentUid => 'recipient';
+  void send(MallSnapshotAccess value) {
+    access = value;
+    changes.add(access);
+  }
+
+  @override
+  Stream<MallSnapshotAccess> watchSnapshot({
+    required String ownerUid,
+    required String shareId,
+    required int version,
+  }) async* {
+    yield access;
+    yield* changes.stream;
+  }
+
+  @override
+  Future<MallSnapshotAccess> checkSnapshot({
+    required String ownerUid,
+    required String shareId,
+    required int version,
+    required String digest,
+  }) async => access;
 }

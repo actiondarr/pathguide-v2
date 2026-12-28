@@ -2,6 +2,8 @@ import Darwin
 import Flutter
 import Foundation
 import Security
+import UIKit
+import UniformTypeIdentifiers
 
 /// App-local encrypted route files. No user-supplied absolute path is accepted
 /// by the channel. Temporary files receive protection before bytes are written.
@@ -111,11 +113,13 @@ final class RouteProtectedFiles {
 }
 
 final class RouteStoragePlugin: NSObject, FlutterPlugin {
+  private let packagePicker = MallPackagePicker()
   private let support: URL
   private let queue = DispatchQueue(label: "hk.pathguide.route-storage")
   init(support: URL) { self.support = support }
   static func register(with registrar: FlutterPluginRegistrar) {
     guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+    MallPackagePicker.prepare()
     let plugin = RouteStoragePlugin(support: support)
     let channel = FlutterMethodChannel(name: "hk.pathguide/route_storage", binaryMessenger: registrar.messenger())
     registrar.addMethodCallDelegate(plugin, channel: channel)
@@ -126,6 +130,15 @@ final class RouteStoragePlugin: NSObject, FlutterPlugin {
     return RouteProtectedFiles(root: support.appendingPathComponent(directory))
   }
   func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    if call.method == "pickMallPackage" {
+      packagePicker.start(export: nil, result: result); return
+    }
+    if call.method == "exportMallPackage" {
+      guard let args = call.arguments as? [String: Any], let data = args["bytes"] as? FlutterStandardTypedData else {
+        result(FlutterError(code: "mall_share_file", message: "Missing map file.", details: nil)); return
+      }
+      packagePicker.start(export: data.data, result: result); return
+    }
     if call.method == "probePhase" {
       result(ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--route-storage-probe=") })?.components(separatedBy: "=").last)
       return
@@ -174,6 +187,104 @@ final class RouteStoragePlugin: NSObject, FlutterPlugin {
         DispatchQueue.main.async { result(response) }
       } catch {
         DispatchQueue.main.async { result(FlutterError(code: "route_storage_io", message: "Protected route storage operation failed", details: nil)) }
+      }
+    }
+  }
+}
+
+private final class MallPackagePicker: NSObject, UIDocumentPickerDelegate {
+  static let maxBytes = 128 * 1024 * 1024
+  private static let root = FileManager.default.temporaryDirectory.appendingPathComponent("PathGuideShareStaging-v1", isDirectory: true)
+  // The only files removed here are app-created ephemeral copies. Never remove
+  // a document selected by a user. Clear leftovers after an interrupted export.
+  private static let initialize: Void = {
+    let fm = FileManager.default
+    if fm.fileExists(atPath: root.path) { try? fm.removeItem(at: root) }
+  }()
+  private var reply: FlutterResult?
+  private var picker: UIDocumentPickerViewController?
+  private var staged: URL?
+  private var exporting = false
+  private let io = DispatchQueue(label: "hk.pathguide.share-file")
+  static func prepare() { _ = initialize }
+  private var presenter: UIViewController? {
+    guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive }),
+          var current = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return nil }
+    while let next = current.presentedViewController { current = next }
+    return current.viewIfLoaded?.window == nil || current.isBeingDismissed ? nil : current
+  }
+  private func fail() -> FlutterError {
+    FlutterError(code: "mall_share_file", message: "Could not read or save a mall map file.", details: nil)
+  }
+  private func finish(_ value: Any?) {
+    guard let callback = reply else { return }
+    let folder = staged
+    reply = nil; picker = nil; staged = nil; exporting = false
+    if let folder = folder { try? FileManager.default.removeItem(at: folder) }
+    callback(value)
+  }
+  private func show(_ documentPicker: UIDocumentPickerViewController) {
+    guard let from = presenter else { finish(fail()); return }
+    picker = documentPicker
+    documentPicker.delegate = self
+    documentPicker.allowsMultipleSelection = false
+    documentPicker.modalPresentationStyle = .fullScreen
+    from.present(documentPicker, animated: true)
+  }
+  func start(export bytes: Data?, result: @escaping FlutterResult) {
+    precondition(Thread.isMainThread)
+    guard reply == nil, presenter != nil else { result(fail()); return }
+    reply = result
+    if let bytes = bytes {
+      guard !bytes.isEmpty, bytes.count <= Self.maxBytes else { finish(fail()); return }
+      exporting = true
+      let folder = Self.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+      staged = folder
+      let file = folder.appendingPathComponent("PathGuide.pgmall")
+      io.async {
+        do {
+          try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete, .posixPermissions: 0o700])
+          try bytes.write(to: file, options: [.withoutOverwriting, .completeFileProtection])
+          DispatchQueue.main.async { self.show(UIDocumentPickerViewController(forExporting: [file], asCopy: true)) }
+        } catch { DispatchQueue.main.async { self.finish(self.fail()) } }
+      }
+    } else {
+      show(UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: false))
+    }
+  }
+  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+    guard picker === controller else { return }
+    finish(nil)
+  }
+  func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    guard picker === controller else { return }
+    guard urls.count == 1, let file = urls.first, file.isFileURL else { finish(fail()); return }
+    if exporting { finish(true); return }
+    guard file.pathExtension.lowercased() == "pgmall" else { finish(fail()); return }
+    io.async {
+      let scope = file.startAccessingSecurityScopedResource()
+      defer { if scope { file.stopAccessingSecurityScopedResource() } }
+      var coordinationError: NSError?
+      var bytes: Data?
+      NSFileCoordinator().coordinate(readingItemAt: file, options: [], error: &coordinationError) { url in
+        do {
+          let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+          guard values.isRegularFile == true, values.isSymbolicLink != true,
+                let size = values.fileSize, (1...Self.maxBytes).contains(size) else { return }
+          let handle = try FileHandle(forReadingFrom: url)
+          defer { try? handle.close() }
+          var data = Data()
+          while let part = try handle.read(upToCount: min(256 * 1024, size + 1 - data.count)), !part.isEmpty {
+            guard data.count <= size - part.count else { return }
+            data.append(part)
+          }
+          if data.count == size { bytes = data }
+        } catch { return }
+      }
+      DispatchQueue.main.async {
+        if coordinationError == nil, let bytes = bytes {
+          self.finish(FlutterStandardTypedData(bytes: bytes))
+        } else { self.finish(self.fail()) }
       }
     }
   }

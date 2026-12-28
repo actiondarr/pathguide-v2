@@ -169,3 +169,5 @@ exports.describeScene = require('./scene_function').createSceneFunction(db, opti
 
 // Independent opt-in chat endpoint; old deployed analyzeMenu is not modified.
 exports.readingChat = require('./reading_chat_function').createReadingChatFunction(db, options);
+
+Object.assign(exports, require('./mall_share_entry'));

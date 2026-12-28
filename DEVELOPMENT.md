@@ -226,6 +226,16 @@
 - 1.12.4(73) arm64 兩份未簽候選與 Build72 對照，四模型 SHA-256 相同。Release 檔案樹 SHA-256 `9c572fb669ef54097f9a698df11b100f7e27076612d0c44f31025ef93c797030`，私人 Profile `f64ad83ca2bc060826f087ced74a41767354ab2dd0bcd846cf362d13b30b0498`。保留舊候選，不提交任何私人設定。
 - 產品仍需改善新錄與補錄操作量。大字窄畫面需捲動閱讀較長的弱 GPS 訊息及返回核對說明。開發方自驗不代表獨立工程或產品通過。未在 iPhone 15 Pro Max 實測 VoiceOver 焦點、鏡頭、定位、實地樓層及回程。待獨立重驗與另行批准的受監督 G2，不分發或作視障獨行依據。
 
+## 商場路網共享 S1–S3（基於 51b7cade，隔離驗證）
+
+從 e8d1ee7 的保存版本抽出共享相關實作。保留 Build73 同行者及導航流程，沒有合併新佩戴方向偵測。App 的網上共享開關為 `MALL_SHARE_CLOUD_ENABLED`，預設關閉。沒有發佈新 Build 或部署雲端。
+
+- S1 的 .pgmall 檔案上限 128 MiB。接收端檢查內容、版本及校驗碼，重新分析地標，寫入獨立加密資料庫項目。檔案校驗碼不能證明發送者身分。
+- S2 的指定帳戶分享上限 32 MiB。Callable 核對 App Check、Google 帳戶、有效狀態、成員、版本及摘要。成員更新、發佈或清理要同步更新或刪除 `mallShareSignals/{shareId}`。該文件只含 version 及 revision，規則限制核准帳戶單筆讀取，拒絕列舉、客戶端寫入、直接讀取名單及資料包。上線前須核對舊資料有相應的通知文件。缺少通知不能開啟導航。
+- S3 原本只靠定時覆核，在有效右轉期間撤權會保留舊提示。現時開始和返回前景須在 12 秒內同時收到伺服器文件及獨立 callable 成功。只靠快取不能啟動。前景每 60 秒覆核，核對操作有 10 秒計時及 75 秒會話上限，成功才續期。實際網絡、排程和通知延遲未量度，這些計時值不是端到端保證。
+- 接收拒絕或新版事件先阻斷舊回覆，再非同步標記舊副本，停止方向不等寫盤。暫時離線停止本次導航，保留副本供稍後重新核對。離開、背景及失效取消訂閱與計時器。模擬測試曾發現遺留計時器及舊副本仍列為可用，已加入回歸斷言。
+- 在 app 目錄跑 `flutter test --no-pub test/mall_share* test/g111_m4_actual_ui_test.dart`，再加 `--dart-define=MALL_SHARE_CLOUD_ENABLED=true` 重跑。替身核對語音與無障礙公告。另以本機 Firestore emulator、合成帳戶及 demo 專案，跑 backend/test/mall_share_emulator.test.cjs、mall_share_rules.test.cjs 及 app/tool/mall_share_emulator_flow_test.dart。正式服務需獨立覆核成本、App Check、規則及真機跨帳戶撤權，未獲准部署。
+
 ## G1.19 Build70：導航回復、路段及有效轉向的安全修復
 
 <a name="g119"></a>

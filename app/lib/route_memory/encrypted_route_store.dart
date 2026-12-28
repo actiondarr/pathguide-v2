@@ -10,6 +10,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../mall/mall_map.dart';
+import '../mall/mall_share_origin.dart';
 import '../outdoor_routes/outdoor_track.dart';
 import '../serial_queue.dart';
 import 'route_package.dart';
@@ -85,8 +86,9 @@ class _RouteActor extends SerialQueue {
   // Path-scoped and shared by every store on this isolate. A notice revokes
   // an old navigation lease; it does not assert a successful commit.
   int mallCatalogGeneration = 0;
-  final mallPublishing =
-      StreamController<Map<String, dynamic>>.broadcast(sync: true);
+  final mallPublishing = StreamController<Map<String, dynamic>>.broadcast(
+    sync: true,
+  );
 }
 
 /// In-memory capability for one fully authenticated immutable outdoor version.
@@ -338,8 +340,32 @@ class EncryptedRouteStore {
           throw const FormatException();
         }
       }
+      final heads = cat['mallShareHeads'];
+      if (heads != null &&
+          (!_mall ||
+              heads is! Map ||
+              heads.length > 2048 ||
+              heads.entries.any(
+                (e) =>
+                    !CapturedRouteView.validSha(e.key as String) ||
+                    e.value is! int ||
+                    (e.value as int) <= 0,
+              ))) {
+        throw const FormatException();
+      }
       for (final e in (cat['routes'] as Map).entries) {
         final v = e.value as Map;
+        final rawOrigin = v['mallShareOrigin'];
+        if (rawOrigin != null) {
+          final origin = MallShareOrigin.fromMap(rawOrigin as Map);
+          if (!_mall ||
+              origin.localId != e.key ||
+              heads is! Map ||
+              heads[origin.series] is! int ||
+              (heads[origin.series] as int) < origin.order) {
+            throw const FormatException();
+          }
+        }
         if (!RouteDocument.validId(e.key as String) ||
             (v['revision'] as int) < 1 ||
             (v['next'] as int) < 2 ||
@@ -568,13 +594,16 @@ class EncryptedRouteStore {
     final catalog = await _catalog(key);
     return [
       for (final entry in (catalog['routes'] as Map).entries)
-        if (entry.value['active'] is int) entry.key as String,
+        if (entry.value['active'] is int &&
+            _sharedCurrent(catalog, entry.value as Map))
+          entry.key as String,
     ];
   });
 
   // Revokes a cross-map uniqueness observation; never authorizes a location.
   int get mallCatalogGeneration => _actor.mallCatalogGeneration;
-  Stream<void> get mallCatalogChanges => _actor.mallPublishing.stream.map<void>((_) {});
+  Stream<void> get mallCatalogChanges =>
+      _actor.mallPublishing.stream.map<void>((_) {});
 
   /// In-process invalidation only. A listener must still read the authenticated
   /// catalog at each decision and on resume (disk failure or outside writer).
@@ -587,6 +616,39 @@ class EncryptedRouteStore {
       .where((cat) => !_matchesActive(cat, id, version, revision, closures))
       .map<void>((_) {});
 
+  static bool _sharedCurrent(Map cat, Map entry, {bool includeDenied = true}) {
+    final raw = entry['mallShareOrigin'];
+    if (raw == null) return true;
+    final origin = MallShareOrigin.fromMap(raw as Map);
+    return (cat['mallShareHeads'] as Map? ?? const {})[origin.series] ==
+            origin.order &&
+        (!includeDenied || entry['sharedUnavailable'] != true);
+  }
+
+  /// Remember only an observed negative server result, never delete its map.
+  /// A transient offline failure does not constitute a server revocation.
+  Future<void> noteCloudAccess(
+    String id,
+    MallShareOrigin expected,
+    bool allowed,
+  ) => _locked((key) async {
+    final cat = await _catalog(key);
+    final entry = cat['routes'][id] as Map?;
+    if (entry == null ||
+        !expected.isCloud ||
+        expected.localId != id ||
+        !_sharedCurrent(cat, entry, includeDenied: false)) {
+      return;
+    }
+    if ((entry['sharedUnavailable'] == true) == !allowed) return;
+    if (allowed) {
+      entry.remove('sharedUnavailable');
+    } else {
+      entry['sharedUnavailable'] = true;
+    }
+    await _commit(cat, key, maintenance: true);
+  });
+
   static bool _matchesActive(
     Map cat,
     String id,
@@ -596,6 +658,7 @@ class EncryptedRouteStore {
   ) {
     final entry = (cat['routes'] as Map)[id] as Map?;
     if (entry == null ||
+        !_sharedCurrent(cat, entry) ||
         entry['active'] != version ||
         entry['revision'] != revision) {
       return false;
@@ -684,6 +747,10 @@ class EncryptedRouteStore {
           revision: v['revision'] as int,
           versions: versions,
           rollbackVersions: recover,
+          isCloudShare:
+              v['mallShareOrigin'] is Map &&
+              v['mallShareOrigin']['shareId'] != null,
+          sharedUnavailable: !_sharedCurrent(cat, v),
           activeVersion: v['active'] as int?,
           draftVersion: v['draft'] as int?,
           problem: problem,
@@ -763,6 +830,7 @@ class EncryptedRouteStore {
       int revision,
       Map<String, bool> passages,
       Map<String, Uint8List> media,
+      MallShareOrigin? shareOrigin,
     })
   >
   readActiveMall(String id) => _locked((key) async {
@@ -771,6 +839,9 @@ class EncryptedRouteStore {
     final version = entry?['active'];
     if (entry == null || version is! int) {
       throw const RouteStoreFailure(RouteProblem.notFound);
+    }
+    if (!_sharedCurrent(cat, entry, includeDenied: false)) {
+      throw const RouteStoreFailure(RouteProblem.conflict);
     }
     final media = <String, Uint8List>{};
     final snapshot = await _read(id, version, entry, key, into: media);
@@ -789,6 +860,9 @@ class EncryptedRouteStore {
       revision: entry['revision'] as int,
       passages: passages,
       media: media,
+      shareOrigin: entry['mallShareOrigin'] == null
+          ? null
+          : MallShareOrigin.fromMap(entry['mallShareOrigin'] as Map),
     );
   });
 
@@ -1031,6 +1105,7 @@ class EncryptedRouteStore {
     required int expectedRevision,
     required bool activate,
     Map<String, List<int>> media = const {},
+    MallShareOrigin? shareOrigin,
   }) async {
     document.validate();
     final refs = _references(document);
@@ -1092,6 +1167,30 @@ class EncryptedRouteStore {
           throw const RouteStoreFailure(RouteProblem.incompatible);
         }
       }
+      if (shareOrigin != null) {
+        if (!_mall ||
+            document.mall == null ||
+            !activate ||
+            expectedRevision != 0 ||
+            previous != null ||
+            document.id != shareOrigin.localId) {
+          throw const RouteStoreFailure(RouteProblem.conflict);
+        }
+        final heads = (cat['mallShareHeads'] ??= <String, dynamic>{}) as Map;
+        final prior = (heads[shareOrigin.series] as int?) ?? 0;
+        if (shareOrigin.order <= prior ||
+            (prior == 0 && heads.length >= 2048)) {
+          throw const RouteStoreFailure(RouteProblem.conflict);
+        }
+        heads[shareOrigin.series] = shareOrigin.order;
+      }
+      if (previous != null &&
+          (previous['mallShareOrigin'] != null &&
+              (!_sharedCurrent(cat, previous) ||
+                  MallShareOrigin.fromMap(previous['mallShareOrigin'] as Map)
+                      .isCloud))) {
+        throw const RouteStoreFailure(RouteProblem.conflict);
+      }
       if (((previous?['versions'] as Map?)?.length ?? 0) >=
           limits.versionsPerRoute) {
         throw const RouteStoreFailure(RouteProblem.capacity);
@@ -1140,6 +1239,9 @@ class EncryptedRouteStore {
       );
       cat['routes'][document.id] = {
         'revision': expectedRevision + 1,
+        if (shareOrigin != null) 'mallShareOrigin': shareOrigin.toMap(),
+        if (previous?['mallShareOrigin'] != null)
+          'mallShareOrigin': previous!['mallShareOrigin'],
         if (previous?['displayName'] != null)
           'displayName': previous!['displayName'],
         'next': version + 1,
@@ -1203,48 +1305,76 @@ class EncryptedRouteStore {
   /// version 'next' survives history cleanup; no new data format or guessed
   /// closure is needed. Returning to the same map never proves a new doorway.
   Future<({Set<String> retired, bool missingHistory})> inspectMallDoorRestore(
-    String id, int version, {required int expectedRevision,required int expectedActiveVersion}
-  ) => _locked((key) async {
-    final e=(await _catalog(key))['routes'][id] as Map?;
-    if(!_mall || e==null || e['revision']!=expectedRevision || e['active']!=expectedActiveVersion){
+    String id,
+    int version, {
+    required int expectedRevision,
+    required int expectedActiveVersion,
+  }) => _locked((key) async {
+    final e = (await _catalog(key))['routes'][id] as Map?;
+    if (!_mall ||
+        e == null ||
+        e['revision'] != expectedRevision ||
+        e['active'] != expectedActiveVersion) {
       throw const RouteStoreFailure(RouteProblem.conflict);
     }
-    final current=(await _read(id,e['active'] as int,e,key)).document.mall;
-    final target=(await _read(id,version,e,key)).document.mall;
-    if(current==null || target==null) throw const RouteStoreFailure(RouteProblem.incompatible);
-    return _mallDoorRestore(id,version,e,key,current,target);
+    final current = (await _read(id, e['active'] as int, e, key)).document.mall;
+    final target = (await _read(id, version, e, key)).document.mall;
+    if (current == null || target == null) {
+      throw const RouteStoreFailure(RouteProblem.incompatible);
+    }
+    return _mallDoorRestore(id, version, e, key, current, target);
   });
 
   Future<({Set<String> retired, bool missingHistory})> _mallDoorRestore(
-    String id,int version,Map e,SecretKey key,MallMap current,MallMap target,
+    String id,
+    int version,
+    Map e,
+    SecretKey key,
+    MallMap current,
+    MallMap target,
   ) async {
-    final versions=_versions(e).where((v)=>v>version).toList();
-    var retained=versions.length==((e['next'] as int)-1-version);
-    final newlyIntroduced=target.shops.values.any((shop)=>shop.entrances.keys.any(
-      (door)=>!(current.shops[shop.id]?.entrances.containsKey(door)??false)));
-    final retired=<String>{};
-    void compare(MallMap known){
-      for(final shop in known.shops.values){
-        for(final oldDoor in target.shops[shop.id]?.entrances.keys ?? const <String>[]){
-          if(known.segments.containsKey(oldDoor) && !shop.entrances.containsKey(oldDoor)) retired.add(oldDoor);
+    final versions = _versions(e).where((v) => v > version).toList();
+    var retained = versions.length == ((e['next'] as int) - 1 - version);
+    final newlyIntroduced = target.shops.values.any(
+      (shop) => shop.entrances.keys.any(
+        (door) =>
+            !(current.shops[shop.id]?.entrances.containsKey(door) ?? false),
+      ),
+    );
+    final retired = <String>{};
+    void compare(MallMap known) {
+      for (final shop in known.shops.values) {
+        for (final oldDoor
+            in target.shops[shop.id]?.entrances.keys ?? const <String>[]) {
+          if (known.segments.containsKey(oldDoor) &&
+              !shop.entrances.containsKey(oldDoor)) {
+            retired.add(oldDoor);
+          }
         }
       }
     }
+
     compare(current);
-    for(final v in versions.where((v)=>v!=e['active'])){
+    for (final v in versions.where((v) => v != e['active'])) {
       try {
-        final s=await _read(id,v,e,key);
-        if(!s.published) continue;
-        final known=s.document.mall;
-        if(!s.document.compatible || known==null){retained=false;continue;}
+        final s = await _read(id, v, e, key);
+        if (!s.published) continue;
+        final known = s.document.mall;
+        if (!s.document.compatible || known == null) {
+          retained = false;
+          continue;
+        }
         compare(known);
       } on RouteStoreFailure {
         // The selected original can still be reviewed, but an unreadable
         // newer record cannot confirm a previously missing shop entrance.
-        retained=false;
+        retained = false;
       }
     }
-    return (retired:Set<String>.unmodifiable(retired),missingHistory:newlyIntroduced && !retained);
+    return (
+      retired: Set<String>.unmodifiable(retired),
+      missingHistory: newlyIntroduced && !retained,
+    );
   }
 
   Future<void> rollback(
@@ -1278,8 +1408,17 @@ class EncryptedRouteStore {
         if (current == null) {
           throw const RouteStoreFailure(RouteProblem.incompatible);
         }
-        final doors=await _mallDoorRestore(id,version,e,key,current,target);
-        if(doors.retired.isNotEmpty || doors.missingHistory) throw const RouteStoreFailure(RouteProblem.conflict);
+        final doors = await _mallDoorRestore(
+          id,
+          version,
+          e,
+          key,
+          current,
+          target,
+        );
+        if (doors.retired.isNotEmpty || doors.missingHistory) {
+          throw const RouteStoreFailure(RouteProblem.conflict);
+        }
         final overrides = Map<String, bool>.from(
           e['mallPassageStatus'] as Map? ?? {},
         );

@@ -15,6 +15,21 @@ service cloud.firestore {
         && request.time.toMillis() / 1000 - request.auth.token.auth_time < 300
         && request.time.toMillis() / 1000 >= request.auth.token.auth_time;
     }
+    // The payload and membership list remain server-only. Only an active,
+    // authorized participant may listen to one exact version marker.
+    match /mallShareSignals/{shareId} {
+      function authorizedSignal() {
+        let row = get(/databases/$(database)/documents/mallPublishedShares/$(shareId)).data;
+        return (request.auth.uid == row.ownerUid || request.auth.uid in row.recipientUids)
+          && active(request.auth.uid) && active(row.ownerUid)
+          && resource.data.keys().hasOnly(['version', 'revision'])
+          && resource.data.version == row.version
+          && resource.data.revision == row.revision;
+      }
+      allow get: if request.auth != null && owner(request.auth.uid)
+        && shareId.matches('^[a-f0-9]{32}$') && authorizedSignal();
+      allow list, write: if false;
+    }
     match /users/{uid} {
       allow get: if owner(uid);
       allow list: if false;
