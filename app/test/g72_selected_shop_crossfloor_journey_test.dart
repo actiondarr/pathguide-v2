@@ -728,10 +728,18 @@ void main() {
         return true;
       }
 
-      String card() {
-        final card = find.byWidgetPredicate(
+      String card({bool indoor = false}) {
+        final matching = find.byWidgetPredicate(
           (w) => w is GuideStatus && w.navigationCard,
         );
+        // During the handoff transition the paused outdoor route remains
+        // mounted behind the foreground mall. Read only the mall's real card.
+        final card = indoor
+            ? find.descendant(
+                of: find.byType(MallGuidancePage),
+                matching: matching,
+              )
+            : matching;
         expect(
           card,
           findsOneWidget,
@@ -763,7 +771,30 @@ void main() {
       String? stagedImageSha, analyzedImageSha, comparedImageSha;
       int? analyzedSequence, comparedSequence;
       int? droppedBeforeAnalysis, droppedBeforeCompare;
-      int staleAttempts = 0;
+      int staleAttempts = 0, expiredJpegAttempts = 0;
+      final rejectedImageShas = <String>{};
+      final freshImageShas = <String>{};
+      final verifiedCompareShas = <String>{};
+      final frameProofs = <({int scene, int sequence, String sha})>[];
+      Object? walkingOwner;
+      int? lastIndoorSteps;
+      var obeyedStationaryFrames = 0, movedFrames = 0;
+      bool mustStandStill(String instruction) => [
+        '請停低',
+        '請企定',
+        '保持原位',
+        '保持原地',
+        '方向提示已停',
+        '方向提示已暫停',
+        '步行提示已停',
+        '方向已停',
+        '暫停方向',
+        '請等候',
+        'Directions paused',
+        'Stand still',
+        'Stop.',
+        'Walking directions paused',
+      ].any(instruction.contains);
       // The real camera offers a new frame on the next poll after a stale or
       // undeliverable frame. Keep the scene, not an old image, available until
       // that exact scene has reached the landmark comparison boundary.
@@ -783,6 +814,7 @@ void main() {
         }
         if (sendExpiredPhoto) {
           sendExpiredPhoto = false;
+          expiredJpegAttempts++;
           // Native returned a well-formed JPEG, not an error. Its coherent
           // timestamps prove that the image itself is already 2,001 ms old.
           final expired = photoReply(incoming, jpeg, ++sequence, steps: obs.$2);
@@ -791,6 +823,12 @@ void main() {
           header['capturedHostSeconds'] =
               (header['nativeNowHostSeconds'] as num).toDouble() - 2.001;
           header.remove('stationaryHostSeconds');
+          final sha = expired['sha256'] as String;
+          expect(rejectedImageShas.add(sha), isTrue);
+          expect(freshImageShas, isNot(contains(sha)));
+          debugPrintSynchronously(
+            'EXPIRED-JPEG scene=${obs.$1} sequence=$sequence sha=$sha',
+          );
           return expired;
         }
         if (droppedBeforeAnalysis != null) {
@@ -802,6 +840,8 @@ void main() {
         observedText = obs.$4;
         final reply = photoReply(incoming, jpeg, ++sequence, steps: obs.$2);
         stagedImageSha = reply['sha256'] as String;
+        expect(freshImageShas.add(stagedImageSha!), isTrue);
+        expect(rejectedImageShas, isNot(contains(stagedImageSha!)));
         final h = reply['header'] as Map;
         if (obs.$3) {
           h['stationaryHostSeconds'] = 100.0 + sequence - .05;
@@ -817,6 +857,7 @@ void main() {
         if (c.method == 'analyze') {
           analyzed++;
           expect(a['inputSha'], stagedImageSha);
+          expect(rejectedImageShas, isNot(contains(a['inputSha'])));
           analyzedImageSha = a['inputSha'] as String;
           analyzedSequence = sequence;
           if (a['includeText'] != false) {
@@ -833,6 +874,14 @@ void main() {
         expect(analyzedImageSha, stagedImageSha);
         comparedSequence = analyzedSequence;
         comparedImageSha = analyzedImageSha;
+        expect(comparedImageSha, isNotNull);
+        expect(rejectedImageShas, isNot(contains(comparedImageSha!)));
+        expect(verifiedCompareShas.add(comparedImageSha!), isTrue);
+        frameProofs.add((
+          scene: ref,
+          sequence: sequence,
+          sha: comparedImageSha!,
+        ));
         compared++;
         expect(utf8.decode(a['query'] as Uint8List), 'feature $ref');
         comparedRequest = captureRequests;
@@ -858,6 +907,40 @@ void main() {
           isNull,
           reason: 'A previous scene must not still be staged',
         );
+        final identity = (
+          routeNative.current!['session'],
+          routeNative.current!['generation'],
+        );
+        final instruction = card(indoor: true);
+        if (walkingOwner != identity) {
+          walkingOwner = identity;
+          lastIndoorSteps = null;
+          expect(steps, 0, reason: 'New route-camera session starts at rest');
+        }
+        final beforeSteps = lastIndoorSteps ?? 0;
+        if (mustStandStill(instruction)) {
+          expect(
+            steps,
+            beforeSteps,
+            reason:
+                'The role must not add steps when the app says stop: $instruction',
+          );
+          expect(
+            still,
+            isTrue,
+            reason: 'The role must stand still when told: $instruction',
+          );
+          obeyedStationaryFrames++;
+          debugPrintSynchronously(
+            'ROLE-STOP scene=$frame steps=$steps cue=$instruction',
+          );
+        }
+        expect(steps, greaterThanOrEqualTo(beforeSteps));
+        if (steps > beforeSteps) {
+          expect(mustStandStill(instruction), isFalse);
+          movedFrames++;
+        }
+        lastIndoorSteps = steps;
         final prior = compared,
             priorAnalyses = analyzed,
             priorSequence = sequence;
@@ -914,6 +997,37 @@ void main() {
           'SCENE-ACK ref=$frame/$steps attempts=$sampleAttempts seq=$sequence compares=${compared - prior}',
         );
         await t.pump();
+        debugPrintSynchronously(
+          'ROLE-CUE scene=$frame steps=$steps after=${visibleStatus()}',
+        );
+      }
+
+      // Exercise both stale input contracts without making the capture age,
+      // outdoor proof, compare result or physical steps look fresh.
+      Future<void> rejectExpiredThenCompare(int scene, int steps) async {
+        expect(mustStandStill(card(indoor: true)), isTrue);
+        final priorStale = staleAttempts,
+            priorExpired = expiredJpegAttempts,
+            priorComparisons = compared,
+            previousSequence = sequence;
+        dropNextCapture = true;
+        sendExpiredPhoto = true;
+        await see(scene, steps);
+        expect(staleAttempts, priorStale + 1);
+        expect(expiredJpegAttempts, priorExpired + 1);
+        expect(sendExpiredPhoto, isFalse);
+        expect(sampleAttempts, greaterThanOrEqualTo(3));
+        expect(compared, priorComparisons + 1);
+        expect(comparedSequence, greaterThanOrEqualTo(previousSequence + 2));
+        expect(
+          mustStandStill(card()),
+          isTrue,
+          reason:
+              'Two rejected inputs and ONE new image never confirm the pose',
+        );
+        debugPrintSynchronously(
+          'G75-STALE-REJECTED scene=$scene steps=$steps nativeStale=1 expiredJpeg=1 newCompare=1',
+        );
       }
 
       addTearDown(() {
@@ -1363,15 +1477,29 @@ void main() {
       expect(find.text('辨識畫面已過期'), findsNothing);
       final owner = sharedModel!;
       expect(owner['session'], routeNative.current!['session']);
+      expect(indoor.entranceProofCurrent, isNotNull);
+      expect(
+        indoor.entranceProofCurrent!.call(),
+        isTrue,
+        reason: 'Entrance controls use the live frozen outdoor proof',
+      );
       await see(13, 0, text: ['L7']); // wrong floor, NOT the entry image
       expect(card(), isNot(contains('沿已錄通道直行')));
-      final beforeEntrance = sequence;
-      await see(1, 0);
-      expect(comparedSequence, greaterThan(beforeEntrance));
+      await rejectExpiredThenCompare(1, 0);
+      final firstEntrance = frameProofs.last;
+      expect(
+        indoor.entranceProofCurrent!.call(),
+        isTrue,
+        reason: 'A stale capture does not renew or bypass outdoor admission',
+      );
       expect(card(), isNot(contains('沿已錄通道直行')));
       await see(1, 0);
-      expect(comparedSequence, greaterThanOrEqualTo(beforeEntrance + 2));
+      expect(comparedSequence, greaterThan(firstEntrance.sequence));
+      expect(frameProofs.last.sha, isNot(firstEntrance.sha));
       expect(card(), contains('直行'));
+      expect(card(), contains('已確認商場入口'));
+      // The actual onEntranceVerified callback consumes the frozen outdoor
+      // proof. It must not be expected to stay true after legal admission.
       // Freeze the outdoor proof only until the entrance really matches twice.
       // Do not spend its lifetime on an unrelated object-recognition check.
       // No object events at all during the real three-second product timer.
@@ -1439,6 +1567,16 @@ void main() {
       await see(3, 6, still: false);
       expect(card(), contains('轉'));
       await see(11, 9, still: false);
+      // The person can wait at an approach. Do not count steps while doing so.
+      for (var i = 0; i < 3; i++) {
+        await see(11, 9);
+        expect(
+          card(),
+          isNot(contains('請搭 West 升降機')),
+          reason: 'Waiting at approach is not arrival at the lift',
+        );
+      }
+      await shot('17a-obey-indoor-approach-wait');
       await see(12, 12, still: false);
       expect(card(), contains('升降機'));
       expect(card(), contains('L7'));
@@ -1477,20 +1615,19 @@ void main() {
       expect(card(), isNot(contains('喺呢度左轉')));
       // The return start requires two new images of the outward view.
       // A native stale status and a delivered but expired JPEG are neither.
-      final beforeReturn = sequence;
-      dropNextCapture = true;
-      sendExpiredPhoto = true;
-      await see(30, 0);
-      expect(staleAttempts, 1);
-      expect(sendExpiredPhoto, isFalse);
-      expect(sampleAttempts, greaterThanOrEqualTo(3));
-      expect(comparedSequence, greaterThan(beforeReturn));
+      await rejectExpiredThenCompare(30, 0);
       expect(card(), isNot(contains('喺呢度左轉')));
-      final firstReturn = comparedSequence!;
+      final firstReturn = frameProofs.last;
       await see(30, 0);
-      expect(comparedSequence, greaterThan(firstReturn));
+      expect(comparedSequence, greaterThan(firstReturn.sequence));
+      expect(frameProofs.last.sha, isNot(firstReturn.sha));
       await shot('21-Cafe-return-direction-distinct-view');
       await see(31, 3, still: false);
+      for (var i = 0; i < 3; i++) {
+        await see(31, 3);
+        expect(card(), isNot(contains('請搭 West 升降機')));
+      }
+      await shot('21a-obey-return-approach-wait');
       await see(32, 6, still: false);
       expect(card(), contains('升降機'));
       expect(card(), contains('地下'));
@@ -1498,6 +1635,11 @@ void main() {
       await see(33, 6, text: ['L7']);
       await see(33, 6, text: ['地下', 'L7']);
       expect(card(), contains('方向提示已停'));
+      // A misidentified inward entrance view is NOT a verified lower
+      // lift landing. While asked to stop, keep the same step count.
+      await see(1, 6, text: ['地下']);
+      expect(card(), contains('方向提示已停'));
+      expect(find.byKey(const ValueKey('outdoor-preview-start')), findsNothing);
       await shot('23-ground-floor-conflicting-sign-rejected');
       await see(33, 6, text: ['地下']);
       expect(card(), contains('方向提示已停'));
@@ -1505,12 +1647,12 @@ void main() {
       expect(card(), contains('直行'));
       await shot('24-ground-floor-two-fresh-OCR-and-images');
       await see(34, 9, still: false);
-      await see(1, 12); // inward entrance cannot confirm the OUTWARD pose
+      await see(35, 12);
       expect(find.byKey(const ValueKey('outdoor-preview-start')), findsNothing);
-      await see(34, 13, still: false);
-      await see(35, 16);
-      expect(find.byKey(const ValueKey('outdoor-preview-start')), findsNothing);
-      await see(35, 16);
+      await see(35, 12);
+      // The separate G75 exit-orientation UI counterexample covers a
+      // wrong inward-facing image at the actual threshold. That person
+      // stays stopped and is not allowed to fake further walking evidence.
       await waitFor(t, find.byKey(const ValueKey('outdoor-preview-start')));
       expect(
         t
@@ -1569,6 +1711,16 @@ void main() {
       await shot('g72-22-ordinary-map-destination-completed');
 
       expect(cloudCalls, isEmpty);
+      expect(staleAttempts, 2);
+      expect(expiredJpegAttempts, 2);
+      expect(rejectedImageShas.length, 2);
+      expect(verifiedCompareShas.intersection(rejectedImageShas), isEmpty);
+      expect(frameProofs.map((p) => p.sequence).toSet().length, compared);
+      expect(obeyedStationaryFrames, greaterThanOrEqualTo(8));
+      expect(movedFrames, greaterThanOrEqualTo(8));
+      debugPrintSynchronously(
+        'G75-ROLE stopFrames=$obeyedStationaryFrames movingFrames=$movedFrames rejectedJpegs=${rejectedImageShas.length} acceptedCompareReceipts=$compared',
+      );
       expect(
         requestedOcr,
         containsAll([
