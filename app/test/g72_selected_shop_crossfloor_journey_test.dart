@@ -1506,7 +1506,13 @@ void main() {
       expect(entryFloorLabel, '地下');
       final beforeWrongFloorOcr = requestedOcr.length;
       await see(13, 0, text: ['L7']); // wrong floor, NOT the entry image
-      expect(requestedOcr.skip(beforeWrongFloorOcr), contains(['L7']));
+      expect(
+        requestedOcr
+            .skip(beforeWrongFloorOcr)
+            .any((words) => listEquals(words, ['L7'])),
+        isTrue,
+        reason: 'Actual OCR returned the contradictory floor label',
+      );
       expect(card(indoor: true), contains('樓層牌同錄製資料唔一致'));
       expect(mustStandStill(card(indoor: true)), isTrue);
       expect(lastIndoorSteps, 0);
@@ -1560,7 +1566,13 @@ void main() {
         greaterThan(secondNoTextEntrance.sequence),
       );
       expect(firstCorrectEntrance.sha, isNot(secondNoTextEntrance.sha));
-      expect(requestedOcr.skip(beforeCorrectOcr), contains([entryFloorLabel]));
+      expect(
+        requestedOcr
+            .skip(beforeCorrectOcr)
+            .any((words) => listEquals(words, [entryFloorLabel])),
+        isTrue,
+        reason: 'Actual OCR returned the original entrance floor label',
+      );
       expect(mustStandStill(card(indoor: true)), isTrue);
       expect(find.bySemanticsLabel('重聽下一步'), findsNothing);
       expect(lastIndoorSteps, 0);
