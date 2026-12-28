@@ -4,8 +4,10 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pathguide/l10n/app_language.dart';
 import 'package:pathguide/mall/mall_guidance_page.dart';
 import 'package:pathguide/mall/mall_map.dart';
 import 'package:pathguide/mall/mall_page.dart';
@@ -59,6 +61,7 @@ class _ActualIndoorHost {
   GuideStatus get status => t.widget<GuideStatus>(
     find.byWidgetPredicate((w) => w is GuideStatus && w.navigationCard),
   );
+  String get fullStatus => status.semanticMessage ?? status.message;
   String get goal =>
       t.widget<GuideRouteHeading>(find.byType(GuideRouteHeading)).destination!;
   bool get directional => [
@@ -201,8 +204,8 @@ class _ActualIndoorHost {
     addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
   }
 
-  Future<void> open() async {
-    final theme = await g15CaptureTheme(t);
+  Future<void> open({bool realLayout = false}) async {
+    final theme = await g15CaptureTheme(t, measureRealLayout: realLayout);
     t.view.physicalSize = compact ? const Size(320, 568) : const Size(430, 932);
     t.view.devicePixelRatio = 1;
     if (compact) t.platformDispatcher.textScaleFactorTestValue = 2;
@@ -211,6 +214,8 @@ class _ActualIndoorHost {
     await t.pumpWidget(
       MaterialApp(
         theme: theme,
+        builder: (_, child) =>
+            AppLanguageScope(language: settings.language, child: child!),
         debugShowCheckedModeBanner: false,
         home: MallPage(
           settings: settings,
@@ -241,8 +246,11 @@ class _ActualIndoorHost {
     expect(directional, isFalse);
   }
 
-  Future<void> openLinked(VoidCallback onVerified) async {
-    final theme = await g15CaptureTheme(t);
+  Future<void> openLinked(
+    VoidCallback onVerified, {
+    bool realLayout = false,
+  }) async {
+    final theme = await g15CaptureTheme(t, measureRealLayout: realLayout);
     t.view.physicalSize = compact ? const Size(320, 568) : const Size(430, 932);
     t.view.devicePixelRatio = 1;
     if (compact) t.platformDispatcher.textScaleFactorTestValue = 2;
@@ -251,6 +259,9 @@ class _ActualIndoorHost {
     await t.pumpWidget(
       MaterialApp(
         theme: theme,
+        builder: (_, child) =>
+            AppLanguageScope(language: settings.language, child: child!),
+        debugShowCheckedModeBanner: false,
         home: MallGuidancePage(
           settings: settings,
           store: store,
@@ -341,6 +352,60 @@ class _ActualIndoorHost {
         () => Future<void>.delayed(const Duration(milliseconds: 2)),
       );
       await t.pump(const Duration(milliseconds: 10));
+    }
+  }
+
+  // The main card must fit the actual visible scroll viewport, not merely
+  // exist in the widget tree. Full evidence can remain in scrollable details.
+  Future<void> requirePrimaryVisible(String requiredAction) async {
+    // Use the same language wrapper as the real app. The shared Help control
+    // must not silently switch back to Chinese in the English test host.
+    expect(find.text(label('求助', 'Help')), findsOneWidget);
+    final primary = status.message;
+    expect(primary.toLowerCase(), contains(requiredAction.toLowerCase()));
+    final message = find.descendant(
+      of: find.byType(GuideStatus),
+      matching: find.text(primary),
+    );
+    expect(message, findsOneWidget);
+    final renderedText = find.descendant(
+      of: message,
+      matching: find.byType(RichText),
+    );
+    expect(renderedText, findsOneWidget);
+    final paragraph = t.renderObject<RenderParagraph>(renderedText);
+    final semantics = t.ensureSemantics();
+    try {
+      await t.pump();
+      // The shorter visual line cannot silently remove task/floor/entrance
+      // context from the screen reader. The scroll detail is not a second
+      // semantic announcement.
+      final data = t.getSemantics(message).getSemanticsData();
+      expect(data.label, contains(fullStatus));
+    } finally {
+      semantics.dispose();
+    }
+    final screen = Offset.zero & t.view.physicalSize / t.view.devicePixelRatio;
+    final bounds = t
+        .getRect(find.byKey(const ValueKey('guide-camera-scroll')))
+        .intersect(screen)
+        .inflate(.5);
+    expect(paragraph.didExceedMaxLines, isFalse);
+    final boxes = paragraph.getBoxesForSelection(
+      TextSelection(baseOffset: 0, extentOffset: primary.length),
+    );
+    expect(boxes, isNotEmpty);
+    for (final box in boxes) {
+      final rect = Rect.fromPoints(
+        paragraph.localToGlobal(box.toRect().topLeft),
+        paragraph.localToGlobal(box.toRect().bottomRight),
+      );
+      expect(
+        bounds.contains(rect.topLeft) && bounds.contains(rect.bottomRight),
+        isTrue,
+        reason:
+            'Main action must fit first viewport: $primary; $rect outside $bounds',
+      );
     }
   }
 
@@ -634,7 +699,7 @@ void main() {
           await h.setup(linked: true);
           var entered = 0;
           try {
-            await h.openLinked(() => entered++);
+            await h.openLinked(() => entered++, realLayout: true);
             await h.frame(1);
             await h.frame(1, words: ['3/F']);
             expect(
@@ -647,22 +712,24 @@ void main() {
             await h.frame(1, words: ['3/F']);
             expect(entered, 0);
             expect(
-              h.status.message,
+              h.fullStatus,
               contains(h.label('未能核對商場入口', 'Mall entrance not verified')),
             );
-            expect(h.status.message, contains(h.label('樓層', 'floor')));
+            expect(h.fullStatus, contains(h.label('樓層', 'floor')));
             await h.captureGuide('g74-7-hold-$english-$compact');
+            await h.requirePrimaryVisible(h.label('停低', 'Stop'));
             await h.frame(1);
             expect(entered, 0);
             await h.frame(1);
             expect(entered, 1);
             expect(
-              h.status.message,
+              h.fullStatus,
               contains(h.label('已確認商場入口', 'Mall entrance confirmed')),
             );
-            expect(h.status.message, contains(h.chosenShop.name));
+            expect(h.fullStatus, contains(h.chosenShop.name));
             expect(h.leases, 1);
             await h.captureGuide('g74-7-confirmed-$english-$compact');
+            await h.requirePrimaryVisible(h.label('直行', 'Go straight'));
           } finally {
             await h.close();
           }
@@ -680,43 +747,38 @@ void main() {
           final h = _ActualIndoorHost(t, english: english, compact: compact);
           await h.setup(layers: true);
           try {
-            await h.open();
+            await h.open(realLayout: true);
             await h.frame(3);
             await h.frame(3);
             await h.frame(11, stationary: false, steps: 3);
             await h.frame(12, stationary: false, steps: 6);
-            expect(h.status.message, contains(h.label('升降機去 L7', ' to L7.')));
+            expect(h.fullStatus, contains(h.label('升降機去 L7', ' to L7.')));
             expect(
-              h.status.message,
+              h.fullStatus,
               isNot(contains(h.label('出𨋢後', 'After leaving the lift'))),
             ); // Future exit checks belong to the next stage.
-            expect(
-              h.status.message,
-              contains(h.label('等候位置', 'waiting point')),
-            );
-            expect(
-              h.status.message,
-              isNot(contains(h.label('請搭', 'Take lift'))),
-            );
+            expect(h.fullStatus, contains(h.label('等候位置', 'waiting point')));
+            expect(h.fullStatus, isNot(contains(h.label('請搭', 'Take lift'))));
             await h.captureGuide('g74-8-wait-$english-$compact');
+            await h.requirePrimaryVisible(
+              h.label('步行提示已停', 'Walking directions paused'),
+            );
             await h.frame(12, steps: 6);
-            expect(h.status.message, contains(h.label('請搭', 'Take lift')));
+            expect(h.fullStatus, contains(h.label('請搭', 'Take lift')));
             expect(h.directional, isFalse);
             await h.captureGuide('g74-8-transfer-$english-$compact');
+            await h.requirePrimaryVisible(h.label('請搭', 'Take lift'));
             await h.frame(12, steps: 6, stationary: false);
-            expect(
-              h.status.message,
-              isNot(contains(h.label('請搭', 'Take lift'))),
-            );
+            expect(h.fullStatus, isNot(contains(h.label('請搭', 'Take lift'))));
             expect(h.directional, isFalse);
             await h.frame(
               13,
               steps: 6,
               words: ['L9'],
             ); // L7 image + L9 sign contradict.
-            expect(h.status.message, contains(h.label('樓層牌', 'floor sign')));
+            expect(h.fullStatus, contains(h.label('樓層牌', 'floor sign')));
             expect(
-              h.status.message,
+              h.fullStatus,
               isNot(contains(h.label('已確認身處 L9', 'Confirmed on L9'))),
             );
             await h.frame(
@@ -725,31 +787,33 @@ void main() {
               words: ['L9'],
             ); // ONE matching frame at another known landing.
             expect(
-              h.status.message,
+              h.fullStatus,
               isNot(contains(h.label('已確認身處 L9', 'Confirmed on L9'))),
             );
             await h.frame(19, steps: 6, words: ['L9']);
             expect(
-              h.status.message,
+              h.fullStatus,
               contains(h.label('已確認身處 L9', 'Confirmed on L9')),
             );
-            expect(h.status.message, contains('L7'));
+            expect(h.fullStatus, contains('L7'));
             expect(h.directional, isFalse);
             await h.captureGuide('g74-8-wrong-floor-$english-$compact');
+            await h.requirePrimaryVisible(h.label('停低', 'Stop'));
             await h.frame(13, steps: 6, words: ['L7']);
             expect(h.directional, isFalse);
             expect(
-              h.status.message,
+              h.fullStatus,
               isNot(contains(h.label('已確認身處 L9', 'Confirmed on L9'))),
             );
             await h.frame(13, steps: 6, words: ['L7']);
             expect(h.status.icon, Icons.turn_left_rounded);
             expect(
-              h.status.message,
+              h.fullStatus,
               contains(h.label('已確認 L7 出口', 'L7 exit confirmed')),
             );
             expect(h.goal, contains('Top Shop'));
             await h.captureGuide('g74-8-landed-$english-$compact');
+            await h.requirePrimaryVisible(h.label('左轉', 'Turn left'));
           } finally {
             await h.close();
           }

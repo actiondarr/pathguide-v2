@@ -23,6 +23,7 @@ import '../navigation/navigation_camera_preview.dart';
 import '../tts/announcer.dart';
 import '../tts/speech_coordinator.dart';
 import '../vision/platform_vision.dart';
+import '../vision/camera_health.dart';
 import '../vision/recognition_session.dart';
 import '../vision/result_summary.dart';
 import '../vision/vision_source.dart';
@@ -1319,6 +1320,96 @@ class _MallGuidancePageState extends State<MallGuidancePage>
           'Map changed or unavailable. Directions stopped. Your destination was $_destinationName. Go back to mall navigation to check; choose another destination if no route is available.',
         );
 
+  // The complete message remains the authoritative spoken and accessible
+  // instruction. On a short viewport at large text, display its essential
+  // action first, so an entrance announcement or landmark name cannot push a
+  // stop or turn below the fold. These are presentation-only projections of
+  // the same current cue; they cannot grant or extend a navigation lease.
+  String? _compactPrimary(MallCue cue) {
+    if (_invalidRoute) {
+      return t('請停低。路網已變更或無法讀取。', 'Stop. Map unavailable or changed.');
+    }
+    if (_viewBlocked && _camera.running) {
+      return switch (_camera.viewIssue) {
+        CameraViewIssue.lowLight => t('請停低。畫面太暗。', 'Stop. View too dark.'),
+        CameraViewIssue.lowDetail => t('請停低。檢查鏡頭。', 'Stop. Check the camera.'),
+        CameraViewIssue.shake => t(
+          '請停低。保持手機穩定。',
+          'Stop. Keep the phone steady.',
+        ),
+        CameraViewIssue.deviation => t(
+          '請停低。手機直放，鏡頭向前。',
+          'Stop. Phone upright, camera forward.',
+        ),
+        _ => t('請停低。重新核對鏡頭。', 'Stop. Rechecking the camera.'),
+      };
+    }
+    if (_camera.running && _walkingWarning != null) {
+      return t('方向已停。步行訊號未能使用。', 'Guidance paused. Walking data unavailable.');
+    }
+    if (_stationaryScene) {
+      return t('方向已停。請保持原位。', 'Directions paused. Stay still.');
+    }
+    if (cue.hold == MallHoldReason.rechecking) {
+      return t('請停低。保持鏡頭向前。', 'Stop. Face the camera forward.');
+    }
+    if (cue.hold == MallHoldReason.floorConflict) {
+      return t('請停低。樓層牌唔一致。', 'Stop. Floor sign mismatch.');
+    }
+    if (cue.hold == MallHoldReason.similarViews) {
+      return t('請停低。附近位置相似。', 'Stop. Similar recorded views.');
+    }
+    if (_replanNotice != null && _navigation.requiresStationaryAnchor ||
+        _navigation.pendingShopId != null &&
+            cue.kind != MallCueKind.cameraPaused) {
+      return t('請停低。正核對位置。', 'Stop. Checking your position.');
+    }
+    final turn = cue.direction == null
+        ? ''
+        : mallDirection(settings, cue.direction!);
+    final englishTurn = turn.isEmpty
+        ? 'Follow the passage'
+        : turn[0].toUpperCase() + turn.substring(1);
+    return switch (cue.kind) {
+      MallCueKind.located => t('沿已錄通道直行。', 'Go straight along the passage.'),
+      MallCueKind.prepareTurn => t('準備$turn。', 'Prepare to $turn.'),
+      MallCueKind.turn ||
+      MallCueKind.rerouted => t('喺呢度$turn。', '$englishTurn here.'),
+      MallCueKind.lift when cue.hold == MallHoldReason.liftTransfer => null,
+      MallCueKind.lift => t(
+        '請等候。步行提示已停。',
+        'Wait here. Walking directions paused.',
+      ),
+      MallCueKind.checkExit
+          when cue.hold == MallHoldReason.verifiedOtherFloor =>
+        t('請停低。已核對到其他樓層。', 'Stop. Confirmed on a different floor.'),
+      MallCueKind.checkExit => t('請停低。對準樓層標示。', 'Stop. Face the floor sign.'),
+      MallCueKind.cameraPaused => t(
+        '方向已停。請重新定位。',
+        'Directions paused. Recheck position.',
+      ),
+      MallCueKind.seeking || MallCueKind.alignmentHelp => t(
+        '請停低。核對位置同面向。',
+        'Stop. Checking position and facing.',
+      ),
+      MallCueKind.recovered => t(
+        '已核對位置同面向。恢復導航。',
+        'Position and facing confirmed. Guidance resumed.',
+      ),
+      MallCueKind.unmapped => t(
+        '方向已停。路段未錄齊。',
+        'Directions paused. Route incomplete.',
+      ),
+      MallCueKind.lost => t('請停低。保持鏡頭向前。', 'Stop. Keep the camera forward.'),
+      MallCueKind.passageClosed => t('請停低。路段封閉。', 'Stop. Passage closed.'),
+      MallCueKind.checkingEntrance => t(
+        '請停低。核對入口同面向。',
+        'Stop. Checking the entrance.',
+      ),
+      _ => null,
+    };
+  }
+
   String _message(MallCue cue) {
     if (_invalidRoute) return _invalidMessage;
     if (_viewBlocked && _camera.running) {
@@ -1710,6 +1801,13 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     final feed = _camera.sceneFeed();
     final floor = _saved.map.floors[_destinationFloor]?.label;
     final direction = _displayCue.direction;
+    final fullMessage = _message(_displayCue);
+    final largeText = MediaQuery.textScalerOf(context).scale(16) >= 24;
+    final shortViewport = MediaQuery.sizeOf(context).width <= 360;
+    final primary = largeText && shortViewport
+        ? _compactPrimary(_displayCue) ?? fullMessage
+        : fullMessage;
+    final split = primary != fullMessage;
     return GuideCameraStage(
       feedback: settings.feedbackEnabled
           ? CaptureFeedbackButton(trace: _feedback)
@@ -1771,7 +1869,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       guidance: Column(
         children: [
           GuideStatus(
-            message: _message(_displayCue),
+            message: primary,
+            semanticMessage: split ? fullMessage : null,
             icon: recover
                 ? Icons.location_searching
                 : switch (direction) {
@@ -1786,6 +1885,29 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                 : GuideTone.green,
             announce: context.needsLiveRegion,
           ),
+          if (split)
+            ExcludeSemantics(
+              // VoiceOver has this precise full message on the main card;
+              // the sighted companion can scroll to the same evidence here.
+              child: Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surface,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    fullMessage,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.onSurface,
+                    ),
+                  ),
+                ),
+              ),
+            ),
           if (cameraStatus != null) Text(cameraStatus),
           if (_guideAnswer case final answer? when answer.isCurrent())
             Semantics(liveRegion: true, child: Text(answer.text)),
