@@ -298,6 +298,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         cue.hold == MallHoldReason.verifiedOtherFloor ||
         const {
           MallCueKind.located,
+          MallCueKind.following,
           MallCueKind.recovered,
           MallCueKind.lift,
           MallCueKind.arrived,
@@ -688,6 +689,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       // the user, for unavailable storage or writers outside this isolate.
       if (result == null) {
         if (_displayCue.direction != null ||
+            _displayCue.kind == MallCueKind.following ||
             _displayCue.hold == MallHoldReason.verifiedOtherFloor ||
             _displayCue.kind == MallCueKind.lift ||
             _displayCue.kind == MallCueKind.arrived) {
@@ -1190,6 +1192,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     // arrival, lift or walking instruction must verify the published map.
     const actionable = {
       MallCueKind.located,
+      MallCueKind.following,
       MallCueKind.recovered,
       MallCueKind.lift,
       MallCueKind.arrived,
@@ -1273,9 +1276,25 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     };
     _feedback.event('state');
     ++_guideCueEpoch;
-    final oldDirection = _displayCue.direction;
+    final oldCue = _displayCue;
+    final oldDirection = oldCue.direction;
     setState(() => _displayCue = next);
-    if (oldDirection != null && next.kind == MallCueKind.checking) {
+    final withdrawn =
+        (oldCue.kind == MallCueKind.arrived ||
+            oldCue.kind == MallCueKind.following ||
+            oldDirection != null) &&
+        (next.kind == MallCueKind.lost ||
+            next.kind == MallCueKind.checkExit ||
+            next.kind == MallCueKind.checkingEntrance ||
+            next.hold == MallHoldReason.floorConflict ||
+            next.hold == MallHoldReason.rechecking);
+    if (withdrawn) {
+      // Reject an already queued native publication and interrupt previously
+      // submitted navigation speech before announcing the new stop.
+      invalidateSpeech();
+      unawaited(_voice.stopOwned(SpeechChannel.navigation));
+      _sayCue(_message(next), priority: NavigationSpeechPriority.safety);
+    } else if (oldDirection != null && next.kind == MallCueKind.checking) {
       unawaited(say(_message(next), priority: NavigationSpeechPriority.safety));
     } else if (next.kind == MallCueKind.checking ||
         next.kind == MallCueKind.ended) {
@@ -1372,6 +1391,10 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         : turn[0].toUpperCase() + turn.substring(1);
     return switch (cue.kind) {
       MallCueKind.located => t('沿已錄通道直行。', 'Go straight along the passage.'),
+      MallCueKind.following => t(
+        '沿已錄通道繼續行。',
+        'Continue along the recorded passage.',
+      ),
       MallCueKind.prepareTurn => t('準備$turn。', 'Prepare to $turn.'),
       MallCueKind.turn ||
       MallCueKind.rerouted => t('喺呢度$turn。', '$englishTurn here.'),
@@ -1555,6 +1578,10 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         '已確認 $point。沿已錄通道直行。',
         'Confirmed $point. Go straight along the recorded passage.',
       ),
+      MallCueKind.following => t(
+        '已核對沿途畫面。沿已錄通道繼續行。',
+        'Recorded passage matched. Continue along the recorded passage.',
+      ),
       MallCueKind.checking => t('正核對沿途畫面。', 'Checking the recorded views.'),
       MallCueKind.prepareTurn => t(
         '就到 $point，準備$turn。',
@@ -1709,21 +1736,44 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   }
 
   bool _planningReturn = false;
+  bool _shopArrivalCurrent(MallCue expected) =>
+      mounted &&
+      !_outward &&
+      !_invalidRoute &&
+      _foreground &&
+      _camera.running &&
+      !_viewBlocked &&
+      !_stationaryScene &&
+      _walkingWarning == null &&
+      expected.kind == MallCueKind.arrived &&
+      expected == _displayCue &&
+      _navigation.committedCueCurrentAt(expected, _camera.now);
+
   Future<void> _planReturnFromArrival() async {
     final departureShop = _navigation.shopId;
+    final arrival = _displayCue;
     if (_outward ||
         _invalidRoute ||
         departureShop == null ||
         _planningReturn ||
         _ending ||
-        _displayCue.kind != MallCueKind.arrived ||
+        !_shopArrivalCurrent(arrival) ||
         !mallHasReturnFrom(_saved.map, departureShop)) {
       return;
     }
     setState(() => _planningReturn = true);
     try {
       await Future.wait([_voice.stop(), _vision.setRunning(false)]);
-      if (!mounted || !_foreground || _ending) return;
+      if (_ending ||
+          !_shopArrivalCurrent(arrival) ||
+          !await _verifyPublishedMap() ||
+          !_shopArrivalCurrent(arrival)) {
+        if (mounted && !_invalidRoute) {
+          _navigation.tick(_camera.now);
+          _refresh();
+        }
+        return;
+      }
       _navigation.cameraPaused();
       _refresh();
       if (!await _camera.stop(reason: RouteCaptureStatus.paused) ||
@@ -1748,6 +1798,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     } finally {
       if (mounted) {
         setState(() => _planningReturn = false);
+        _syncVision();
         _announceMapStopIfReady();
         focusGuidanceRecovery(_recoveryFocus);
       }
@@ -1757,14 +1808,21 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   bool _arrivalCompletion = false;
   Future<void> _end() async {
     if (_ending || _planningReturn) return;
-    if (!_invalidRoute &&
-        !_outward &&
-        _displayCue.kind == MallCueKind.arrived &&
-        !await _verifyPublishedMap()) {
+    final arrival = _displayCue;
+    final finishing =
+        !_invalidRoute && !_outward && arrival.kind == MallCueKind.arrived;
+    if (finishing &&
+        (!_shopArrivalCurrent(arrival) ||
+            !await _verifyPublishedMap() ||
+            !_shopArrivalCurrent(arrival))) {
+      if (mounted && !_invalidRoute) {
+        _navigation.tick(_camera.now);
+        _refresh();
+      }
       return;
     }
     if (!mounted || _ending) return;
-    _arrivalCompletion |= !_outward && _displayCue.kind == MallCueKind.arrived;
+    _arrivalCompletion |= finishing;
     setState(() => _ending = true);
     _syncVision();
     _navigation.end();
@@ -1772,6 +1830,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     final stopped = await _camera.stop();
     if (!mounted) return;
     if (!stopped) {
+      _arrivalCompletion = false;
       setState(() => _ending = false);
       return;
     }
@@ -1971,6 +2030,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
             _walkingWarning == null &&
             const {
               MallCueKind.located,
+              MallCueKind.following,
               MallCueKind.recovered,
               MallCueKind.turn,
               MallCueKind.prepareTurn,
