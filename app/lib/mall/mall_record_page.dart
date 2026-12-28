@@ -238,7 +238,7 @@ class _MallRecordPageState extends State<MallRecordPage>
     if (mounted) setState(() {});
   }
 
-  Future<void> _reviewCandidates() async {
+  Future<void> _reviewCandidates({MallPointKind? arrivedAt}) async {
     final buffer = _candidates;
     if (_busy || !_collecting || buffer == null || !_bound(buffer)) return;
     final scope = _captureScope;
@@ -277,6 +277,7 @@ class _MallRecordPageState extends State<MallRecordPage>
         buffer: buffer,
         valid: _reviewValid,
         recommend: _guidedMode,
+        arrivedAt: arrivedAt,
         extraLimit: _guidedMode ? draft.remainingViews.clamp(0, 2) : 2,
       ),
     );
@@ -347,7 +348,7 @@ class _MallRecordPageState extends State<MallRecordPage>
         floor = draft.floor.id;
     _finishingAtLandmark = true;
     try {
-      await _reviewCandidates();
+      await _reviewCandidates(arrivedAt: kind);
       if (!mounted ||
           !_smartSelectionPending ||
           !identical(original, draft) ||
@@ -646,6 +647,7 @@ class _MallRecordPageState extends State<MallRecordPage>
         (draft.floor.id, draft.incomingId, draft.direction, kind) != scope) {
       return;
     }
+    final from = draft.incomingId;
     final values = await showDialog<MallPointEntry>(
       context: context,
       builder: (context) => MallPointDialog(
@@ -656,6 +658,10 @@ class _MallRecordPageState extends State<MallRecordPage>
         shops: draft.floorShops.toList(),
         photoLabels: image.recognizedLabels,
         guidedDoorSide: _guidedMode,
+        guidedFloor: _guidedMode ? draft.floor.label : null,
+        guidedOrigin: _guidedMode && from != null
+            ? draft.node(from)?.name
+            : null,
         suggestFirstLabel: !_guidedMode,
         confirmDoorOnSide: _finishingAtLandmark && kind == MallPointKind.door,
         fallbackName: _suggestPointName(kind),
@@ -1268,7 +1274,12 @@ class _MallRecordPageState extends State<MallRecordPage>
         ? switch (en) {
             'Capture fixed position or junction' => 'Fixed point / junction',
             'Capture destination entrance' => 'Destination entrance',
+            'Photograph the view before arrival'
+                when _guidedMode && _collecting =>
+              'Take photo',
             'Photograph the view before arrival' => 'Before-arrival photo',
+            'At the junction or landmark' => 'At junction',
+            'At the shop entrance' => 'At shop',
             'Start automatic capture along route' => 'Auto capture',
             'Stop capture and choose route photos' => 'Choose photos',
             'Keep start and direction, review route' => 'Keep draft & review',
@@ -1291,6 +1302,14 @@ class _MallRecordPageState extends State<MallRecordPage>
               'Saved point',
             'Continue after reaching a recorded position' =>
               'Continue at saved point',
+            _ => label,
+          }
+        : compact && _guidedMode && _collecting
+        ? switch (zh) {
+            '已到分叉或固定地標' => '到分叉／地標',
+            '已到店門' => '到店門',
+            '停止取景，揀沿路相片' => '揀沿路相',
+            '拍攝到達前嘅畫面' => '手動拍攝',
             _ => label,
           }
         : label;
@@ -2732,6 +2751,38 @@ class _MallRecordPageState extends State<MallRecordPage>
     ];
   }
 
+  List<Widget> _photoControls() {
+    final choose = _button(
+      _collecting ? '停止取景，揀沿路相片' : '開始沿路自動取景',
+      _collecting
+          ? 'Stop capture and choose route photos'
+          : 'Start automatic capture along route',
+      _candidateReview
+          ? null
+          : _collecting
+          ? _reviewCandidates
+          : _startCandidates,
+      filled: _collecting && !_guidedMode,
+    );
+    final manual = _shutter(
+      '拍攝到達前嘅畫面',
+      'Photograph the view before arrival',
+      _captureApproach,
+    );
+    if (!_guidedMode || !_collecting || !_compactActions) {
+      return [choose, manual];
+    }
+    return [
+      Row(
+        children: [
+          Expanded(child: choose),
+          const SizedBox(width: 8),
+          Expanded(child: manual),
+        ],
+      ),
+    ];
+  }
+
   ({List<Widget> details, List<Widget> actions}) _recordingStep() {
     final incoming = draft.incomingId;
     final direction = draft.direction;
@@ -2740,8 +2791,12 @@ class _MallRecordPageState extends State<MallRecordPage>
         return (
           details: [
             _nextStep(
-              '企喺實際出發位置，手機向前，對準易認嘅固定景物。',
-              'Stand at the actual starting point and aim the phone forward at a distinctive fixed feature.',
+              _guidedMode
+                  ? '喺入口面向商場入面；其他起點就面向去程。拍低前面嘅固定地標。'
+                  : '企喺實際出發位置，手機向前，對準易認嘅固定景物。',
+              _guidedMode
+                  ? 'At an entrance, face into the mall. At other starts, face along the route. Photograph a fixed landmark ahead.'
+                  : 'Stand at the actual starting point and aim the phone forward at a distinctive fixed feature.',
             ),
           ],
           actions: [
@@ -2788,6 +2843,13 @@ class _MallRecordPageState extends State<MallRecordPage>
           Text(
             t('入口位於行走方向$side。', 'As you approached, the entrance was $side.'),
           ),
+          if (_guidedMode)
+            Text(
+              t(
+                '可以加另一間店：由呢度繼續，或者返到已錄分叉再錄。唔加店就揀「完成錄製，檢查路線」。',
+                'Add another shop from here or return to a recorded junction. If finished, choose Finish recording and review route.',
+              ),
+            ),
           if (_departureNode != null)
             _button(
               '由目的地另錄離開方向',
@@ -2825,8 +2887,12 @@ class _MallRecordPageState extends State<MallRecordPage>
         if (!draft.hasApproach) Text(t('已記低 $name', 'Recorded $name')),
         if (direction == null) ...[
           _nextStep(
-            '揀下一段要行嘅方向。以目前記錄嘅面向為準。',
-            'Choose the direction for the next passage relative to the recorded facing.',
+            _guidedMode
+                ? '保持啱啱拍攝時嘅面向。由 $name 出發，揀下一段要行嘅方向。'
+                : '揀下一段要行嘅方向。以目前記錄嘅面向為準。',
+            _guidedMode
+                ? 'Keep facing the way you took the photo. Choose which way the next passage goes from $name.'
+                : 'Choose the direction for the next passage relative to the recorded facing.',
           ),
           if (_departureNode != null)
             _button(
@@ -2839,7 +2905,7 @@ class _MallRecordPageState extends State<MallRecordPage>
           if (draft.connectionsToVerify.isNotEmpty)
             _button('接駁已錄走廊', 'Connect to a recorded passage', _connect),
         ] else ...[
-          if (!draft.hasApproach)
+          if (!draft.hasApproach && (!_guidedMode || !_collecting))
             Text(
               t(
                 '錄製方向 ${mallDirection(settings, direction)}',
@@ -2860,20 +2926,19 @@ class _MallRecordPageState extends State<MallRecordPage>
             ),
             Text(_destinationPhotoHint),
           ] else ...[
-            _nextStep(
-              '到地標、分叉或店門前幾步停低，手機向前。先拍到達前嘅畫面，唔好企喺地標旁邊先拍。',
-              'Stop a few steps before the landmark, junction or shop entrance. Aim forward and capture the approach view before reaching it.',
-            ),
-            if (_guidedMode &&
-                _collecting &&
-                _candidates?.frames.isNotEmpty == true) ...[
+            if (_guidedMode && _collecting) ...[
+              _nextStep('保持手機向前。', 'Keep the phone facing forward.'),
               Text(
                 t(
-                  '如果已到現場，先核對沿路相片，再另外拍攝你而家企嘅位置。',
-                  'Already there? Review the approach, then take a separate photo where you are standing.',
+                  '沿路自動取景。到分叉、地標或店門就停低，唔好轉身。',
+                  'Photos are automatic. Stop at the junction, landmark or shop door. Do not turn.',
                 ),
               ),
-            ],
+            ] else
+              _nextStep(
+                '到地標、分叉或店門前幾步停低，手機向前。先拍到達前嘅畫面，唔好企喺地標旁邊先拍。',
+                'Stop a few steps before the landmark, junction or shop entrance. Aim forward and capture the approach view before reaching it.',
+              ),
             if (_collecting && !_guidedMode)
               Text(
                 t(
@@ -2907,45 +2972,38 @@ class _MallRecordPageState extends State<MallRecordPage>
         ] else if (draft.hasApproach)
           ..._captureArrivalActions()
         else ...[
-          _button(
-            _collecting ? '停止取景，揀沿路相片' : '開始沿路自動取景',
-            _collecting
-                ? 'Stop capture and choose route photos'
-                : 'Start automatic capture along route',
-            _candidateReview
-                ? null
-                : _collecting
-                ? _reviewCandidates
-                : _startCandidates,
-            filled: _collecting,
-          ),
-          // Keep the manual shutter in place as photos arrive. New
-          // shortcuts must not move it out of reach or replace a pending tap.
-          _shutter(
-            '拍攝到達前嘅畫面',
-            'Photograph the view before arrival',
-            _captureApproach,
-          ),
-          if (_guidedMode &&
-              _collecting &&
-              _candidates?.frames.isNotEmpty == true)
-            Wrap(
-              alignment: WrapAlignment.center,
-              spacing: 8,
-              runSpacing: 4,
+          // Reserve the two physical-arrival actions throughout automatic
+          // capture. A new frame enables them, but never moves the shutter.
+          // Their handlers still require reviewed approach and fresh endpoint
+          // images; choosing a place does not create a route.
+          if (_guidedMode && _collecting)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                _button(
-                  '已到分叉或固定地標',
-                  'At the junction or landmark',
-                  () => _arrivedWithCandidates(MallPointKind.waypoint),
+                Expanded(
+                  child: _button(
+                    '已到分叉或固定地標',
+                    'At the junction or landmark',
+                    _candidates?.frames.isNotEmpty == true
+                        ? () => _arrivedWithCandidates(MallPointKind.waypoint)
+                        : null,
+                    filled: true,
+                  ),
                 ),
-                _button(
-                  '已到店門',
-                  'At the shop entrance',
-                  () => _arrivedWithCandidates(MallPointKind.door),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _button(
+                    '已到店門',
+                    'At the shop entrance',
+                    _candidates?.frames.isNotEmpty == true
+                        ? () => _arrivedWithCandidates(MallPointKind.door)
+                        : null,
+                    filled: true,
+                  ),
                 ),
               ],
             ),
+          ..._photoControls(),
         ],
       ],
     );
@@ -2960,6 +3018,7 @@ class _MallRecordPageState extends State<MallRecordPage>
     final step = _camera.running ? _recordingStep() : null;
     return (
       details: [
+        if (_guidedMode) ...?step?.details,
         Text(
           '${draft.name} · ${draft.floor.label}',
           style: Theme.of(context).textTheme.titleLarge,
@@ -2982,7 +3041,7 @@ class _MallRecordPageState extends State<MallRecordPage>
         if (cameraStatus != null)
           Semantics(liveRegion: true, child: Text(cameraStatus)),
         if (_collecting && _candidateHint != null) Text(_candidateHint!),
-        ...?step?.details,
+        if (!_guidedMode) ...?step?.details,
         if (_camera.running && draft.approaches.isNotEmpty)
           TextButton.icon(
             onPressed: _busy ? null : _moreRecordingActions,
@@ -3429,7 +3488,7 @@ class _MallRecordPageState extends State<MallRecordPage>
       ),
       _CompanionPhase.checkStart ||
       _CompanionPhase.checkReturn => t('待核對現場位置', 'Verify position'),
-      _CompanionPhase.ready => t('已確認位置', 'Position confirmed'),
+      _CompanionPhase.ready => t('位置已記錄', 'Place recorded'),
       _CompanionPhase.reviewingCandidates => t(
         '核對沿路相片',
         'Reviewing route photos',
@@ -3442,7 +3501,8 @@ class _MallRecordPageState extends State<MallRecordPage>
       key: _collecting
           ? const ValueKey('guided-candidate-count')
           : const ValueKey('guided-live-status'),
-      liveRegion: true,
+      // The current count remains readable. Don't announce each new frame.
+      liveRegion: !_collecting,
       child: Text(
         [
           short,
@@ -3473,7 +3533,7 @@ class _MallRecordPageState extends State<MallRecordPage>
     // Reserve the live preview plus room for independently scrollable
     // details. Candidate shortcuts can scroll without hiding the camera.
     final reserve = showStatus && _camera.running && body.maxHeight >= 420
-        ? 136.0
+        ? (_guidedMode && _compactActions && _collecting ? 184.0 : 136.0)
         : body.maxHeight >= 240
         ? 48.0
         : 0.0;
@@ -3636,14 +3696,17 @@ class _MallRecordPageState extends State<MallRecordPage>
                 // Keep the familiar camera-first layout when room permits;
                 // reserve the fixed dock first, then shrink the preview so
                 // the details can still scroll independently.
-                final previewHeight = (body.maxHeight * (compact ? .43 : .65))
-                    .clamp(
-                      0.0,
-                      (constraints.maxHeight - 72).clamp(
-                        0.0,
-                        constraints.maxHeight,
-                      ),
-                    );
+                final previewHeight =
+                    (_guidedMode && compact
+                            ? (constraints.maxHeight * .34).clamp(64.0, 160.0)
+                            : body.maxHeight * (compact ? .43 : .65))
+                        .clamp(
+                          0.0,
+                          (constraints.maxHeight - 72).clamp(
+                            0.0,
+                            constraints.maxHeight,
+                          ),
+                        );
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -3850,12 +3913,14 @@ class _MallCandidateReviewDialog extends StatefulWidget {
     required this.buffer,
     required this.valid,
     this.recommend = false,
+    this.arrivedAt,
     this.extraLimit = 2,
   });
   final AppSettings settings;
   final MallCandidateBuffer buffer;
   final ValueNotifier<bool> valid;
   final bool recommend;
+  final MallPointKind? arrivedAt;
   final int extraLimit;
   @override
   State<_MallCandidateReviewDialog> createState() =>
@@ -3929,12 +3994,20 @@ class _MallCandidateReviewDialogState
                             ),
                           )
                         else ...[
-                          Text(
-                            t(
-                              '確認相片係沿已揀方向行走時拍攝。揀真正接近下一個地標但未到達嘅畫面；另可揀最多兩張較早嘅沿途畫面。',
-                              'Confirm these were captured along the chosen direction. Choose a view approaching, but not at, the next landmark; optionally select up to two earlier views.',
+                          Text(switch (widget.arrivedAt) {
+                            MallPointKind.door => t(
+                              '只揀行近呢個店門之前嘅相。確認後保持行近時嘅面向，App 會另外影而家嘅店門。',
+                              'Choose a photo taken before you reached this shop door. Keep facing the way you approached. On confirmation, the app takes a separate photo at the door.',
                             ),
-                          ),
+                            MallPointKind.waypoint => t(
+                              '揀一張由上一個位置行近呢個分叉或地標時嘅相。確認後唔好轉身，App 會另外影低你面前嘅分叉或地標。',
+                              'Choose a photo showing how you approached this junction or landmark from the last point. Do not turn around. On confirmation, the app takes a new photo where you stand.',
+                            ),
+                            _ => t(
+                              '揀一張仍然行緊去下一個地標嘅相，唔好揀已到地標嗰張。需要時可加最多兩張較早嘅沿路相片。',
+                              'Choose a view taken before you reached the next landmark, not at the landmark. You can also choose up to two earlier photos.',
+                            ),
+                          }),
                           Text(
                             t(
                               '已暫存 ${frames.length} 張沿途相片，尚未儲存。',
