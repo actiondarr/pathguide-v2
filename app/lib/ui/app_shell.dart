@@ -362,8 +362,9 @@ class _AppShellState extends State<AppShell> {
       final entries = await store.list();
       if (!mounted ||
           !requestContext.mounted ||
-          ModalRoute.of(requestContext)?.isCurrent != true)
+          ModalRoute.of(requestContext)?.isCurrent != true) {
         return;
+      }
       await Navigator.of(requestContext).push<void>(
         MaterialPageRoute(
           builder: (_) => MallSharePage(

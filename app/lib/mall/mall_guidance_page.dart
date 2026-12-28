@@ -707,8 +707,9 @@ class _MallGuidancePageState extends State<MallGuidancePage>
 
   Future<void> _start() async {
     if (_exitTransferring || _invalidRoute || _ending) return;
-    if (_saved.shareOrigin?.isCloud == true && !await _recheckSharedTrip())
+    if (_saved.shareOrigin?.isCloud == true && !await _recheckSharedTrip()) {
       return;
+    }
     if (!await _verifyEntryProof()) return;
     _exitNotice = null;
     await _camera.start(_saved.map.id, _saved.version, walking: true);
@@ -804,8 +805,9 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       _announceMapStopIfReady();
       return;
     }
-    if (_saved.shareOrigin?.isCloud == true && !await _recheckSharedTrip())
+    if (_saved.shareOrigin?.isCloud == true && !await _recheckSharedTrip()) {
       return;
+    }
     if (!await _verifyPublishedMap()) return;
     if (mounted &&
         _foreground &&
@@ -1007,8 +1009,9 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   }
 
   Future<bool> _mapStillCurrent() {
-    if (!mounted || _disposed || _invalidRoute || !_shareSessionOK)
+    if (!mounted || _disposed || _invalidRoute || !_shareSessionOK) {
       return Future.value(false);
+    }
     final result = Completer<bool>();
     void finish(bool value) {
       _pendingReads.remove(result)?.cancel();
@@ -1557,8 +1560,9 @@ class _MallGuidancePageState extends State<MallGuidancePage>
           ? t('請停低。共享路網未能使用。', 'Stop. Shared map unavailable.')
           : t('請停低。路網已變更或無法讀取。', 'Stop. Map unavailable or changed.');
     }
-    if (!_shareSessionOK)
+    if (!_shareSessionOK) {
       return t('請停低。核對共享權限。', 'Stop. Checking shared access.');
+    }
     if (_viewBlocked && _camera.running) {
       return switch (_camera.viewIssue) {
         CameraViewIssue.lowLight => t('請停低。畫面太暗。', 'Stop. View too dark.'),
@@ -1646,11 +1650,12 @@ class _MallGuidancePageState extends State<MallGuidancePage>
 
   String _message(MallCue cue) {
     if (_invalidRoute) return _invalidMessage;
-    if (!_shareSessionOK)
+    if (!_shareSessionOK) {
       return t(
         '請停低。正在核對共享權限。方向已停。',
         'Stop. Checking shared access. Directions paused.',
       );
+    }
     if (_viewBlocked && _camera.running) {
       return t('方向提示已暫停。請停低。', 'Directions paused. Please stop. ') +
           appText(_camera.viewIssue!.message, settings.language);
