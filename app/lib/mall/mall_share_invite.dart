@@ -58,30 +58,56 @@ class MallInviteLinkCodec {
 
 /// Receives only a validated app-domain HTTPS link. Modal/navigation work is
 /// never automatically displaced by an invitation.
+class MallInviteDelivery {
+  const MallInviteDelivery._(this.code);
+  final String code;
+}
+
 class MallInviteInbox extends ChangeNotifier {
   MallInviteInbox({this.codec = MallInviteLinkCodec.configured});
   final MallInviteLinkCodec codec;
-  String? _pending, _deliveredCode;
+  String? _pending;
+  MallInviteDelivery? _processing;
+  bool _disposed = false;
   bool get hasPending => _pending != null;
   bool receive(String raw) {
+    if (_disposed) return false;
     final String code;
     try {
       code = codec.parse(raw, allowCode: false);
     } on FormatException {
       return false;
     }
-    if (_pending == code || _deliveredCode == code) return true;
+    if (_pending == code || _processing?.code == code) return true;
     _pending = code;
     notifyListeners();
     return true;
   }
 
-  String? take({required bool safeToInterrupt}) {
-    if (!safeToInterrupt) return null;
+  MallInviteDelivery? take({required bool safeToInterrupt}) {
+    if (_disposed || !safeToInterrupt || _processing != null) return null;
     final code = _pending;
+    if (code == null) return null;
     _pending = null;
-    if (code != null) _deliveredCode = code;
-    return code;
+    final delivery = MallInviteDelivery._(code);
+    _processing = delivery;
+    return delivery;
+  }
+
+  /// Use the delivery object rather than just the code: an old completion
+  /// must not release a later attempt at exactly the same invitation.
+  void complete(MallInviteDelivery delivery) {
+    if (_disposed || !identical(_processing, delivery)) return;
+    _processing = null;
+    if (_pending != null) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _pending = null;
+    _processing = null;
+    super.dispose();
   }
 
   static const platform = MethodChannel('hk.pathguide/mall_invite');

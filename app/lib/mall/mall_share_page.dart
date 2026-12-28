@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:cloud_functions/cloud_functions.dart'
     show FirebaseFunctionsException;
@@ -34,6 +36,8 @@ class MallSharePage extends StatefulWidget {
     this.files = const MallPackageFiles(),
     this.cloud,
     this.initialInvitation,
+    this.inviteInbox,
+    this.initialDelivery,
     this.inviteCodec = MallInviteLinkCodec.configured,
   });
   final AppSettings settings;
@@ -43,22 +47,79 @@ class MallSharePage extends StatefulWidget {
   final MallPackageFiles files;
   final MallShareCloud? cloud;
   final String? initialInvitation;
+  final MallInviteInbox? inviteInbox;
+  final MallInviteDelivery? initialDelivery;
   final MallInviteLinkCodec inviteCodec;
 
   @override
   State<MallSharePage> createState() => _MallSharePageState();
 }
 
-class _MallSharePageState extends State<MallSharePage> {
+class _MallSharePageState extends State<MallSharePage>
+    with WidgetsBindingObserver {
+  MallInviteDelivery? _delivery;
+  bool _foreground = true;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    widget.inviteInbox?.addListener(_inviteChanged);
+    _delivery = widget.initialDelivery;
     final initial = widget.initialInvitation;
-    if (initial != null) {
+    if (initial != null && _delivery == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _run(() => _receiveInvitation(initial));
       });
     }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (mounted) {
+      setState(() => _foreground = state == AppLifecycleState.resumed);
+    }
+  }
+
+  void _inviteChanged() {
+    if (mounted) setState(() {});
+  }
+
+  bool get _canPresentInvite =>
+      mounted &&
+      _foreground &&
+      !_busy &&
+      widget.inviteInbox != null &&
+      ModalRoute.of(context)?.isCurrent == true;
+
+  Future<void> _presentInvite() async {
+    final inbox = widget.inviteInbox;
+    if (inbox == null || !_canPresentInvite) return;
+    final delivery = _delivery ?? inbox.take(safeToInterrupt: true);
+    if (delivery == null) return;
+    _delivery = delivery;
+    try {
+      await _run(() => _receiveInvitation(delivery.code));
+    } finally {
+      if (identical(_delivery, delivery)) _delivery = null;
+      if (mounted) setState(() {});
+      inbox.complete(delivery);
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    widget.inviteInbox?.removeListener(_inviteChanged);
+    final delivery = _delivery;
+    _delivery = null;
+    if (delivery != null) {
+      final inbox = widget.inviteInbox;
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => inbox?.complete(delivery),
+      );
+    }
+    super.dispose();
   }
 
   bool _busy = false;
@@ -785,64 +846,72 @@ class _MallSharePageState extends State<MallSharePage> {
   }
 
   @override
-  Widget build(BuildContext context) => PopScope(
-    canPop: true,
-    child: Scaffold(
-      appBar: AppBar(
-        title: Text(
-          widget.canPublish
-              ? t('分享與接收路網', 'Share and receive maps')
-              : t('接收商場路網', 'Receive a mall map'),
+  Widget build(BuildContext context) {
+    if (_canPresentInvite &&
+        (_delivery != null || widget.inviteInbox?.hasPending == true)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_presentInvite());
+      });
+    }
+    return PopScope(
+      canPop: true,
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(
+            widget.canPublish
+                ? t('分享與接收路網', 'Share and receive maps')
+                : t('接收商場路網', 'Receive a mall map'),
+          ),
         ),
-      ),
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            Semantics(
-              header: true,
-              child: Text(
-                t('用路網檔案', 'Via a map file'),
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-            ),
-            FilledButton.icon(
-              onPressed: _busy ? null : () => _run(_import),
-              icon: const Icon(Icons.file_open_outlined),
-              label: Text(t('從「檔案」匯入路網', 'Import a map from Files')),
-            ),
-            if (widget.canPublish)
-              OutlinedButton.icon(
-                onPressed: _busy ? null : () => _run(_export),
-                icon: const Icon(Icons.save_alt),
-                label: Text(t('匯出路網去「檔案」', 'Export a map to Files')),
-              ),
-            const Divider(),
-            OutlinedButton.icon(
-              onPressed: _busy ? null : () => _run(_openCloud),
-              icon: const Icon(Icons.group_outlined),
-              label: Text(t('組員共享', 'Group sharing')),
-            ),
-            OutlinedButton.icon(
-              onPressed: _busy ? null : () => _run(_receiveInvitation),
-              icon: const Icon(Icons.link),
-              label: Text(t('貼上邀請連結或邀請碼', 'Paste invitation link or code')),
-            ),
-            if (_busy)
+        body: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
               Semantics(
-                liveRegion: true,
+                header: true,
                 child: Text(
-                  t(
-                    '處理中。已確認嘅儲存或分享可能喺返回後完成。',
-                    'Working. A save or share you confirmed may finish after you leave.',
-                  ),
+                  t('用路網檔案', 'Via a map file'),
+                  style: Theme.of(context).textTheme.titleMedium,
                 ),
               ),
-            if (_message != null)
-              Semantics(liveRegion: true, child: Text(_message!)),
-          ],
+              FilledButton.icon(
+                onPressed: _busy ? null : () => _run(_import),
+                icon: const Icon(Icons.file_open_outlined),
+                label: Text(t('從「檔案」匯入路網', 'Import a map from Files')),
+              ),
+              if (widget.canPublish)
+                OutlinedButton.icon(
+                  onPressed: _busy ? null : () => _run(_export),
+                  icon: const Icon(Icons.save_alt),
+                  label: Text(t('匯出路網去「檔案」', 'Export a map to Files')),
+                ),
+              const Divider(),
+              OutlinedButton.icon(
+                onPressed: _busy ? null : () => _run(_openCloud),
+                icon: const Icon(Icons.group_outlined),
+                label: Text(t('組員共享', 'Group sharing')),
+              ),
+              OutlinedButton.icon(
+                onPressed: _busy ? null : () => _run(_receiveInvitation),
+                icon: const Icon(Icons.link),
+                label: Text(t('貼上邀請連結或邀請碼', 'Paste invitation link or code')),
+              ),
+              if (_busy)
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    t(
+                      '處理中。已確認嘅儲存或分享可能喺返回後完成。',
+                      'Working. A save or share you confirmed may finish after you leave.',
+                    ),
+                  ),
+                ),
+              if (_message != null)
+                Semantics(liveRegion: true, child: Text(_message!)),
+            ],
+          ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }

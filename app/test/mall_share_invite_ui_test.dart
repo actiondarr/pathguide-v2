@@ -120,6 +120,100 @@ void main() {
     });
   }
   testWidgets(
+    'receipt page retries same link after cancel and offline failure without duplicate open',
+    (t) async {
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final dir = (await t.runAsync(
+        () => Directory.systemTemp.createTemp('pg-invite-retry-'),
+      ))!;
+      addTearDown(() => dir.delete(recursive: true));
+      final store = (await t.runAsync(
+        () => MallStore.open(root: dir, vault: TestVault()),
+      ))!;
+      final inbox = MallInviteInbox(codec: codec);
+      addTearDown(inbox.dispose);
+      final calls = <String>[];
+      var offline = false;
+      final cloud = MallShareCloud(
+        uidForTest: () => 'receiver',
+        callForTest: (d) async {
+          calls.add(d['op'] as String);
+          if (d['op'] == 'invite-preview') {
+            if (offline) throw StateError('offline');
+            return {
+              ...row,
+              'floorCount': 2,
+              'shopCount': 1,
+              'entranceCount': 1,
+              'shopNames': ['Book shop'],
+              'state': 'available',
+              'requiresApproval': true,
+              'ownerLabel': 'Companion',
+            };
+          }
+          if (d['op'] == 'invite-join') return {'state': 'pending'};
+          throw StateError('Unexpected request');
+        },
+      );
+      final settings = AppSettings.memory();
+      await settings.setLanguage(AppLanguage.english);
+      final link = codec.link(code).toString();
+      expect(inbox.receive(link), true);
+      final delivery = inbox.take(safeToInterrupt: true)!;
+      await t.pumpWidget(
+        MaterialApp(
+          home: MallSharePage(
+            settings: settings,
+            store: store,
+            entries: const [],
+            canPublish: false,
+            cloud: cloud,
+            inviteCodec: codec,
+            inviteInbox: inbox,
+            initialDelivery: delivery,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('Received shared map: Test mall'), findsOneWidget);
+      expect(calls, ['invite-preview']);
+      expect(inbox.receive(link), true);
+      expect(inbox.hasPending, false);
+      await t.pumpAndSettle();
+      expect(calls, ['invite-preview']);
+      await tapLabel(t, 'Cancel');
+      await t.pumpAndSettle();
+      offline = true;
+      expect(inbox.receive(link), true);
+      expect(inbox.hasPending, true);
+      await t.pumpAndSettle();
+      expect(find.textContaining('Could not finish'), findsOneWidget);
+      expect(calls, ['invite-preview', 'invite-preview']);
+      offline = false;
+      expect(inbox.receive(link), true);
+      await t.pumpAndSettle();
+      expect(find.text('Received shared map: Test mall'), findsOneWidget);
+      await tapLabel(t, 'Join Mall Navigation');
+      await t.pumpAndSettle();
+      expect(find.textContaining('Application sent'), findsOneWidget);
+      expect(calls, [
+        'invite-preview',
+        'invite-preview',
+        'invite-preview',
+        'invite-join',
+      ]);
+      expect(inbox.hasPending, false);
+      expect(inbox.receive(link), true);
+      await t.pumpAndSettle();
+      expect(find.text('Received shared map: Test mall'), findsOneWidget);
+      expect(calls.last, 'invite-preview');
+      expect(calls.length, 5);
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
     'owner confirmation precedes publishing the code; QR and shared URL are identical',
     (t) async {
       final ops = <String>[];

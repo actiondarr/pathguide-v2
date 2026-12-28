@@ -121,12 +121,13 @@ class _AppShellState extends State<AppShell> {
       return;
     }
     _inviteOpening = true;
+    MallInviteDelivery? delivery;
     try {
       final store =
           await (widget.navigationMallStore?.call() ?? MallStore.open());
       if (!_safeInvite) return;
-      final token = inbox.take(safeToInterrupt: true);
-      if (token == null) return;
+      delivery = inbox.take(safeToInterrupt: true);
+      if (delivery == null) return;
       if (!mounted) return;
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
@@ -135,7 +136,8 @@ class _AppShellState extends State<AppShell> {
             store: store,
             entries: const [],
             canPublish: false,
-            initialInvitation: token,
+            inviteInbox: inbox,
+            initialDelivery: delivery,
             inviteCodec: inbox.codec,
           ),
         ),
@@ -144,6 +146,10 @@ class _AppShellState extends State<AppShell> {
       /* User can still use the invitation paste action. */
     } finally {
       _inviteOpening = false;
+      if (delivery != null) {
+        inbox.complete(delivery);
+        if (mounted && inbox.hasPending) setState(() {});
+      }
     }
   }
 
@@ -335,7 +341,7 @@ class _AppShellState extends State<AppShell> {
             onManageOutdoor: () =>
                 _openOutdoorLibrary(mode: OutdoorRouteListMode.all),
             onManageMall: _openMallManagement,
-            onShareMall: _openMallSharing,
+            onShareMall: () => _openMallSharing(context),
             onManageFloorLift: () =>
                 _openMallManagement(focus: MallManagementFocus.floorsAndLifts),
             onOutdoorDrafts: () =>
@@ -349,13 +355,16 @@ class _AppShellState extends State<AppShell> {
         if (mounted) setState(() => _favouriteHubRefresh++);
       });
 
-  Future<void> _openMallSharing() async {
+  Future<void> _openMallSharing(BuildContext requestContext) async {
     try {
       final store =
           await (widget.navigationMallStore?.call() ?? MallStore.open());
       final entries = await store.list();
-      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
-      await Navigator.of(context).push<void>(
+      if (!mounted ||
+          !requestContext.mounted ||
+          ModalRoute.of(requestContext)?.isCurrent != true)
+        return;
+      await Navigator.of(requestContext).push<void>(
         MaterialPageRoute(
           builder: (_) => MallSharePage(
             settings: widget.settings,
@@ -366,8 +375,8 @@ class _AppShellState extends State<AppShell> {
         ),
       );
     } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
+      if (mounted && requestContext.mounted) {
+        ScaffoldMessenger.of(requestContext).showSnackBar(
           SnackBar(
             content: Text(
               widget.settings.language == AppLanguage.english

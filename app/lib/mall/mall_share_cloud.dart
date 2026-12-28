@@ -127,23 +127,40 @@ class MallShareCloud {
   MallShareCloud({
     String? Function()? uidForTest,
     Future<Map> Function(Map<String, Object?>)? callForTest,
-  }) : _readUid = uidForTest ?? _firebaseUid,
+    this.accountChangesForTest,
+  }) : _usesFirebaseAccount = uidForTest == null,
+       _readUid = uidForTest ?? _firebaseUid,
        _invoke = callForTest ?? _firebaseCall;
   static const maxBytes = 32 * 1024 * 1024, _chunk = 384 * 1024;
   final String? Function() _readUid;
   final Future<Map> Function(Map<String, Object?>) _invoke;
   static const verifyDeadline = Duration(seconds: 8);
   String? get currentUid => _readUid();
+  final Stream<String?>? accountChangesForTest;
+  final bool _usesFirebaseAccount;
+
+  /// Identity invalidation is separate from a successful server reply. Listen
+  /// to the emitted user, not the latest UID, so A -> B -> A is not collapsed.
+  Stream<String?> get accountChanges {
+    if (accountChangesForTest case final stream?) return stream;
+    if (!_usesFirebaseAccount ||
+        !const bool.fromEnvironment('MALL_SHARE_CLOUD_ENABLED') ||
+        Firebase.apps.isEmpty) {
+      return const Stream.empty();
+    }
+    return FirebaseAuth.instance.userChanges().map(_googleUid);
+  }
+
+  static String? _googleUid(User? user) =>
+      user != null && user.providerData.any((p) => p.providerId == 'google.com')
+      ? user.uid
+      : null;
   static String? _firebaseUid() {
     if (!const bool.fromEnvironment('MALL_SHARE_CLOUD_ENABLED') ||
         Firebase.apps.isEmpty) {
       return null;
     }
-    final user = FirebaseAuth.instance.currentUser;
-    return user != null &&
-            user.providerData.any((p) => p.providerId == 'google.com')
-        ? user.uid
-        : null;
+    return _googleUid(FirebaseAuth.instance.currentUser);
   }
 
   static Future<Map> _firebaseCall(Map<String, Object?> data) async {

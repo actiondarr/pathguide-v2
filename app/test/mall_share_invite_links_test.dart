@@ -40,10 +40,20 @@ void main() {
     expect(inbox.receive('https://invite.invalid/m#$token'), true);
     expect(inbox.take(safeToInterrupt: false), isNull);
     expect(inbox.hasPending, true);
-    expect(inbox.take(safeToInterrupt: true), token);
+    final first = inbox.take(safeToInterrupt: true)!;
+    expect(first.code, token);
     expect(inbox.hasPending, false);
     expect(inbox.receive('https://invite.invalid/m#$token'), true);
     expect(inbox.hasPending, false);
     expect(inbox.take(safeToInterrupt: true), isNull);
+    inbox.complete(first);
+    expect(inbox.receive('https://invite.invalid/m#$token'), true);
+    expect(inbox.hasPending, true);
+    final second = inbox.take(safeToInterrupt: true)!;
+    expect(second.code, token);
+    inbox.complete(first);
+    expect(inbox.receive('https://invite.invalid/m#$token'), true);
+    expect(inbox.hasPending, false);
+    inbox.complete(second);
   });
 }
