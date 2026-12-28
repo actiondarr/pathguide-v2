@@ -14,6 +14,7 @@ import 'account/account_ui.dart';
 import 'photos/photo_controller.dart';
 import 'photos/firebase_photos.dart';
 import 'photos/photo_ui.dart';
+import 'mall/mall_share_invite.dart';
 
 /// 領路通 · PathGuide HK。
 ///
@@ -40,7 +41,16 @@ Future<void> main() async {
 
   final account = await configuredAccounts();
   final photos = await configuredPhotos(account);
-  runApp(PathGuideApp(settings: settings, account: account, photos: photos));
+  final inviteInbox = MallInviteInbox();
+  runApp(
+    PathGuideApp(
+      settings: settings,
+      account: account,
+      photos: photos,
+      inviteInbox: inviteInbox,
+    ),
+  );
+  await inviteInbox.attach();
 }
 
 class PathGuideApp extends StatefulWidget {
@@ -52,6 +62,7 @@ class PathGuideApp extends StatefulWidget {
     this.theme,
     this.account,
     this.photos,
+    this.inviteInbox,
   });
 
   final SourceMode initialMode;
@@ -60,6 +71,7 @@ class PathGuideApp extends StatefulWidget {
   final ThemeData? theme;
   final AccountController? account;
   final PhotoController? photos;
+  final MallInviteInbox? inviteInbox;
 
   @override
   State<PathGuideApp> createState() => _PathGuideAppState();
@@ -126,6 +138,7 @@ class _PathGuideAppState extends State<PathGuideApp>
           initialSection: widget.initialSection,
           initialVisionMode: widget.initialMode,
           settings: _settings,
+          inviteInbox: widget.inviteInbox,
         ),
       ),
     );

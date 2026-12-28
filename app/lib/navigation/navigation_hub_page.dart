@@ -308,6 +308,7 @@ class RouteManagementPage extends StatefulWidget {
     this.onAddDestination,
     this.onCheckMall,
     this.onUpdateMall,
+    this.onShareMall,
     this.loadDrafts,
   });
   final AppSettings settings;
@@ -318,7 +319,7 @@ class RouteManagementPage extends StatefulWidget {
       onManageFloorLift,
       onOutdoorDrafts,
       onIndoorDrafts;
-  final VoidCallback? onAddDestination, onCheckMall, onUpdateMall;
+  final VoidCallback? onAddDestination, onCheckMall, onUpdateMall, onShareMall;
   final Future<CompanionDraftCounts> Function()? loadDrafts;
   @override
   State<RouteManagementPage> createState() => _RouteManagementPageState();
@@ -368,10 +369,16 @@ class _RouteManagementPageState extends State<RouteManagementPage> {
               '核對去程同回程，準備實地試行。',
               'Check outbound and return routes before a field walk.',
             ),
-            _ => t(
-              '管理樓層、升降機、草稿同已錄路網。',
-              'Manage floors, lifts, drafts and saved routes.',
-            ),
+            _ =>
+              widget.onShareMall != null
+                  ? t(
+                      '分享或接收路網，管理已有紀錄。',
+                      'Share or receive maps and manage recordings.',
+                    )
+                  : t(
+                      '管理樓層、升降機、草稿同已錄路網。',
+                      'Manage floors, lifts, drafts and saved routes.',
+                    ),
           },
           icon: icon,
           onPressed: () {
@@ -505,13 +512,27 @@ class _RouteManagementPageState extends State<RouteManagementPage> {
                 ('已錄戶外路線', 'Recorded outdoor routes', widget.onManageOutdoor),
               ],
             ),
-            task(5, '進階管理', 'Advanced tools', Icons.tune, [
-              ('商場路網管理', 'Manage mall maps', widget.onManageMall),
-              ('樓層及升降機管理', 'Manage floors and lifts', widget.onManageFloorLift),
-              ('戶外草稿', 'Outdoor drafts', widget.onOutdoorDrafts),
-              ('室內草稿', 'Indoor drafts', widget.onIndoorDrafts),
-              ('已錄戶外路線', 'Recorded outdoor routes', widget.onManageOutdoor),
-            ]),
+            task(
+              5,
+              widget.onShareMall == null ? '進階管理' : '分享與管理路網',
+              widget.onShareMall == null
+                  ? 'Advanced tools'
+                  : 'Share and manage maps',
+              Icons.tune,
+              [
+                if (widget.onShareMall case final share?)
+                  ('分享與接收路網', 'Share and receive maps', share),
+                ('商場路網管理', 'Manage mall maps', widget.onManageMall),
+                (
+                  '樓層及升降機管理',
+                  'Manage floors and lifts',
+                  widget.onManageFloorLift,
+                ),
+                ('戶外草稿', 'Outdoor drafts', widget.onOutdoorDrafts),
+                ('室內草稿', 'Indoor drafts', widget.onIndoorDrafts),
+                ('已錄戶外路線', 'Recorded outdoor routes', widget.onManageOutdoor),
+              ],
+            ),
           ],
         ),
       ),

@@ -16,6 +16,9 @@ import UIKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "PathGuideMallInvitation") {
+      MallInviteNative.shared.register(registrar.messenger())
+    }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "PathGuideAppVersion") {
       let channel = FlutterMethodChannel(name: "hk.pathguide/app_version", binaryMessenger: registrar.messenger())
       channel.setMethodCallHandler { call, result in

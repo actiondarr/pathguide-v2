@@ -20,6 +20,8 @@ import '../chat/chat_page.dart';
 import '../mall/mall_page.dart';
 import '../mall/mall_draft_journal.dart';
 import '../mall/mall_store.dart';
+import '../mall/mall_share_page.dart';
+import '../mall/mall_share_invite.dart';
 import '../navigation/navigation_page.dart';
 import '../navigation/navigation_hub_page.dart';
 import '../navigation/destination_store.dart';
@@ -58,10 +60,12 @@ class AppShell extends StatefulWidget {
     this.navigationMallStore,
     this.recordingMallJournal,
     this.recordingPreview,
+    this.inviteInbox,
   });
 
   final AppSection initialSection;
   final SourceMode initialVisionMode;
+  final MallInviteInbox? inviteInbox;
   final AppSettings settings;
   final Future<OutdoorRouteStore> Function()? openOutdoorStore;
   final DestinationStore? destinationStore;
@@ -91,7 +95,61 @@ class _AppShellState extends State<AppShell> {
   final _routeMemory = RouteMemoryController();
 
   @override
+  void initState() {
+    super.initState();
+    widget.inviteInbox?.addListener(_inviteChanged);
+  }
+
+  void _inviteChanged() {
+    if (mounted) setState(() {});
+  }
+
+  bool _inviteOpening = false;
+  bool get _safeInvite =>
+      mounted &&
+      _section == AppSection.home &&
+      !_accountVisible &&
+      !_menuVisible &&
+      !_graphVisible &&
+      !_depthVisible &&
+      !_routeMemoryVisible &&
+      !_navigationTask &&
+      ModalRoute.of(context)?.isCurrent == true;
+  Future<void> _maybeOpenInvite() async {
+    final inbox = widget.inviteInbox;
+    if (inbox == null || _inviteOpening || !inbox.hasPending || !_safeInvite) {
+      return;
+    }
+    _inviteOpening = true;
+    try {
+      final store =
+          await (widget.navigationMallStore?.call() ?? MallStore.open());
+      if (!_safeInvite) return;
+      final token = inbox.take(safeToInterrupt: true);
+      if (token == null) return;
+      if (!mounted) return;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => MallSharePage(
+            settings: widget.settings,
+            store: store,
+            entries: const [],
+            canPublish: false,
+            initialInvitation: token,
+            inviteCodec: inbox.codec,
+          ),
+        ),
+      );
+    } catch (_) {
+      /* User can still use the invitation paste action. */
+    } finally {
+      _inviteOpening = false;
+    }
+  }
+
+  @override
   void dispose() {
+    widget.inviteInbox?.removeListener(_inviteChanged);
     _routeMemory.dispose();
     super.dispose();
   }
@@ -277,6 +335,7 @@ class _AppShellState extends State<AppShell> {
             onManageOutdoor: () =>
                 _openOutdoorLibrary(mode: OutdoorRouteListMode.all),
             onManageMall: _openMallManagement,
+            onShareMall: _openMallSharing,
             onManageFloorLift: () =>
                 _openMallManagement(focus: MallManagementFocus.floorsAndLifts),
             onOutdoorDrafts: () =>
@@ -289,6 +348,37 @@ class _AppShellState extends State<AppShell> {
       .then<void>((_) {
         if (mounted) setState(() => _favouriteHubRefresh++);
       });
+
+  Future<void> _openMallSharing() async {
+    try {
+      final store =
+          await (widget.navigationMallStore?.call() ?? MallStore.open());
+      final entries = await store.list();
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => MallSharePage(
+            settings: widget.settings,
+            store: store,
+            entries: entries,
+            canPublish: true,
+          ),
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              widget.settings.language == AppLanguage.english
+                  ? 'Could not read saved maps. Retry to share or receive a map.'
+                  : '未能讀取已錄路網。請重試分享或接收。',
+            ),
+          ),
+        );
+      }
+    }
+  }
 
   void _openMallManagement({
     MallManagementFocus focus = MallManagementFocus.all,
@@ -475,6 +565,11 @@ class _AppShellState extends State<AppShell> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.inviteInbox?.hasPending == true && _safeInvite) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_maybeOpenInvite());
+      });
+    }
     return Scaffold(
       // Dispose the outgoing camera immediately. An AnimatedSwitcher would
       // keep it alive (and potentially speaking) during its exit animation.

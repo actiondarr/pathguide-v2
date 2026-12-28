@@ -10,7 +10,7 @@ test('cloud package data and grants are inaccessible through the client Firestor
  env=await initializeTestEnvironment({projectId:project,firestore:{host:'127.0.0.1',port:Number(host.split(':')[1]),rules:readFileSync(join(__dirname,'../firestore.rules'),'utf8')}});
  for(const uid of ['owner','invited','other',null]){
    const client=(uid?env.authenticatedContext(uid,{firebase:{sign_in_provider:'google.com'}}):env.unauthenticatedContext()).firestore();
-   for(const path of ['mallPublishedShares/test-share','users/owner/mallShareArtifacts/test-digest/parts/0']){
+   for(const path of ['mallPublishedShares/test-share','mallShareInvites/test-share','users/owner/mallShareArtifacts/test-digest/parts/0']){
      const ref=doc(client,path);
      await assertFails(getDocFromServer(ref));
      await assertFails(setDoc(ref,{ignored:'test'}));

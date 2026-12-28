@@ -1369,3 +1369,13 @@ UI-7 不更換模型，階段 F 比較不在此輪。真機待驗：相機權限
 - Apple Developer authentication / DeviceCheck key availability still requires the owner's signed-in portal access. iOS App Check registration has not been changed. Build 41 remains Firebase-only.
 - A transient false attestation result is no longer retained indefinitely. Concurrent starts share one attempt; a successful result is retained, while failure permits a subsequent caller to retry after a three-second cooldown. No background retries or automatic callable/image requests.
 - Verified offline-to-online fixture (no upload before attestation success), concurrent failure, cancellation and account switching: 13 focused tests passed. Firebase-enabled full Flutter regression: 878 passed, 8 default feature skips, no failures; analyzer clean. No device token, paid service call, backend deployment or phone install.
+
+## 商場路網私人邀請 S4–S6（隔離工程，尚未批准部署）
+
+基準：獨立 S1–S3 撤權修復 `4662204659ff7ed24dd7a22a23d330d97cadaa14`。本工作與 Build74 導航指示改良分隔，不能將共享驗證當成導航正式驗收。
+
+- **S4**：每份已發布路網最多一個現行私人邀請。服務端生成 32 位元組隨機碼，只保留 SHA-256；可貼入邀請碼。若配置真正域名，HTTPS `/m#<code>` 連結、系統分享和 QR Code 取同一網址。片段不放入一般 HTTP 請求；仍須將邀請碼視為私人資料，不在日誌記錄。沒有預先假定或購買域名。
+- **S5**：iOS SceneDelegate 冷／熱入口，只收明確設定域名和正規 URL，錯鏈／過長／非正規碼不覆寫有效待處理邀請。AppShell 只在沒有活動任務的首頁開啟接收畫面。預覽顯示分享者自行填寫的稱呼、服務端帳戶及樓層、店舖、已接駁入口數；最多展示首32個店名。加入後仍須重核 ACL、版本、完整摘要及本機匯入；不會因開連結／QR 而定位或開始導航。未安裝 App 的真網站、iOS OS 交接尚未核實。
+- **S6**：Google 帳戶及 App Check 服務端核對，預設需逐人批准，指定收件編號選填；可設定 1–8 個申請名額（已拒絕及待批亦計）、期限或不限期。申請、授權及現行成員名單原子更新，同交易發出既有版本通知；申請不是下載權。旋轉／停止新加入／到期不撤回已加入成員；應使用現有成員權限管理撤回。發布更新、直接修改成員名單或刪除帳戶時令舊邀請失效；不得將撤權後舊碼變回新授權。已有檔案離線副本仍不能遙距刪除。
+- **正式配置尚缺**：要先取得正式 HTTPS 域名、可驗證的 Apple App Site Association；使用真正簽署的 App ID 將 `/m` 綁到 iOS App。Flutter `--dart-define=MALL_SHARE_LINK_HOST=<approved-host>` 與 iOS build setting `PATHGUIDE_SHARE_LINK_HOST` 必須一致。啟用 Associated Domains capability、對應簽署 profile、核對並選用 `Runner-Invitation.entitlements.template`；現有 Runner.entitlements 和私人 Profile 不變，預設未啟用 Associated Domains。現有 `MALL_SHARE_CLOUD_ENABLED` 仍預設關閉，未部署升級後端 App Check/Firestore。不得用示例網址冒充有效分享連結。未授權不部署、不裝機、不發真邀請。
+- **本地驗收界線**：Firebase loopback demo 模擬器，合成 Google/AppCheck 身份；實際 Flutter 材料畫面及合成可及模式；以 Swift 實際 SDK typecheck，macOS Foundation 接收及 CoreImage QR/Vision 解碼。不是 iPhone 真機掃碼／Universal Links、實際 Google 登入／App Check、VoiceOver 聽感、兩部 iPhone 及商場步行驗收。S7 全數待核實，S8 Android、S9 公開機構不在本次開發範圍。

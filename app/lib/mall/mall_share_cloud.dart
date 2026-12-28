@@ -10,6 +10,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 
 import 'mall_share_package.dart';
+import 'mall_share_invite.dart';
 
 class MallCloudShare {
   const MallCloudShare({
@@ -59,6 +60,63 @@ class MallCloudShare {
       recipientUids: List.unmodifiable(
         (value['recipientUids'] as List).cast<String>(),
       ),
+    );
+  }
+}
+
+class MallInvitePreview {
+  const MallInvitePreview(
+    this.share,
+    this.ownerLabel,
+    this.floorCount,
+    this.shopCount,
+    this.entranceCount,
+    this.shopNames,
+    this.state,
+    this.requiresApproval,
+  );
+  final MallCloudShare share;
+  final String ownerLabel, state;
+  final int floorCount, shopCount, entranceCount;
+  final List<String> shopNames;
+  final bool requiresApproval;
+}
+
+class MallInviteManagement {
+  const MallInviteManagement(
+    this.id,
+    this.open,
+    this.expiresAt,
+    this.maxApplicants,
+    this.requiresApproval,
+    this.applications,
+    this.allowedUid,
+  );
+  final String id;
+  final bool open, requiresApproval;
+  final DateTime? expiresAt;
+  final int maxApplicants;
+  final List<({String uid, String state})> applications;
+  final String? allowedUid;
+  static MallInviteManagement read(Map value) {
+    final id = value['inviteId'];
+    if (id is! String || !RegExp(r'^[a-f0-9]{32}$').hasMatch(id)) {
+      throw const FormatException('Invalid invite management');
+    }
+    return MallInviteManagement(
+      id,
+      value['open'] as bool,
+      value['expiresAt'] == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(value['expiresAt'] as int),
+      value['maxApplicants'] as int,
+      value['requiresApproval'] as bool,
+      List.unmodifiable(
+        (value['applications'] as List).cast<Map>().map(
+          (a) => (uid: a['uid'] as String, state: a['state'] as String),
+        ),
+      ),
+      value['allowedUid'] as String?,
     );
   }
 }
@@ -343,6 +401,118 @@ class MallShareCloud {
         'recipientUids': List<String>.of(recipientUids),
       }),
     );
+  }
+
+  Future<({MallInviteManagement management, String code})> createInvite(
+    MallCloudShare share, {
+    required int maxApplicants,
+    required int? expiresInHours,
+    required bool requiresApproval,
+    required String ownerLabel,
+    String? allowedUid,
+  }) async {
+    final who = _who();
+    if (share.ownerUid != who) throw StateError('Only the owner can invite');
+    final out = await _send(who, 'invite-create', {
+      'shareId': share.shareId,
+      'expectedRevision': share.revision,
+      'maxApplicants': maxApplicants,
+      'expiresInHours': expiresInHours,
+      'requiresApproval': requiresApproval,
+      'ownerLabel': ownerLabel.trim(),
+      'allowedUid': allowedUid,
+    });
+    final code = out['token'];
+    if (code is! String || !MallInviteLinkCodec.validCode(code)) {
+      throw const FormatException('Invalid invite response');
+    }
+    return (management: MallInviteManagement.read(out), code: code);
+  }
+
+  Future<MallInviteManagement?> manageInvite(MallCloudShare share) async {
+    final who = _who();
+    if (share.ownerUid != who) {
+      throw StateError('Only the owner can manage invitations');
+    }
+    final out = await _send(who, 'invite-manage', {'shareId': share.shareId});
+    return out['inviteId'] == null ? null : MallInviteManagement.read(out);
+  }
+
+  Future<void> closeInvite(MallCloudShare share, String id) async {
+    final who = _who();
+    if (share.ownerUid != who) {
+      throw StateError('Only the owner can close invitations');
+    }
+    await _send(who, 'invite-close', {
+      'shareId': share.shareId,
+      'inviteId': id,
+    });
+  }
+
+  Future<MallCloudShare> decideInvite(
+    MallCloudShare share,
+    String id,
+    String applicant, {
+    required bool allow,
+  }) async {
+    final who = _who();
+    if (share.ownerUid != who) {
+      throw StateError('Only the owner can approve invitations');
+    }
+    return MallCloudShare._read(
+      await _send(who, 'invite-decide', {
+        'shareId': share.shareId,
+        'inviteId': id,
+        'applicantUid': applicant,
+        'expectedRevision': share.revision,
+        'allow': allow,
+      }),
+    );
+  }
+
+  Future<MallInvitePreview> previewInvite(String code) async {
+    if (!MallInviteLinkCodec.validCode(code)) {
+      throw const FormatException('Invalid invitation');
+    }
+    final who = _who(),
+        out = await _send(who, 'invite-preview', {'token': code});
+    final share = MallCloudShare._read(out);
+    final counts = [out['floorCount'], out['shopCount'], out['entranceCount']];
+    final names = out['shopNames'], state = out['state'];
+    if (share.ownerUid == who ||
+        counts.any((c) => c is! int || c < 0 || c > 32768) ||
+        names is! List ||
+        names.length > 32 ||
+        names.any((n) => n is! String || n.length > 120) ||
+        !['available', 'pending', 'joined'].contains(state)) {
+      throw const FormatException('Invalid invitation preview');
+    }
+    return MallInvitePreview(
+      share,
+      out['ownerLabel'] as String,
+      counts[0] as int,
+      counts[1] as int,
+      counts[2] as int,
+      List.unmodifiable(names.cast<String>()),
+      state as String,
+      out['requiresApproval'] as bool,
+    );
+  }
+
+  Future<String> joinInvite(String code, MallInvitePreview preview) async {
+    if (!MallInviteLinkCodec.validCode(code)) {
+      throw const FormatException('Invalid invitation');
+    }
+    final result = await _send(_who(), 'invite-join', {
+      'token': code,
+      'version': preview.share.version,
+      'digest': preview.share.digest,
+    });
+    final state = result['state'];
+    if (state != 'pending' && state != 'joined') {
+      throw const FormatException('Invalid invitation result');
+    }
+    return state as String;
   }
 
   Future<Uint8List> download(MallCloudShare share) async {

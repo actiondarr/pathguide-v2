@@ -8,6 +8,8 @@ import '../settings/app_settings.dart';
 import 'mall_store.dart';
 import 'mall_share_cloud.dart';
 import 'mall_widgets.dart';
+import 'mall_share_invite.dart';
+import 'mall_share_invite_page.dart';
 
 /// Only grants access to a document that the user selected in the system picker.
 class MallPackageFiles {
@@ -31,6 +33,8 @@ class MallSharePage extends StatefulWidget {
     required this.canPublish,
     this.files = const MallPackageFiles(),
     this.cloud,
+    this.initialInvitation,
+    this.inviteCodec = MallInviteLinkCodec.configured,
   });
   final AppSettings settings;
   final MallStore store;
@@ -38,12 +42,25 @@ class MallSharePage extends StatefulWidget {
   final bool canPublish;
   final MallPackageFiles files;
   final MallShareCloud? cloud;
+  final String? initialInvitation;
+  final MallInviteLinkCodec inviteCodec;
 
   @override
   State<MallSharePage> createState() => _MallSharePageState();
 }
 
 class _MallSharePageState extends State<MallSharePage> {
+  @override
+  void initState() {
+    super.initState();
+    final initial = widget.initialInvitation;
+    if (initial != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _run(() => _receiveInvitation(initial));
+      });
+    }
+  }
+
   bool _busy = false;
   String? _message;
   String t(String zh, String en) => mallText(widget.settings, zh, en);
@@ -384,6 +401,192 @@ class _MallSharePageState extends State<MallSharePage> {
     ]);
   }
 
+  bool get _onlineAvailable =>
+      widget.cloud != null ||
+      const bool.fromEnvironment('MALL_SHARE_CLOUD_ENABLED');
+  Future<void> _openInviteOwner(MallCloudShare share) async {
+    if (!mounted) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => MallInviteOwnerPage(
+          settings: widget.settings,
+          cloud: _cloud,
+          share: share,
+          codec: widget.inviteCodec,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _receiveInvitation([String? initial]) async {
+    if (!_onlineAvailable || _cloud.currentUid == null) {
+      _message = t(
+        '網上邀請需要啟用服務同 Google 登入。請喺設定登入，再貼上邀請連結或邀請碼。',
+        'Online invitations need the enabled service and Google sign-in. Sign in in Settings, then paste the invitation link or code.',
+      );
+      return;
+    }
+    final uid = _cloud.currentUid!;
+    var input = initial ?? '';
+    if (initial == null) {
+      final result = await showDialog<String>(
+        context: context,
+        builder: (d) => AlertDialog(
+          scrollable: true,
+          title: Text(t('貼上邀請', 'Paste invitation')),
+          content: TextFormField(
+            initialValue: input,
+            autocorrect: false,
+            enableSuggestions: false,
+            maxLength: 400,
+            decoration: InputDecoration(
+              labelText: t('邀請連結或邀請碼', 'Invitation link or code'),
+            ),
+            onChanged: (v) => input = v,
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(d),
+              child: Text(t('取消', 'Cancel')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(d, input),
+              child: Text(t('核對邀請', 'Verify invitation')),
+            ),
+          ],
+        ),
+      );
+      if (result == null || !_sameAccount(uid)) return;
+      input = result;
+    }
+    String code;
+    try {
+      code = widget.inviteCodec.parse(input);
+    } on FormatException {
+      _message = t(
+        '唔係有效嘅 PathGuide 私人邀請。請核對連結或邀請碼。',
+        'This is not a valid PathGuide invitation. Check the link or code.',
+      );
+      return;
+    }
+    final preview = await _cloud.previewInvite(code);
+    if (!mounted || !_sameAccount(uid)) return;
+    final title = t(
+      '收到共享路網：${preview.share.label}',
+      'Received shared map: ${preview.share.label}',
+    );
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (d) => AlertDialog(
+        scrollable: true,
+        title: Text(title),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              t(
+                '分享者（自行填寫）：${preview.ownerLabel}',
+                'Sender (self-entered): ${preview.ownerLabel}',
+              ),
+            ),
+            Text(
+              t(
+                '分享者帳戶：${preview.share.ownerUid}',
+                'Sender account: ${preview.share.ownerUid}',
+              ),
+            ),
+            Text(
+              t(
+                '${preview.floorCount} 層 · ${preview.shopCount} 間店 · ${preview.entranceCount} 個已接駁入口',
+                '${preview.floorCount} floors · ${preview.shopCount} shops · ${preview.entranceCount} linked entrances',
+              ),
+            ),
+            if (preview.shopNames.isNotEmpty)
+              ExpansionTile(
+                title: Text(
+                  t('查看包含嘅目的地（最多32個）', 'View included destinations (up to 32)'),
+                ),
+                children: [
+                  for (final n in preview.shopNames) ListTile(title: Text(n)),
+                ],
+              ),
+            Text(
+              preview.state == 'joined'
+                  ? t(
+                      '你已經加入，可以下載路網。',
+                      'You already joined and may download the map.',
+                    )
+                  : preview.requiresApproval
+                  ? t(
+                      '需要分享者批准。批准前不能下載。',
+                      'The sender must approve you before you can download.',
+                    )
+                  : t(
+                      '加入後仍需下載及核對路網。',
+                      'After joining, download and verify the map.',
+                    ),
+            ),
+            Text(
+              t(
+                '加入或掃描 QR Code 唔代表你已經到達商場；唔會開始導航。',
+                'Joining or scanning a QR code does not confirm your location or start navigation.',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(d, false),
+            child: Text(t('取消', 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(d, true),
+            child: Text(
+              preview.state == 'joined'
+                  ? t('下載路網', 'Download map')
+                  : t('加入商場導航', 'Join Mall Navigation'),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !_sameAccount(uid)) return;
+    final state = await _cloud.joinInvite(code, preview);
+    if (!_sameAccount(uid)) return;
+    if (state == 'pending') {
+      _message = t(
+        '已提交申請。請等分享者批准，再到「組員共享」接收。',
+        'Application sent. Wait for approval, then receive the map via Group sharing.',
+      );
+      return;
+    }
+    // Resolve using the normal online list and package checks. The preview
+    // may not mint access or authorize a version that has since changed.
+    final all = await _cloud.listShares();
+    if (!_sameAccount(uid)) return;
+    final current = all
+        .where(
+          (s) =>
+              s.shareId == preview.share.shareId &&
+              s.ownerUid == preview.share.ownerUid,
+        )
+        .firstOrNull;
+    if (current == null ||
+        current.version != preview.share.version ||
+        current.digest != preview.share.digest) {
+      _message = t(
+        '路網或權限有變更。未有下載，請重新核對共享名單。',
+        'Map or access changed. Nothing downloaded. Recheck the sharing list.',
+      );
+      return;
+    }
+    final bytes = await _cloud.download(current);
+    if (!_sameAccount(uid)) return;
+    await _review(bytes, accountUid: uid, cloudShare: current);
+  }
+
   Future<void> _openCloud() async {
     if (widget.cloud == null &&
         !const bool.fromEnvironment('MALL_SHARE_CLOUD_ENABLED')) {
@@ -403,6 +606,12 @@ class _MallSharePageState extends State<MallSharePage> {
     }
     final act = await _select(t('組員共享', 'Group sharing'), [
       (label: t('接收組員分享嘅路網', 'Receive a shared map'), value: 'receive'),
+      (label: t('貼上私人邀請', 'Paste private invitation'), value: 'invite'),
+      if (widget.canPublish)
+        (
+          label: t('建立路網私人邀請', 'Create a map invitation'),
+          value: 'invite-publish',
+        ),
       (label: t('查看我嘅收件編號', 'Show my recipient ID'), value: 'id'),
       if (widget.canPublish)
         (label: t('分享新路網俾組員', 'Share a new map'), value: 'publish'),
@@ -410,6 +619,14 @@ class _MallSharePageState extends State<MallSharePage> {
         (label: t('管理已分享嘅路網', 'Manage maps I shared'), value: 'manage'),
     ]);
     if (!_sameAccount(uid)) return;
+    if (act == 'invite') {
+      await _receiveInvitation();
+      return;
+    }
+    if (act == 'invite-publish') {
+      await _publish(uid, inviteOnly: true);
+      return;
+    }
     if (act == 'id') {
       if (!mounted) return;
       await showDialog<void>(
@@ -454,10 +671,15 @@ class _MallSharePageState extends State<MallSharePage> {
     }
     final operation = await _select(_version(share), [
       (label: t('上載已修改版本', 'Publish an updated version'), value: 'update'),
+      (label: t('管理私人邀請', 'Manage private invitations'), value: 'invite'),
       (label: t('更改可下載嘅組員', 'Change who can download'), value: 'change'),
       (label: t('停止所有組員下載', 'Stop all member downloads'), value: 'revoke'),
     ]);
     if (!_sameAccount(uid)) return;
+    if (operation == 'invite') {
+      await _openInviteOwner(share);
+      return;
+    }
     if (operation == 'update') {
       await _publish(uid, previous: share);
       return;
@@ -492,18 +714,24 @@ class _MallSharePageState extends State<MallSharePage> {
     }
   }
 
-  Future<void> _publish(String uid, {MallCloudShare? previous}) async {
+  Future<void> _publish(
+    String uid, {
+    MallCloudShare? previous,
+    bool inviteOnly = false,
+  }) async {
     final entry = await _choose();
     if (entry == null || !_sameAccount(uid)) return;
-    final ids = previous != null && previous.recipientUids.isNotEmpty
+    final ids = inviteOnly
+        ? <String>[]
+        : previous != null
         ? previous.recipientUids
         : await _recipientIds(uid, const []);
     if (ids == null || !_sameAccount(uid)) return;
     if (!await _confirm(
       t('分享「${entry.name}」？', 'Share “${entry.name}”?'),
       t(
-            '只准以下組員下載：\n${ids.join('\n')}\n',
-            'Only these members may download:\n${ids.join('\n')}\n',
+            '只准以下組員下載：\n${ids.isEmpty ? '暫無組員' : ids.join('\n')}\n',
+            'Only these members may download:\n${ids.isEmpty ? 'No members yet' : ids.join('\n')}\n',
           ) +
           t(
             '會上載商場地標相片、店名及已錄入口位置，唔會上載帳戶設定。取消授權會阻止之後下載及開啟受控路網，但唔會遙距刪除對方已存嘅資料。',
@@ -545,6 +773,10 @@ class _MallSharePageState extends State<MallSharePage> {
       previous: previous,
     );
     if (_sameAccount(uid)) {
+      if (inviteOnly) {
+        await _openInviteOwner(result);
+        return;
+      }
       _message = t(
         '已與指定組員分享「${result.label}」，版本 ${result.version}。',
         'Shared “${result.label}”, version ${result.version}, with the selected recipients.',
@@ -590,6 +822,11 @@ class _MallSharePageState extends State<MallSharePage> {
               onPressed: _busy ? null : () => _run(_openCloud),
               icon: const Icon(Icons.group_outlined),
               label: Text(t('組員共享', 'Group sharing')),
+            ),
+            OutlinedButton.icon(
+              onPressed: _busy ? null : () => _run(_receiveInvitation),
+              icon: const Icon(Icons.link),
+              label: Text(t('貼上邀請連結或邀請碼', 'Paste invitation link or code')),
             ),
             if (_busy)
               Semantics(

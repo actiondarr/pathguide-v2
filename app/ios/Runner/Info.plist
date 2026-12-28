@@ -44,6 +44,10 @@
 	<string>按下語音提問、語音搜尋或開始錄音備註後使用咪高峰。路標錄音隨路線加密保存在此手機。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>物件提問只用裝置端粵語辨識。菜式或目的地會轉成搜尋文字。優先使用裝置端辨識；需要 Apple 線上語音服務時會先詢問。</string>
+	<key>PathGuideShareLinkHost</key>
+	<string>$(PATHGUIDE_SHARE_LINK_HOST)</string>
+	<key>FlutterDeepLinkingEnabled</key>
+	<false/>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
