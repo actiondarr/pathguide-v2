@@ -127,6 +127,55 @@ class _MallHistoryPanelState extends State<MallHistoryPanel> {
     }
   }
 
+  List<String> _impact(MallHistoricalMap target) {
+    final current = widget.current.map, projected = _restoredMap(target.map);
+    final result = <String>[];
+    for (final shop in current.shops.values) {
+      final next = projected.shops[shop.id];
+      if (next == null) {
+        result.add(
+          t('店舖不再出現：${shop.name}', 'Shop no longer listed: ${shop.name}'),
+        );
+        continue;
+      }
+      for (final door in shop.entrances.keys.where(
+        (id) => !next.entrances.containsKey(id),
+      )) {
+        result.add(
+          t(
+            '不再使用嘅店門：${shop.name} · ${current.anchorNode(door)!.name}',
+            'Door no longer selected: ${shop.name} · ${current.anchorNode(door)!.name}',
+          ),
+        );
+      }
+    }
+    for (final entry in current.lifts.entries) {
+      final lift = entry.value;
+      if (lift.exitId != null &&
+          projected.lifts[entry.key]?.exitId != lift.exitId) {
+        result.add(
+          t(
+            '升降機接續會改變：${lift.group}',
+            'Changed paired lift connection: ${lift.group}',
+          ),
+        );
+      }
+    }
+    final removed = current.segments.keys
+        .where((id) => !projected.segments.containsKey(id))
+        .length;
+    final retained = current.segments.values
+        .where((s) => s.blocked && projected.segments[s.id]?.blocked == true)
+        .length;
+    result.add(
+      t(
+        '不再使用嘅原有路段：$removed。保留嘅封路：$retained。',
+        'Previous passages no longer used: $removed. Retained closures: $retained.',
+      ),
+    );
+    return result;
+  }
+
   Future<void> _restore(MallHistoricalMap target) async {
     if (_busy ||
         _uncertain ||
@@ -147,11 +196,18 @@ class _MallHistoryPanelState extends State<MallHistoryPanel> {
             t('回退到版本 ${target.version}？', 'Restore version ${target.version}?'),
           ),
           scrollable: true,
-          content: Text(
-            t(
-              '版本 ${current.version} 同所有原有記錄會保留。現時封閉嘅路段唔會重新開放。依舊路網開嘅未發布草稿將不能直接續錄。原草稿及相片會保留，可留作唯讀核對副本，再從目前路網重新錄。舊記錄須現場核對。',
-              'Version ${current.version} and all original recordings will remain. Currently closed passages will not reopen. Unpublished drafts based on the current revision cannot resume after a restore. Keep the original photos and draft as a review copy, then record against the selected map. Verify the old recording on site.',
-            ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final line in _impact(target)) Text(line),
+              Text(
+                t(
+                  '版本 ${current.version} 同所有原有記錄會保留。現時封閉嘅路段唔會重新開放。依舊路網開嘅未發布草稿將不能直接續錄。原草稿及相片會保留，可留作唯讀核對副本，再從目前路網重新錄。舊記錄須現場核對。',
+                  'Version ${current.version} and all original recordings will remain. Currently closed passages will not reopen. Unpublished drafts based on the current revision cannot resume after a restore. Keep the original photos and draft as a review copy, then record against the selected map. Verify the old recording on site.',
+                ),
+              ),
+            ],
           ),
           actions: [
             TextButton(
@@ -308,6 +364,15 @@ class _MallHistoryPanelState extends State<MallHistoryPanel> {
                 ),
             ],
             if (selected != null) ...[
+              if (selected.latestPhotoAt case final time?)
+                Text(
+                  t(
+                    '最近參照相片記錄時間：${time.toLocal()}（並非版本發布日期）',
+                    'Latest reference photo: ${time.toLocal()} (not a publication date)',
+                  ),
+                ),
+              if (selected.latestPhotoAt == null)
+                Text(t('舊版本未有可核實嘅日期。', 'No verified date for this version.')),
               Text(
                 t(
                   '已查看版本 ${selected.version}。若回退，現時封閉路段仍然保留。',

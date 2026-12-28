@@ -160,7 +160,7 @@ void main() {
         await h.wait(find.text('到達已錄位置後繼續'));
         expect(h.leases, 1);
         await h.press('到達已錄位置後繼續');
-        await h.wait(find.text('揀你而家所在嘅已錄位置'));
+        await h.wait(find.text('揀要返回嘅已錄位置'));
         expect(page().recording.incomingId, isNull);
         expect(find.textContaining('選擇位置唔會自動定位'), findsOneWidget);
         // The companion deliberately taps the known approach only after physically
@@ -171,6 +171,8 @@ void main() {
         expect(page().recording.incomingId, isNull);
         await h.press('到達已錄位置後繼續');
         await h.press('KFC 分叉，由萬寧行過嚟嘅方向');
+        await h.press('我已到達，開始核對');
+        await h.press('位置及面向相同，繼續');
         await h.wait(find.text('左轉'));
         expect(page().recording.incomingId, seed.corridor.id);
         await h.press('左轉');
@@ -187,6 +189,8 @@ void main() {
         // Continue from actual arrived facing (not an inferred reverse) and
         // record a new directed passage to the actual unpaired waiting point.
         await h.press('由目前位置繼續錄路');
+        expect(page().recording.direction, isNull);
+        await h.press('仍在店門，面向不變');
         await h.press('直行');
         await h.press('拍攝到達前嘅畫面');
         await h.fork('新候梯');

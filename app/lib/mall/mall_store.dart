@@ -11,10 +11,16 @@ import 'mall_recording.dart';
 /// A verified historical recording, deliberately not a MallSavedMap.
 /// It cannot be supplied as today's navigation map.
 class MallHistoricalMap {
-  MallHistoricalMap._(this.map, this.version, Iterable<String> retired,this.doorHistoryIncomplete)
-      : retiredDoorConflicts = Set.unmodifiable(retired);
+  MallHistoricalMap._(
+    this.map,
+    this.version,
+    Iterable<String> retired,
+    this.doorHistoryIncomplete,
+    this.latestPhotoAt,
+  ) : retiredDoorConflicts = Set.unmodifiable(retired);
   final Set<String> retiredDoorConflicts;
   final bool doorHistoryIncomplete;
+  final DateTime? latestPhotoAt; // Not a version publication timestamp.
   final MallMap map;
   final int version;
 
@@ -27,6 +33,7 @@ class MallHistoricalMap {
 class MallRollbackRetiredDoorConflict extends MallRollbackClosureConflict {
   const MallRollbackRetiredDoorConflict();
 }
+
 class MallRollbackClosureConflict extends RouteStoreFailure {
   const MallRollbackClosureConflict() : super(RouteProblem.conflict);
 }
@@ -134,10 +141,25 @@ class MallStore {
     if (!snapshot.published || !snapshot.document.compatible || map == null) {
       throw const RouteStoreFailure(RouteProblem.incompatible);
     }
-    final doors=await _store.inspectMallDoorRestore(
-      map.id,version,expectedRevision:current.revision,expectedActiveVersion:current.version,
+    final doors = await _store.inspectMallDoorRestore(
+      map.id,
+      version,
+      expectedRevision: current.revision,
+      expectedActiveVersion: current.version,
     );
-    return MallHistoricalMap._(map,snapshot.version,doors.retired,doors.missingHistory);
+    final times =
+        snapshot.document.views
+            .map((v) => DateTime.tryParse(v.savedAtUtc))
+            .nonNulls
+            .toList()
+          ..sort();
+    return MallHistoricalMap._(
+      map,
+      snapshot.version,
+      doors.retired,
+      doors.missingHistory,
+      times.lastOrNull,
+    );
   }
 
   /// A restore selects an existing authenticated recording; it never creates
@@ -151,7 +173,9 @@ class MallStore {
       throw const RouteStoreFailure(RouteProblem.conflict);
     }
     final target = await readHistorical(latest, version);
-    if(target.doorHistoryIncomplete) throw const RouteStoreFailure(RouteProblem.conflict);
+    if (target.doorHistoryIncomplete) {
+      throw const RouteStoreFailure(RouteProblem.conflict);
+    }
     if (target.retiredDoorConflicts.isNotEmpty) {
       throw const MallRollbackRetiredDoorConflict();
     }

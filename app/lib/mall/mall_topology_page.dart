@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../settings/app_settings.dart';
 import '../route_memory/route_repair_analysis.dart';
 import 'mall_map.dart';
+import 'mall_destination_review.dart';
 import 'mall_repair_review.dart';
 import 'mall_widgets.dart';
 
@@ -21,13 +22,19 @@ class MallTopologyPage extends StatelessWidget {
     this.beforeMap,
     this.onRepairTarget,
     this.historicalVersion,
+    this.verifiedViewIds,
+    this.version,
+    this.revision,
+    this.snapshotInvalidated,
   }) : assert(unsaved || !canSave);
 
   final MallMap map;
   final AppSettings settings;
   final bool unsaved;
   final MallMap? beforeMap;
-  final int? historicalVersion;
+  final int? historicalVersion, version, revision;
+  final Set<String>? verifiedViewIds;
+  final Stream<void>? snapshotInvalidated;
   final Future<void> Function(RouteRepairItem)? onRepairTarget;
 
   /// The recording owner may offer a save request from an unsaved, fully
@@ -263,6 +270,15 @@ class MallTopologyPage extends StatelessWidget {
               style: Theme.of(context).textTheme.headlineSmall,
             ),
           ),
+          if (historicalVersion == null)
+            _CurrentReview(
+              map: map,
+              settings: settings,
+              verifiedViewIds: verifiedViewIds,
+              version: version,
+              revision: revision,
+              invalidations: snapshotInvalidated,
+            ),
           if (historicalVersion != null)
             Semantics(
               header: true,
@@ -342,6 +358,41 @@ class MallTopologyPage extends StatelessWidget {
         ],
       ),
     ),
+  );
+}
+
+class _CurrentReview extends StatelessWidget {
+  const _CurrentReview({
+    required this.map,
+    required this.settings,
+    required this.verifiedViewIds,
+    required this.version,
+    required this.revision,
+    required this.invalidations,
+  });
+  final MallMap map;
+  final AppSettings settings;
+  final Set<String>? verifiedViewIds;
+  final int? version, revision;
+  final Stream<void>? invalidations;
+  @override
+  Widget build(BuildContext context) => StreamBuilder<bool>(
+    stream: invalidations?.map((_) => true),
+    builder: (context, snapshot) => snapshot.data == true || snapshot.hasError
+        ? Text(
+            mallText(
+              settings,
+              '路網已改動，請返回並重新開啟路網再檢查。',
+              'Map changed. Reopen the map to review the latest recording.',
+            ),
+          )
+        : MallDestinationReviewPanel(
+            map: map,
+            settings: settings,
+            version: version,
+            revision: revision,
+            verifiedViewIds: verifiedViewIds,
+          ),
   );
 }
 

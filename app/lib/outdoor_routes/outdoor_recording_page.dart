@@ -16,6 +16,8 @@ import 'outdoor_recording_map.dart';
 import '../ui/screen_reader.dart';
 import 'outdoor_route_page_state.dart';
 import 'outdoor_route_overview.dart';
+import 'outdoor_route_list.dart';
+import 'outdoor_gap_repair.dart';
 import 'outdoor_route_store.dart';
 import 'outdoor_track.dart';
 
@@ -156,6 +158,8 @@ class _OutdoorRecordingPageState
 
   final _name = TextEditingController();
   final _nameFieldKey = GlobalKey();
+  final _overviewKey = GlobalKey();
+  OutdoorReviewSection? _afterSave;
   final _nameFocus = FocusNode();
   String? _nameError;
   String? _markMessage;
@@ -223,8 +227,12 @@ class _OutdoorRecordingPageState
       'Exit photo retained. Stand still at the actual exit for two precise fixes; until verified the gap remains.',
     ),
     OutdoorRecordingState.weak => tr(
-      'GPS 定位不足。已保留可信位置，等緊定位恢復。',
-      'GPS is too weak. The last reliable position was kept. Waiting for a new fix.',
+      _recorder.pointCount == 0
+          ? 'GPS 定位不足，未錄到路段。請喺開揚位置稍等。'
+          : 'GPS 定位不足。已保留之前錄低嘅路段。等定位恢復，呢段可能要補錄。',
+      _recorder.pointCount == 0
+          ? 'GPS is too weak. No section recorded yet. Wait in an open area.'
+          : 'GPS is too weak. Recorded sections are kept. Wait for a new fix; this part may need recording again.',
     ),
     OutdoorRecordingState.permission when _recorder.canCheckPause => tr(
       '仍然暫停。請喺系統設定開啟精確定位，再按「原地繼續」。亦可結束並保存之前路段。',
@@ -538,6 +546,44 @@ class _OutdoorRecordingPageState
               '已保存草稿「${saved.displayName}」。',
               'Saved draft "${saved.displayName}".',
             );
+      final section = _afterSave;
+      if (section != null) {
+        // The save has a verified receipt. Review failures must never be
+        // reported as save failures or cause this recording to be saved again.
+        try {
+          await Navigator.of(context).push<void>(
+            MaterialPageRoute(
+              builder: (_) => Scaffold(
+                appBar: AppBar(title: Text(tr('已儲存路線', 'Saved route'))),
+                body: SafeArea(
+                  child: OutdoorRouteList(
+                    settings: settings,
+                    openStore: () async => store,
+                    savedReview: (
+                      id: saved.document.id,
+                      version: saved.version,
+                      manifest: saved.manifestSha,
+                      section: section,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        } catch (_) {
+          if (mounted) {
+            Navigator.pop(
+              context,
+              tr(
+                '路線已儲存，未能開啟覆核。請喺熟悉路線重開。',
+                'Route saved. Review could not open. Reopen it in Familiar Routes.',
+              ),
+            );
+          }
+          return;
+        }
+        if (!mounted) return;
+      }
       Navigator.pop(context, message);
     } catch (error) {
       if (!mounted) return;
@@ -655,6 +701,14 @@ class _OutdoorRecordingPageState
       points,
       marks,
     ];
+    final gap = _recorder.hasGap
+        ? tr('有缺口', 'Gap recorded')
+        : _recorder.pointCount == 0
+        ? tr('未有軌跡', 'No track yet')
+        : _recorder.state == OutdoorRecordingState.weak
+        ? tr('接續待核對', 'Continuity pending')
+        : tr('未記錄到缺口', 'No break recorded');
+    summary.add(gap);
     final metrics = [
       (tr('距離', 'Distance'), distance),
       (tr('時間', 'Time'), elapsed),
@@ -744,7 +798,7 @@ class _OutdoorRecordingPageState
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    '$points   ·   $marks',
+                    '$points   ·   $marks   ·   $gap',
                     style: const TextStyle(
                       color: AppColors.textMuted,
                       fontSize: 13,
@@ -1067,6 +1121,126 @@ class _OutdoorRecordingPageState
     );
   }
 
+  Widget _finishActions(OutdoorTrack track) {
+    final en = english;
+    final section = _afterSave;
+    final canChange = !_saving && _saveError == null;
+    String endpoint(bool first) {
+      if (track.originalSegmentCount == 0) {
+        return tr('未錄到位置', 'No recorded point');
+      }
+      final index = first ? 0 : track.originalSegmentCount - 1;
+      final segment = track.segments[index];
+      if (segment.isEmpty) return tr('未錄到位置', 'No recorded point');
+      final point = first ? 0 : segment.length - 1;
+      final atPoint = track.marks.where(
+        (m) =>
+            m.segment == index &&
+            m.pointIndex == point &&
+            m.point.coordinate.distanceTo(segment[point].coordinate) <=
+                outdoorStartNoteRadius,
+      );
+      final note = atPoint
+          .where((m) => m.text?.trim().isNotEmpty == true)
+          .firstOrNull;
+      if (note != null) {
+        return tr('已錄備註：${note.text}', 'Recorded note: ${note.text}');
+      }
+      final kind = atPoint
+          .where(
+            (m) =>
+                m.kind != OutdoorMarkKind.audio &&
+                m.kind != OutdoorMarkKind.text,
+          )
+          .firstOrNull
+          ?.kind;
+      return kind == null
+          ? tr('未有地標名稱', 'No landmark name recorded')
+          : tr('已錄路標：${kind.zh}', 'Recorded landmark: ${kind.en}');
+    }
+
+    final repairable = List.generate(
+      track.originalSegmentCount > 1 ? track.originalSegmentCount - 1 : 0,
+      (i) => i,
+    ).any((i) => OutdoorGapRepairSession.canRepair(track, i));
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(tr('起點：${endpoint(true)}', 'Start: ${endpoint(true)}')),
+        Text(
+          tr(
+            '最後已錄點：${endpoint(false)}',
+            'Last recorded point: ${endpoint(false)}',
+          ),
+        ),
+        Text(
+          tr(
+            '已錄距離：${outdoorDistanceLabel(track.distance, en)}；路標：${track.marks.length} 個。',
+            'Recorded distance: ${outdoorDistanceLabel(track.distance, en)}; landmarks: ${track.marks.length}.',
+          ),
+        ),
+        if (track.hasGap)
+          Text(
+            tr(
+              '有未連續錄製嘅位置；最後已錄點唔代表已到目的地。',
+              'Recording was interrupted. The last recorded point does not confirm arrival.',
+            ),
+          ),
+        OutlinedButton(
+          onPressed: _saving
+              ? null
+              : () {
+                  final target = _overviewKey.currentContext;
+                  if (target != null) {
+                    unawaited(Scrollable.ensureVisible(target, alignment: 0));
+                  }
+                },
+          child: Text(tr('查看路線圖', 'View recorded route')),
+        ),
+        if (repairable)
+          OutlinedButton(
+            key: const ValueKey('g73-review-repair'),
+            onPressed: canChange
+                ? () => setState(() => _afterSave = OutdoorReviewSection.repair)
+                : null,
+            child: Text(tr('補錄缺少路段', 'Record a missing section')),
+          ),
+        if (track.replayable)
+          OutlinedButton(
+            key: const ValueKey('g73-review-return'),
+            onPressed: canChange
+                ? () => setState(
+                    () => _afterSave = OutdoorReviewSection.returnCheck,
+                  )
+                : null,
+            child: Text(tr('檢查回程', 'Check return journey')),
+          ),
+        if (section != null) ...[
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              section == OutdoorReviewSection.repair
+                  ? tr(
+                      '未開始補錄。儲存後揀缺口，再到現場核對兩端。',
+                      'Repair has not started. Save, choose the gap, then check both ends on site.',
+                    )
+                  : tr(
+                      '未核對回程。儲存後可逐段檢查；唔會自動倒轉去程。',
+                      'The return is not verified. Save to review each section. The outbound journey is not automatically reversed.',
+                    ),
+            ),
+          ),
+          TextButton(
+            onPressed: canChange
+                ? () => setState(() => _afterSave = null)
+                : null,
+            child: Text(tr('只儲存，唔做下一步', 'Save only instead')),
+          ),
+        ],
+      ],
+    );
+  }
+
   Widget _recordingBody() => LayoutBuilder(
     builder: (context, size) {
       final wide = size.maxWidth > size.maxHeight && size.maxWidth >= 640;
@@ -1150,6 +1324,10 @@ class _OutdoorRecordingPageState
                               ),
                             ),
                           const SizedBox(height: 12),
+                          // On narrow/large-text screens preserve the immediate
+                          // name field and save controls. The route details
+                          // and optional follow-up actions remain scrollable.
+                          if (!_compactMarks) _finishActions(_track!),
                           TextField(
                             key: _nameFieldKey,
                             controller: _name,
@@ -1177,8 +1355,12 @@ class _OutdoorRecordingPageState
                                     'Review the route and save a new version. Original recording retained.',
                                   )
                                 : tr(
-                                    '輸入名稱，檢查下方路線，再撳「儲存路線」。',
-                                    'Enter a name and review the route below before saving.',
+                                    _compactMarks
+                                        ? '輸入名稱，檢查下方路線。可直接儲存，或者喺路線資料下方揀補錄、回程核對。'
+                                        : '輸入名稱，檢查下方路線，再撳「儲存路線」。',
+                                    _compactMarks
+                                        ? 'Enter a name and review the route below. Save directly, or choose a recording repair or return check below the route details.'
+                                        : 'Enter a name and review the route below before saving.',
                                   ),
                           ),
                           if (widget.resumeDraft != null &&
@@ -1207,6 +1389,7 @@ class _OutdoorRecordingPageState
                             ),
                           const SizedBox(height: 12),
                           OutdoorRouteOverview(
+                            key: _overviewKey,
                             track: _track!,
                             english: english,
                             onManualConnectionChanged:
@@ -1214,6 +1397,8 @@ class _OutdoorRecordingPageState
                                 ? null
                                 : (updated) => setState(() => _track = updated),
                           ),
+                          const SizedBox(height: 12),
+                          if (_compactMarks) _finishActions(_track!),
                         ],
                       ),
                     ),
@@ -1249,12 +1434,23 @@ class _OutdoorRecordingPageState
                           Text(_saveError!)
                               .withLiveStatus(context.needsLiveRegion),
                         FilledButton(
+                          key: const ValueKey('g73-record-save'),
                           onPressed: _saving ? null : _save,
                           child: Text(
                             _saving
                                 ? tr('儲存中', 'Saving')
                                 : _saveError == null
-                                ? tr('儲存路線', 'Save route')
+                                ? switch (_afterSave) {
+                                    OutdoorReviewSection.repair => tr(
+                                      '儲存並選擇缺口',
+                                      'Save and choose gap',
+                                    ),
+                                    OutdoorReviewSection.returnCheck => tr(
+                                      '儲存並檢查回程',
+                                      'Save and check return',
+                                    ),
+                                    null => tr('儲存路線', 'Save route'),
+                                  }
                                 : tr('重試儲存', 'Retry save'),
                           ),
                         ),

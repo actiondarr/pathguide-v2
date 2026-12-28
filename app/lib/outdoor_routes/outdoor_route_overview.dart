@@ -52,7 +52,7 @@ class OutdoorRouteOverview extends StatelessWidget {
         Semantics(
           header: true,
           child: Text(
-            tr('完整錄製軌跡', 'Full recorded track'),
+            tr('實錄軌跡預覽', 'Recorded track preview'),
             style: Theme.of(context).textTheme.titleMedium,
           ),
         ),
@@ -435,6 +435,8 @@ class OutdoorRouteOverview extends StatelessWidget {
   );
 }
 
+enum OutdoorReviewSection { repair, returnCheck }
+
 class OutdoorRoutePreviewPage extends StatefulWidget {
   const OutdoorRoutePreviewPage({
     super.key,
@@ -442,6 +444,7 @@ class OutdoorRoutePreviewPage extends StatefulWidget {
     required this.track,
     required this.english,
     this.onRepairGap,
+    this.initialSection,
     this.reverseVerifiedSegments = const {},
     this.onVerifyReverse,
     this.onSaveManualConnections,
@@ -452,6 +455,7 @@ class OutdoorRoutePreviewPage extends StatefulWidget {
   final String name;
   final OutdoorTrack track;
   final bool english;
+  final OutdoorReviewSection? initialSection;
   final Future<void> Function(int leftOriginalSegment)? onRepairGap;
   final Set<int> reverseVerifiedSegments;
   final Future<Set<int>> Function(Set<int>)? onVerifyReverse;
@@ -564,6 +568,12 @@ class _OutdoorRoutePreviewPageState extends State<OutdoorRoutePreviewPage> {
         Semantics(header: true, child: Text(tr('錄路檢查', 'Recording check'))),
         Text(
           tr(
+            '以下係已錄資料預覽，唔係即時導航，亦唔代表已完成實地試行。',
+            'Preview of recorded evidence, not live directions or a field test.',
+          ),
+        ),
+        Text(
+          tr(
             '去程：${report.forwardSections.length} 段有錄路證據；回程：${report.returnSections.length} 段已核對。',
             'Outbound: ${report.forwardSections.length} recorded sections; return: ${report.returnSections.length} verified sections.',
           ),
@@ -602,6 +612,15 @@ class _OutdoorRoutePreviewPageState extends State<OutdoorRoutePreviewPage> {
           ),
       ],
     );
+  }
+
+  List<Widget> _orderForReview(List<Widget> widgets) {
+    final focus = widget.initialSection;
+    if (focus != null) {
+      final i = widgets.indexWhere((w) => w.key == ValueKey(focus));
+      if (i > 1) widgets.insert(1, widgets.removeAt(i));
+    }
+    return widgets;
   }
 
   @override
@@ -644,7 +663,7 @@ class _OutdoorRoutePreviewPageState extends State<OutdoorRoutePreviewPage> {
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.all(20),
-          children: [
+          children: _orderForReview([
             Text(name, style: Theme.of(context).textTheme.titleLarge),
             const SizedBox(height: 8),
             Text(outdoorTrackLabel(track, english)),
@@ -720,6 +739,9 @@ class _OutdoorRoutePreviewPageState extends State<OutdoorRoutePreviewPage> {
                 track.replayable &&
                 !_savingManual)
               _ReverseApprovalPanel(
+                key: const ValueKey(OutdoorReviewSection.returnCheck),
+                initiallyExpanded:
+                    widget.initialSection == OutdoorReviewSection.returnCheck,
                 track: widget.track,
                 english: english,
                 initial: _verifiedReverse,
@@ -744,6 +766,9 @@ class _OutdoorRoutePreviewPageState extends State<OutdoorRoutePreviewPage> {
             if (widget.onRepairGap != null &&
                 (_repairReport.items.isNotEmpty || _repairTargets().isNotEmpty))
               ExpansionTile(
+                key: const ValueKey(OutdoorReviewSection.repair),
+                initiallyExpanded:
+                    widget.initialSection == OutdoorReviewSection.repair,
                 tilePadding: EdgeInsets.zero,
                 title: Text(
                   english ? 'Optional targeted repair' : '補錄指定缺口（自選）',
@@ -794,7 +819,7 @@ class _OutdoorRoutePreviewPageState extends State<OutdoorRoutePreviewPage> {
                     ),
                 ],
               ),
-          ],
+          ]),
         ),
       ),
     ),
@@ -1349,6 +1374,8 @@ class _TrackPainter extends CustomPainter {
 /// invents a route or treats a checked box as fresh localization.
 class _ReverseApprovalPanel extends StatefulWidget {
   const _ReverseApprovalPanel({
+    super.key,
+    this.initiallyExpanded = false,
     required this.track,
     required this.english,
     required this.initial,
@@ -1357,6 +1384,7 @@ class _ReverseApprovalPanel extends StatefulWidget {
 
   final OutdoorTrack track;
   final bool english;
+  final bool initiallyExpanded;
   final Set<int> initial;
   final Future<Set<int>> Function(Set<int>) save;
 
@@ -1439,6 +1467,7 @@ class _ReverseApprovalPanelState extends State<_ReverseApprovalPanel> {
 
   @override
   Widget build(BuildContext context) => ExpansionTile(
+    initiallyExpanded: widget.initiallyExpanded,
     tilePadding: EdgeInsets.zero,
     title: Text(t('同行者核對回程', 'Companion return verification')),
     subtitle: Text(

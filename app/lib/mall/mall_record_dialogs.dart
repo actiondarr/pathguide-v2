@@ -75,15 +75,20 @@ class MallPointDialog extends StatefulWidget {
     required this.photoLabels,
     required this.nearbySignLabels,
     this.guidedDoorSide = false,
+    this.confirmDoorOnSide = false,
     this.doorsToReview,
     this.liftExit,
     this.previousWords,
+    this.fallbackName,
+    this.suggestFirstLabel = false,
   }) : assert(liftExit == null || kind == MallPointKind.start);
   final AppSettings settings;
   final MallPointKind kind;
-  final bool guidedDoorSide;
+  final bool guidedDoorSide, confirmDoorOnSide;
   final Map<String, String> Function(String shop, String? node)? doorsToReview;
   final MallPointWords? previousWords;
+  final String? fallbackName;
+  final bool suggestFirstLabel;
   final MallLiftExitEvidence? liftExit;
   final List<MallNode> nodes;
   final List<MallShop> shops;
@@ -102,11 +107,18 @@ class _MallPointDialogState extends State<MallPointDialog> {
   // actual pairing still requires the fresh photo and fixed sign below.
   String? _suggestName() {
     final exit = widget.liftExit;
-    if (exit == null) return widget.photoLabels.firstOrNull;
+    if (exit == null) {
+      final labels = widget.photoLabels.where(MallMap.validLabel).toSet();
+      if (labels.length == 1) return labels.single;
+      // Manual recording retains its editable OCR suggestion. Guided
+      // recording requires a unique label, never a guessed destination.
+      if (widget.suggestFirstLabel && labels.isNotEmpty) return labels.first;
+      return widget.kind == MallPointKind.door ? null : widget.fallbackName;
+    }
     final names = widget.photoLabels.where(
       (s) => !MallFloorEvidence.sameFloorLabel(exit.floorLabel, s),
     );
-    return names.length == 1 ? names.single : null;
+    return names.length == 1 ? names.single : widget.fallbackName;
   }
 
   late final _detail = TextEditingController(
@@ -156,10 +168,12 @@ class _MallPointDialogState extends State<MallPointDialog> {
         : null,
   );
 
+  bool _submitted = false;
   void _submit() {
-    if (!_form.currentState!.validate()) return;
+    if (_submitted || !_form.currentState!.validate()) return;
     final name = _name.text.trim();
     if (!_liftReady) return;
+    _submitted = true;
     final MallPointEntry entry = (
       name: name,
       facing: _facing,
@@ -201,7 +215,14 @@ class _MallPointDialogState extends State<MallPointDialog> {
     builder: (field) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(t('入口位於行走方向嘅邊一側', 'Entrance side as you approached')),
+        Text(
+          widget.confirmDoorOnSide
+              ? t(
+                  '請核對以上店名同資料。揀實際店門喺邊一側，就會確認記低呢個目的地。',
+                  'Check the shop name and details above. Choose the actual entrance side to confirm and record this destination.',
+                )
+              : t('入口位於行走方向嘅邊一側', 'Entrance side as you approached'),
+        ),
         const SizedBox(height: 8),
         for (final side in MallSide.values)
           Semantics(
@@ -216,12 +237,22 @@ class _MallPointDialogState extends State<MallPointDialog> {
               onPressed: () {
                 field.didChange(side);
                 setState(() => _side = side);
+                if (widget.confirmDoorOnSide) _submit();
               },
               child: Text(
-                mallSide(widget.settings, side),
+                widget.confirmDoorOnSide
+                    ? t(
+                        '確認：${mallSide(widget.settings, side)}',
+                        'Confirm: ${mallSide(widget.settings, side)}',
+                      )
+                    : mallSide(widget.settings, side),
                 semanticsLabel: t(
-                  '入口：${mallSide(widget.settings, side)}',
-                  'Entrance: ${mallSide(widget.settings, side)}',
+                  widget.confirmDoorOnSide
+                      ? '確認目的地，入口：${mallSide(widget.settings, side)}'
+                      : '入口：${mallSide(widget.settings, side)}',
+                  widget.confirmDoorOnSide
+                      ? 'Confirm destination, entrance: ${mallSide(widget.settings, side)}'
+                      : 'Entrance: ${mallSide(widget.settings, side)}',
                 ),
               ),
             ),
@@ -359,6 +390,13 @@ class _MallPointDialogState extends State<MallPointDialog> {
                   t(
                     '請填出口附近可認得嘅地標。樓層牌只用嚟核對樓層。',
                     'Name a landmark near this exit. The floor sign only confirms the floor.',
+                  ),
+                ),
+              if (widget.fallbackName != null)
+                Text(
+                  t(
+                    '名稱可以改。建議名稱唔代表已核對位置。',
+                    'You can edit the name. A suggested name does not verify the place.',
                   ),
                 ),
               _field(
@@ -549,24 +587,25 @@ class _MallPointDialogState extends State<MallPointDialog> {
           onPressed: () => Navigator.pop(context),
           child: Text(t('取消', 'Cancel')),
         ),
-        FilledButton(
-          onPressed: _liftReady ? _submit : null,
-          child: exit != null
-              ? Text(
-                  compact
-                      ? t('確認出口', 'Confirm exit')
-                      : t('確認出口樓層及面向', 'Confirm exit floor and facing'),
-                  semanticsLabel: t(
-                    '確認出口樓層及面向',
-                    'Confirm exit floor and facing',
+        if (!widget.confirmDoorOnSide || _side != null)
+          FilledButton(
+            onPressed: _liftReady ? _submit : null,
+            child: exit != null
+                ? Text(
+                    compact
+                        ? t('確認出口', 'Confirm exit')
+                        : t('確認出口樓層及面向', 'Confirm exit floor and facing'),
+                    semanticsLabel: t(
+                      '確認出口樓層及面向',
+                      'Confirm exit floor and facing',
+                    ),
+                  )
+                : Text(
+                    _door
+                        ? t('確認目的地', 'Confirm destination')
+                        : t('確認記低', 'Confirm and record'),
                   ),
-                )
-              : Text(
-                  _door
-                      ? t('確認目的地', 'Confirm destination')
-                      : t('確認記低', 'Confirm and record'),
-                ),
-        ),
+          ),
       ],
     );
   }

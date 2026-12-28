@@ -22,9 +22,12 @@ class G60GuidedHost {
     this.mapName = 'P1 synthetic mall',
     this.english = false,
     this.compact = false,
+    this.smallNormal = false,
+    this.routeObserver,
   });
+  final NavigatorObserver? routeObserver;
   final String mapName;
-  final bool english, compact;
+  final bool english, compact, smallNormal;
   final WidgetTester t;
   final vault = TestVault()..key = List.generate(32, (i) => i + 1);
   late final settings = AppSettings.memory(
@@ -123,11 +126,14 @@ class G60GuidedHost {
   Future<void> showManagement() async {
     final theme = await g15CaptureTheme(t);
     t.view.devicePixelRatio = 1;
-    t.view.physicalSize = compact ? const Size(320, 568) : const Size(430, 932);
+    t.view.physicalSize = (compact || smallNormal)
+        ? const Size(320, 568)
+        : const Size(430, 932);
     addTearDown(t.view.reset);
     await t.pumpWidget(
       MaterialApp(
         theme: theme,
+        navigatorObservers: [?routeObserver],
         debugShowCheckedModeBanner: false,
         builder: (context, page) => MediaQuery(
           data: MediaQuery.of(context)

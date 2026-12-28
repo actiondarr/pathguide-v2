@@ -47,6 +47,14 @@ void main() {
             );
             expect(countText, findsOneWidget);
             final text = t.widget<Text>(countText);
+            final preview = find.byKey(const ValueKey('mall-record-preview'));
+            expect(preview, findsOneWidget);
+            expect(t.getSize(preview).height, greaterThanOrEqualTo(64));
+            expect(
+              t.getRect(preview).bottom,
+              lessThanOrEqualTo(t.getRect(count).top),
+            );
+            expect(text.data, startsWith(h.l('已暫存 2 張', '2 photos held')));
             expect(text.maxLines, 2);
             expect(text.overflow, TextOverflow.ellipsis);
             expect(text.semanticsLabel, contains(floor));

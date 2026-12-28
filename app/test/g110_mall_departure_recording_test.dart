@@ -123,6 +123,10 @@ void main() {
       await tapLabel(tester, '開啟錄路相機');
       await tapLabel(tester, '到達已錄位置後繼續');
       await tapLabel(tester, 'A入口，向商場內');
+      await tapLabel(tester, '我已到達，開始核對');
+      await tapLabel(tester, '位置及面向相同，繼續');
+      await waitFor(tester, find.text('左轉'));
+      expect(draft.incomingId, fixture.gate.id);
       expect(
         find.text('記錄戶外出口'),
         findsNothing,
@@ -131,19 +135,24 @@ void main() {
       await tapLabel(tester, '更多操作');
       await tapLabel(tester, '到達已錄位置後繼續');
       await tapLabel(tester, '書店門外，由A入口行過嚟嘅方向');
+      await tapLabel(tester, '我已到達，開始核對');
+      await tapLabel(tester, '位置及面向相同，繼續');
       await waitFor(tester, find.text('由目的地另錄離開方向'));
       expect(
         find.text('記錄戶外出口'),
         findsNothing,
         reason: 'The destination is not the matching outdoor gate.',
       );
+      // Two live checks have already run. Neither saved a departure.
+      final beforeDeparture = native.calls.length;
+      expect(native.calls.where((call) => call == 'captureKeyframe'), hasLength(2));
       await tapLabel(tester, '由目的地另錄離開方向');
       await tester.pumpAndSettle();
       expect(find.text('另錄離開方向'), findsOneWidget);
       await captureG15(tester, 'g110-a5-departure-confirm');
       await tapLabel(tester, '取消');
       expect(draft.incomingId, fixture.arrival.id);
-      expect(native.calls.where((call) => call == 'captureKeyframe'), isEmpty);
+      expect(native.calls.skip(beforeDeparture).where((call) => call == 'captureKeyframe'), isEmpty);
       await tapLabel(tester, '由目的地另錄離開方向');
       await tapLabel(tester, '已面向離開方向，拍攝');
       await waitFor(tester, find.textContaining('已另錄 書店門外'));
@@ -159,7 +168,7 @@ void main() {
       final destination = original.map.shops.values.single;
       expect(draft.build().route(fixture.gate.id, destination.id), isNotNull);
       expect(
-        native.calls.where((call) => call == 'captureKeyframe'),
+        native.calls.skip(beforeDeparture).where((call) => call == 'captureKeyframe'),
         hasLength(1),
       );
       expect(find.text('記錄戶外出口'), findsNothing);
@@ -187,7 +196,7 @@ void main() {
       );
       expect(draft.segmentCount, 2);
       expect(
-        native.calls.where((call) => call == 'captureKeyframe'),
+        native.calls.skip(beforeDeparture).where((call) => call == 'captureKeyframe'),
         hasLength(3),
       );
 
@@ -216,7 +225,7 @@ void main() {
         reason: 'Same outward arrival cannot be linked twice.',
       );
       expect(
-        native.calls.where((call) => call == 'captureKeyframe'),
+        native.calls.skip(beforeDeparture).where((call) => call == 'captureKeyframe'),
         hasLength(3),
         reason: 'Use independently recorded outward arrival, not an inward image or fabricated duplicate.',
       );
@@ -324,6 +333,10 @@ void main() {
       expect(find.text('Record outdoor exit'), findsNothing);
       await tapLabel(tester, 'Continue after reaching a recorded position');
       await tapLabel(tester, 'A入口, facing as you approach from 書店門外');
+      await tapLabel(tester, 'I’m here, check position');
+      await tapLabel(tester, 'Same position and facing, continue');
+      await waitFor(tester, find.text('Record outdoor exit'));
+      expect(draft.incomingId, outward.id);
       await tapLabel(tester, 'Record outdoor exit');
       await tester.ensureVisible(option);
       await tester.tap(option);

@@ -25,7 +25,19 @@ import 'support/g15_capture.dart';
 void main() {
   testWidgets(
     'G69-8 companion: newly recorded three-floor mall, two shops, close, targeted detour, restore and navigate on restored map',
-    (t) async {
+    (t)=>runCompanionJourney(t),
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+}
+/// Reuse the same recorded database for optional extended companion and traveller
+/// checks. Null hooks leave the original Build69 journey exactly as before.
+Future<void> runCompanionJourney(WidgetTester t,{
+  Future<void> Function(Journey)? onGroundStart,
+  Future<void> Function(Journey)? onRepairStarted,
+  Future<void> Function(Journey)? onAlternativeCaptured,
+  Future<void> Function(Journey,String,String)? onRepaired,
+  Future<void> Function(Journey)? openFromHome,
+}) async {
       final h = G60GuidedHost(t, mapName: 'G69 合成三層商場');
       await h.setup();
       final j = Journey(h, typeAll: true);
@@ -50,7 +62,7 @@ void main() {
       try {
         // Existing genuine UI journey includes actual capture requests, journal,
         // save and an independently reopened encrypted store (not fixture seed).
-        await j.record();
+        await j.record(onGroundStart:onGroundStart,fromHome:openFromHome!=null);
         final recorded = j.saved;
         final mapId = recorded.map.id;
         final original = mediaHashes(recorded);
@@ -91,11 +103,11 @@ void main() {
         );
 
         // A fresh detour to the same shop never reopens the blocked segment.
-        await tap(find.byKey(const ValueKey('mall-repair-review')));
+        if(onRepairStarted==null) await tap(find.byKey(const ValueKey('mall-repair-review')));
         final repair = find.byKey(
           ValueKey('mall-target-repair-blockedSegment:${oldBookLeg.id}'),
         );
-        await tap(repair);
+        await tap(onRepairStarted==null?repair:find.byKey(const ValueKey('mall-closure-record-alternative')));
         await h.wait(find.text('補錄指定項目'));
         expect(find.textContaining('建議樓層：地下'), findsOneWidget);
         final leasesBefore = h.leases;
@@ -109,6 +121,7 @@ void main() {
         expect(recorder.repairBaseline, isNotNull);
         expect(recorder.recording.baseVersion, closed.version);
         expect(recorder.recording.incomingId, isNull);
+        await onRepairStarted?.call(j);
         await j.press(
           '到達已錄位置後繼續',
           'Continue after reaching a recorded position',
@@ -117,6 +130,8 @@ void main() {
           'KFC 分叉，由萬寧行過嚟嘅方向',
           'KFC 分叉, facing as you approach from 萬寧',
         );
+        await j.press('我已到達，開始核對', 'I’m here, check position');
+        await j.press('位置及面向相同，繼續', 'Same position and facing, continue');
         await j.approach('左轉', 'Turn left');
         h.ocr = ['書店'];
         await j.press('拍攝目的地店門', 'Capture destination entrance');
@@ -127,6 +142,7 @@ void main() {
         await j.press('左邊', 'on your left');
         await j.press('確認目的地', 'Confirm destination');
         await h.wait(find.text('已記錄目的地：書店'));
+        await onAlternativeCaptured?.call(j);
         await j.press('完成錄製，檢查路線', 'Finish recording and review route');
         await h.wait(find.byType(MallTopologyPage));
         final preview = t.widget<MallTopologyPage>(
@@ -140,8 +156,8 @@ void main() {
         );
         final oldIds = closed.map.segments.keys.toSet();
         final addedIds = preview.map.segments.keys.toSet().difference(oldIds);
-        expect(addedIds, hasLength(1));
-        final alternateId = addedIds.single;
+        expect(addedIds, hasLength(onAlternativeCaptured==null?1:2));
+        final alternateId = addedIds.singleWhere((id)=>preview.map.shops[book.id]!.entrances.containsKey(id));
         expect(preview.map.segments[oldBookLeg.id]!.blocked, isTrue);
         expect((await fresh(mapId)).revision, closed.revision);
         await j.shot('g69-repair-compare-before-save');
@@ -195,6 +211,14 @@ void main() {
           'G69_COMPANION_REPAIR version=${repaired.version} revision=${repaired.revision} alternate=1',
         );
 
+        if(onRepaired!=null){
+          j.saved=repaired;
+          await onRepaired(j,book.id,alternateId);
+          // The second role updates the same saved version while a direction
+          // is active. Compare the restore to its actual new revision.
+          repaired=await fresh(mapId);
+          await h.close();await h.showManagement();await j.press(h.mapName,h.mapName);await h.wait(find.byType(TextField));
+        }
         // Actual historical UI; inspecting is read-only and explicitly confirms restore.
         // Restoration is a different transaction. Wait until the parent
         // management page has actually consumed the Save result and the old
@@ -334,7 +358,7 @@ void main() {
           j.saved.map.route(startId, topId)!.map((s) => s.id),
           isNot(contains(oldBookLeg.id)),
         );
-        await j.navigate();
+        await j.navigate(openFromHome:openFromHome);
         expect(h.cloud, isEmpty);
         expect(t.takeException(), isNull);
         debugPrintSynchronously(
@@ -345,7 +369,4 @@ void main() {
         j.preview.dispose();
         semantics.dispose();
       }
-    },
-    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
-  );
 }

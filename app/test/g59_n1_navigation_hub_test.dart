@@ -158,7 +158,7 @@ void main() {
           final semantics = t.ensureSemantics();
           String l(String zh, String en) => english ? en : zh;
           final labels = [
-            l('錄製／補錄商場路網', 'Record or extend mall maps'),
+            l('錄製商場路線', 'Record a mall route'),
             l('錄製戶外路線', 'Record outdoor route'),
             l('已錄戶外路線', 'Recorded outdoor routes'),
             l('商場路網管理', 'Manage mall maps'),
@@ -195,6 +195,10 @@ void main() {
           );
           final scroll = find.byType(Scrollable).first;
           for (final label in labels) {
+            if (label==labels.first || label==labels[2]) {
+              final group=find.text(label==labels.first?l('錄製新路線','Record a new route'):l('進階管理','Advanced tools'));
+              await t.ensureVisible(group);await t.pumpAndSettle();await t.tap(group);await t.pumpAndSettle();
+            }
             final target = find.text(label);
             if (target.evaluate().isEmpty) {
               await t.scrollUntilVisible(target, 100, scrollable: scroll);

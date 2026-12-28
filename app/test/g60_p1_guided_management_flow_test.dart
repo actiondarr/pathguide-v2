@@ -77,12 +77,18 @@ void main() {
         expect(h.leases, leases + 1);
         expect(find.text('直行'), findsNothing);
         await h.press('到達已錄位置後繼續');
-        await h.wait(find.text('揀你而家所在嘅已錄位置'));
+        await h.wait(find.text('揀要返回嘅已錄位置'));
         expect(find.textContaining('選擇位置唔會自動定位'), findsOneWidget);
         await captureG15(t, 'g60-p1-guided-explicit-resume');
         await h.press('中庭分叉，由南門行過嚟嘅方向');
+        await h.press('我已到達，開始核對');
+        await h.press('位置及面向相同，繼續');
         await h.wait(find.text('直行'));
-        expect(h.sequence, captureCount);
+        expect(
+          h.sequence,
+          captureCount + 1,
+          reason: 'Return check takes one clear current frame; it is not stored as a route reference.',
+        );
         // This next passage deliberately selects the retained manual fallback,
         // while automatic collection is enabled. Actual endpoint is separate.
         await h.press('直行');

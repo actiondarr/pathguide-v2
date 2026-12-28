@@ -54,6 +54,18 @@ Future<void> waitFor(WidgetTester tester, Finder target) async {
 Future<void> tapLabel(WidgetTester tester, String label) async {
   await tester.pumpAndSettle();
   final target = find.text(label);
+  if (label == '我已到達，開始核對' || label == 'I’m here, check position') {
+    // Decoding the original photograph runs outside the widget fake clock.
+    // Do not scroll the previous page while waiting for the comparison.
+    for (var i = 0; i < 500 && target.evaluate().isEmpty; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 2)),
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(target, findsOneWidget);
+    await tester.pumpAndSettle();
+  }
   if (target.evaluate().isEmpty) {
     await tester.scrollUntilVisible(
       target,
@@ -288,6 +300,8 @@ void main() {
       expect(find.text('記錄起點'), findsNothing);
       await tapLabel(tester, '到達已錄位置後繼續');
       await tapLabel(tester, 'A 入口，拍攝方向左邊');
+      await tapLabel(tester, '我已到達，開始核對');
+      await tapLabel(tester, '位置及面向相同，繼續');
       await waitFor(tester, find.text('已記低 A 入口'));
     },
     variant: const TargetPlatformVariant({TargetPlatform.iOS}),
@@ -466,6 +480,9 @@ void main() {
       expect(find.text('拍攝目的地店門'), findsNothing);
       await tapLabel(tester, '到達已錄位置後繼續');
       await tapLabel(tester, 'KFC 分叉，由萬寧行過嚟嘅方向');
+      await tapLabel(tester, '我已到達，開始核對');
+      await tapLabel(tester, '位置及面向相同，繼續');
+      await waitFor(tester, find.text('已記低 KFC 分叉'));
       await approach('右轉');
       recognized = ['書店 OCR'];
       await more('拍沿路店招');
@@ -489,6 +506,9 @@ void main() {
       await door('咖啡店', '正前方');
       await tapLabel(tester, '到達已錄位置後繼續');
       await tapLabel(tester, 'KFC 分叉，由萬寧行過嚟嘅方向');
+      await tapLabel(tester, '我已到達，開始核對');
+      await tapLabel(tester, '位置及面向相同，繼續');
+      await waitFor(tester, find.text('已記低 KFC 分叉'));
       await approach('直行');
       recognized = [];
       await door('眼鏡舖', '左邊');

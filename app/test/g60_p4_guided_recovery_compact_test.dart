@@ -57,6 +57,8 @@ void main() {
           'Lift lobby，由South gate行過嚟嘅方向',
           'Lift lobby, facing as you approach from South gate',
         );
+        await j.press('我已到達，開始核對','I’m here, check position');
+        await j.press('位置及面向相同，繼續','Same position and facing, continue');
         await j.press('繼續未配對升降機', 'Resume unpaired lift');
         await j.control('確認候梯位置', 'Confirm waiting point');
         expect(t.takeException(), isNull);

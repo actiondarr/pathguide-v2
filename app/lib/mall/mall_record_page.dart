@@ -22,6 +22,26 @@ import 'mall_store.dart';
 import 'mall_topology_page.dart';
 import 'mall_widgets.dart';
 
+/// Projection of the existing session; never serialized and never starts a camera.
+enum _CompanionPhase {
+  startingCamera,
+  stoppingCamera,
+  stopUnconfirmed,
+  paused,
+  checkStart,
+  ready,
+  walking,
+  reviewingCandidates,
+  approaching,
+  endpoint,
+  checkReturn,
+  transfer,
+  exit,
+  reviewing,
+  saving,
+  saved,
+}
+
 class MallRecordPage extends StatefulWidget {
   const MallRecordPage({
     super.key,
@@ -62,6 +82,7 @@ class _MallRecordPageState extends State<MallRecordPage>
   late final _camera = MallCamera()..addListener(_changed);
   bool _busy = false, _reviewing = false, _wasRunning = false;
   bool _checkpointBlocked = false, _publicationUnconfirmed = false;
+  bool _savingDraft = false, _verifyingDraft = false;
   MallGuidedSession? get _guided => widget.guidedSession;
   bool get _guidedMode => _guided != null;
   MallLift? get _pendingLift {
@@ -97,6 +118,7 @@ class _MallRecordPageState extends State<MallRecordPage>
   Future<void>? _candidatePoll;
   int _candidateRun = 0;
   bool _collecting = false, _candidateReview = false;
+  String? _candidateHint;
   final _reviewValid = ValueNotifier(false);
 
   bool _bound(MallCandidateBuffer buffer) =>
@@ -174,7 +196,19 @@ class _MallRecordPageState extends State<MallRecordPage>
       return;
     }
     if (sample != null) {
-      buffer.add(sample);
+      final identicalPhoto = buffer.frames.any(
+        (item) =>
+            item.capture.analysis.imageSha == sample.capture.analysis.imageSha,
+      );
+      final kept = buffer.add(sample);
+      _candidateHint = !kept && identicalPhoto
+          ? t(
+              '畫面同上一張重複，未加多張。',
+              'This view is already held. No extra photo added.',
+            )
+          : null;
+    } else {
+      _candidateHint = _imageHint;
     }
     // An invalid new frame is not a candidate. Previously accepted pictures
     // are historical within the same explicitly chosen directed segment;
@@ -190,6 +224,7 @@ class _MallRecordPageState extends State<MallRecordPage>
     _candidateTimer = null;
     _collecting = false;
     _candidateReview = false;
+    _candidateHint = null;
     _candidates?.clear();
     _candidates = null;
     _reviewValid.value = false;
@@ -206,6 +241,7 @@ class _MallRecordPageState extends State<MallRecordPage>
   Future<void> _reviewCandidates() async {
     final buffer = _candidates;
     if (_busy || !_collecting || buffer == null || !_bound(buffer)) return;
+    final scope = _captureScope;
     final run = ++_candidateRun, work = _candidatePoll;
     _candidateTimer?.cancel();
     _candidateTimer = null;
@@ -274,11 +310,63 @@ class _MallRecordPageState extends State<MallRecordPage>
         return;
       }
       try {
+        if (!await _canApply(scope) ||
+            !mounted ||
+            run != _candidateRun ||
+            !_bound(buffer) ||
+            !_reviewValid.value ||
+            !await _camera.candidateViewCurrent(buffer.frames.last) ||
+            !mounted ||
+            run != _candidateRun ||
+            !_bound(buffer)) {
+          return;
+        }
         _applyCandidateSelection(selection);
       } finally {
         _invalidateCandidates();
       }
     });
+  }
+
+  bool _finishingAtLandmark = false;
+  Future<void> _arrivedWithCandidates(MallPointKind kind) async {
+    // This action is an explicit declaration that the companion is standing at
+    // the endpoint. It never infers arrival from a candidate photo or a clock.
+    if (_finishingAtLandmark ||
+        !_guidedMode ||
+        !_collecting ||
+        _candidates?.frames.isNotEmpty != true ||
+        _busy) {
+      return;
+    }
+    final original = draft,
+        session = _guided,
+        generation = _camera.generation,
+        origin = draft.incomingId,
+        direction = draft.direction,
+        floor = draft.floor.id;
+    _finishingAtLandmark = true;
+    try {
+      await _reviewCandidates();
+      if (!mounted ||
+          !_smartSelectionPending ||
+          !identical(original, draft) ||
+          !identical(_guided, session) ||
+          !_camera.running ||
+          _camera.generation != generation ||
+          draft.floor.id != floor ||
+          draft.incomingId != origin ||
+          draft.direction != direction ||
+          !draft.hasApproach ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      // Explicit review of historical approach is complete. Now obtain a new
+      // endpoint image and require the ordinary point/door confirmation.
+      await _point(kind);
+    } finally {
+      _finishingAtLandmark = false;
+    }
   }
 
   // Store no pictures or topology until the companion records and confirms
@@ -354,7 +442,17 @@ class _MallRecordPageState extends State<MallRecordPage>
     final session = _guided;
     if (session == null || _published) return;
     try {
-      await session.checkpoint();
+      if (mounted) {
+        setState(() {
+          _savingDraft = true;
+          _verifyingDraft = false;
+        });
+      }
+      await session.checkpoint(
+        onVerifying: () {
+          if (mounted) setState(() => _verifyingDraft = true);
+        },
+      );
       _checkpointBlocked = false;
     } on RouteStoreFailure {
       _checkpointBlocked = true;
@@ -364,7 +462,42 @@ class _MallRecordPageState extends State<MallRecordPage>
         '錄路進度未能確認儲存。請重試；未有建立正式路網。',
         'Recording progress could not be confirmed. Retry; no map has been published.',
       );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _savingDraft = false;
+          _verifyingDraft = false;
+        });
+      }
     }
+  }
+
+  String _saveStatus() {
+    if (_published) return t('正式路線已儲存', 'Published route saved');
+    if (_publicationUnconfirmed) {
+      return t(
+        '正式儲存結果未確認，唔好重複發布',
+        'Publication outcome unknown. Do not publish again.',
+      );
+    }
+    if (_verifyingDraft) return t('正在核對草稿保存結果', 'Verifying the draft save');
+    if (_savingDraft) return t('正在保存草稿', 'Saving the draft');
+    if (_checkpointBlocked) {
+      return t(
+        '保存未確認：今次修改未能證實已儲存',
+        'Draft save not confirmed: latest changes are unverified',
+      );
+    }
+    if (draft.hasApproach || _collecting || _candidateReview) {
+      return t(
+        '有未保存相片，已核對步驟保留喺草稿',
+        'Unsaved photos; previously confirmed steps remain in the draft',
+      );
+    }
+    return t(
+      '上次已核對步驟：草稿已保存，未發布',
+      'Last confirmed steps: draft saved, not published',
+    );
   }
 
   Future<void> _act(
@@ -442,10 +575,52 @@ class _MallRecordPageState extends State<MallRecordPage>
   (String, String?, MallDirection?, MallPointKind)? _retryWordsFor;
   MallPointWords? _retryWords;
 
+  String? _suggestPointName(MallPointKind kind, {MallLift? lift}) {
+    if (!_guidedMode || kind == MallPointKind.door) return null;
+    final label = draft.floor.label;
+    final stem = lift != null
+        ? t('$label${lift.group}升降機出口', '$label ${lift.group} lift exit')
+        : kind == MallPointKind.start
+        ? t('$label入口', '$label entrance ')
+        : t('$label分叉', '$label junction ');
+    final existing = draft.floorNodes.map((n) => n.name).toSet();
+    var n = 1;
+    while (existing.contains('$stem$n')) {
+      n++;
+    }
+    return '$stem$n';
+  }
+
+  /// Snapshot the actual active recorder and the evidence-bearing step.
+  /// This never restores a location after backgrounding or exchanging maps.
+  Object get _captureScope => (
+    draft,
+    _guided,
+    _guided?.entry.revision,
+    _camera.generation,
+    draft.floor.id,
+    draft.incomingId,
+    draft.direction,
+    draft.hasApproach,
+    _guided?.pendingLiftWaitId,
+  );
+  Future<bool> _canApply(Object token) async {
+    bool live() =>
+        mounted &&
+        !_published &&
+        ModalRoute.of(context)?.isCurrent == true &&
+        _camera.running &&
+        _captureScope == token;
+    if (!live()) return false;
+    await _guided?.verifyBase();
+    return live();
+  }
+
   Future<void> _point(MallPointKind kind) async {
     if (_busy || !_camera.running) return;
     final scope = (draft.floor.id, draft.incomingId, draft.direction, kind);
     final generation = _camera.generation;
+    final token = _captureScope;
     MallCapture? captured;
     await _act(() async {
       final image = await _takePhoto(text: true);
@@ -464,7 +639,13 @@ class _MallRecordPageState extends State<MallRecordPage>
       captured = image;
     });
     final image = captured;
-    if (!mounted || image == null) return;
+    if (!mounted ||
+        image == null ||
+        _camera.generation != generation ||
+        !_camera.running ||
+        (draft.floor.id, draft.incomingId, draft.direction, kind) != scope) {
+      return;
+    }
     final values = await showDialog<MallPointEntry>(
       context: context,
       builder: (context) => MallPointDialog(
@@ -475,6 +656,9 @@ class _MallRecordPageState extends State<MallRecordPage>
         shops: draft.floorShops.toList(),
         photoLabels: image.recognizedLabels,
         guidedDoorSide: _guidedMode,
+        suggestFirstLabel: !_guidedMode,
+        confirmDoorOnSide: _finishingAtLandmark && kind == MallPointKind.door,
+        fallbackName: _suggestPointName(kind),
         previousWords: _retryWordsFor == scope ? _retryWords : null,
         nearbySignLabels: kind == MallPointKind.door
             ? draft.currentPassageSignLabels.toSet().toList()
@@ -483,7 +667,38 @@ class _MallRecordPageState extends State<MallRecordPage>
     );
     if (!mounted || values == null) return;
     await _act(() async {
+      if (_guidedMode && !await _canApply(token)) {
+        _retryWordsFor = scope;
+        _retryWords = (
+          name: values.name,
+          detail: values.door?.detail ?? '',
+          aliases: values.door?.aliases.join(', ') ?? '',
+        );
+        _notice = kind == MallPointKind.start
+            ? t(
+                '相機或位置已變，呢個起點未記低。請返到現場重拍。',
+                'The camera or place changed. This start was not recorded. Return and retake the photo.',
+              )
+            : t(
+                '相機或位置已變。今次未記低終點。返回同一起點重拍這段，可再用已輸入的文字。',
+                'The camera or place changed. The endpoint was not recorded. Return to the same start and recapture this passage to reuse your text.',
+              );
+        return;
+      }
       if (kind == MallPointKind.start) {
+        if (_guidedMode &&
+            (!_camera.running ||
+                _camera.generation != generation ||
+                (draft.floor.id, draft.incomingId, draft.direction, kind) !=
+                    scope)) {
+          _retryWordsFor = scope;
+          _retryWords = (name: values.name, detail: '', aliases: '');
+          _notice = t(
+            '相機或位置已變，呢個起點未記低。請返到現場重拍。',
+            'The camera or place changed. This start was not recorded. Return and retake the photo.',
+          );
+          return;
+        }
         draft.recordStart(
           name: values.name,
           facing: mallStartFacing(settings, values.facing),
@@ -532,14 +747,46 @@ class _MallRecordPageState extends State<MallRecordPage>
     });
   }
 
+  String? get _imageHint => switch (_camera.recordingImageIssue) {
+    MallRecordingImageIssue.dark => t(
+      '畫面太暗。請對準光線充足嘅固定位置。',
+      'The view is too dark. Aim at a well-lit fixed place.',
+    ),
+    MallRecordingImageIssue.bright => t(
+      '畫面太光。避開直射燈光再拍。',
+      'The view is too bright. Turn away from glare and retake.',
+    ),
+    MallRecordingImageIssue.lowDetail => t(
+      '畫面細節太少。請對準清楚嘅固定地標。',
+      'Too little detail. Aim at a distinct fixed landmark.',
+    ),
+    MallRecordingImageIssue.stale => t(
+      '畫面已過期，請企定，重新拍攝。',
+      'The view is too old. Stand still and retake.',
+    ),
+    MallRecordingImageIssue.changed => t(
+      '鏡頭畫面已變，請企定再試。',
+      'The camera view changed. Stand still and retry.',
+    ),
+    MallRecordingImageIssue.analysis => t(
+      '相片未完成核對，未有保存。請再拍。',
+      'The photo could not be checked. Nothing was saved. Retake it.',
+    ),
+    MallRecordingImageIssue.noFrame => t(
+      '未收到即時畫面。請檢查相機後再拍。',
+      'No live frame. Check the camera and retake.',
+    ),
+    null => null,
+  };
   Future<MallCapture?> _takePhoto({bool text = false}) async {
     final result = await _camera.photograph(includeText: text);
     if (result == null && mounted && _notice == null) {
       _notice = _camera.running
-          ? t(
-              '未影到清楚畫面。企定同對準清楚景物，再拍一次。',
-              'No usable image. Stand still, face a clear feature and try again.',
-            )
+          ? _imageHint ??
+                t(
+                  '未影到清楚畫面。企定同對準清楚景物，再拍一次。',
+                  'No usable image. Stand still, face a clear feature and try again.',
+                )
           : t(
               '相機已停，請開返相機再拍。',
               'The camera stopped. Reopen it to take the photo.',
@@ -548,90 +795,374 @@ class _MallRecordPageState extends State<MallRecordPage>
     return result;
   }
 
+  /// Only a physically checked return can become the next recording origin.
+  /// List selection and looking at a historical photo do not change the draft.
+  Future<bool> _verifyReturn(String value) async {
+    final original = draft;
+    final session = _guided;
+    final floor = draft.floor.id, incoming = draft.incomingId;
+    final generation = _camera.generation;
+    final revision = session?.entry.revision;
+    final image = draft.returnReference(value);
+    final target = draft.node(value);
+    final approach = draft.approaches[value];
+    if (target == null || approach == null || image == null || image.isEmpty) {
+      return false;
+    }
+    bool current() =>
+        mounted &&
+        ModalRoute.of(context)?.isCurrent == true &&
+        identical(original, draft) &&
+        identical(_guided, session) &&
+        _camera.running &&
+        _camera.generation == generation &&
+        draft.floor.id == floor &&
+        draft.incomingId == incoming &&
+        draft.direction == null &&
+        _pendingLift == null &&
+        _guided?.entry.revision == revision &&
+        draft.approaches[value] == approach &&
+        identical(image, draft.returnReference(value));
+    void interrupted() {
+      if (mounted) {
+        setState(
+          () => _notice = t(
+            '錄路位置、相機或路線版本已變更。請重新核對，未有接駁新路段。',
+            'The recording position, camera or map version changed. Check again; no passage was connected.',
+          ),
+        );
+      }
+    }
+
+    if (!current()) {
+      interrupted();
+      return false;
+    }
+    // Only offer a comparison when the authenticated reference actually
+    // decodes. A non-empty byte array does not guarantee a visible photo.
+    var failed = false;
+    await precacheImage(
+      MemoryImage(image),
+      context,
+      onError: (error, stack) => failed = true,
+    );
+    if (!mounted || !current()) {
+      interrupted();
+      return false;
+    }
+    if (failed) {
+      setState(
+        () => _notice = t(
+          '開唔到原相，未能核對位置。請揀其他已錄位置。',
+          'Cannot open the reference photo. Choose another recorded position.',
+        ),
+      );
+      return false;
+    }
+    // Keep the original target and both explicit confirmations on one modal
+    // route. Step one never changes the record or confirms the current pose.
+    var checking = false;
+    final result = await showDialog<String>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, refresh) {
+          final heading = checking
+              ? t('核對現場位置及面向', 'Check your position and facing')
+              : t('返回已錄位置', 'Return to the recorded position');
+          final place = '${draft.floor.label} · ${target.name}';
+          // Reset the scroll offset at each decision. Keep the reference and
+          // the full instructions before the actions at any text scale.
+          return Dialog(
+            key: ValueKey(
+              checking ? 'mall-return-confirm' : 'mall-return-target',
+            ),
+            insetPadding: const EdgeInsets.all(12),
+            constraints: const BoxConstraints(maxWidth: 480),
+            child: SingleChildScrollView(
+              primary: false,
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 10,
+                children: [
+                  Image.memory(
+                    image,
+                    height: 144,
+                    fit: BoxFit.contain,
+                    semanticLabel: t(
+                      '原本錄製嘅位置及面向',
+                      'Recorded position and facing direction',
+                    ),
+                  ),
+                  Semantics(
+                    header: true,
+                    namesRoute: true,
+                    child: Text(
+                      '$heading\n$place',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+                  Text(
+                    approach.isStart
+                        ? approach.label
+                        : t(
+                            '原本由${approach.label}行過嚟',
+                            'Originally approached from ${approach.label}',
+                          ),
+                  ),
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      checking
+                          ? t(
+                              '對照現場：係咪同一樓層、同一位置，而且面向相片所示方向？呢個係由你親自核對，唔係自動定位。',
+                              'Compare the scene with the photo. Are the floor, place and facing the same? This is your check, not automatic positioning.',
+                            )
+                          : t(
+                              '請先行返相片所示嘅位置，再面向相同方向。揀位置唔代表已到達。',
+                              'Return to the place in the photo and face the same way. Selecting it does not confirm arrival.',
+                            ),
+                    ),
+                  ),
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                    ),
+                    onPressed: () => Navigator.pop(
+                      context,
+                      checking ? 'unsure' : 'reselect',
+                    ),
+                    child: Text(
+                      checking
+                          ? t('未能確定', 'Not sure')
+                          : t('選擇其他位置', 'Choose another position'),
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      minimumSize: const Size(48, 48),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                    ),
+                    onPressed: () {
+                      if (checking) {
+                        Navigator.pop(context, 'verified-on-site');
+                      } else {
+                        refresh(() => checking = true);
+                      }
+                    },
+                    child: Text(
+                      checking
+                          ? t(
+                              '位置及面向相同，繼續',
+                              'Same position and facing, continue',
+                            )
+                          : t('我已到達，開始核對', 'I’m here, check position'),
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    if (result != 'verified-on-site') {
+      _returnReselect = result == 'reselect';
+      return false;
+    }
+    if (!mounted || !current()) {
+      interrupted();
+      return false;
+    }
+    try {
+      if (session != null) await session.verifyBase();
+      if (!current()) {
+        interrupted();
+        return false;
+      }
+      // A clear current frame checks the camera only. It is never a claim
+      // that an image matcher localized the companion or recognized a floor.
+      final checkedAt = _camera.now;
+      final live = await _camera.captureCandidate();
+      if (!current()) {
+        interrupted();
+        return false;
+      }
+      if (live == null ||
+          !await _camera.candidateViewCurrent(live) ||
+          !current()) {
+        if (mounted) {
+          setState(
+            () => _notice = t(
+              '未能取得清楚嘅即時畫面。企定再核對，未有接駁新路段。',
+              'No clear current view. Stand still and check again; no passage was connected.',
+            ),
+          );
+        }
+        return false;
+      }
+      if (session != null) await session.verifyBase();
+      final ageMs = (live.capture.frame.observation['ageMs'] as num).toDouble();
+      if (!current() ||
+          !await _camera.observationStillCurrent(
+            live.capture.frame,
+            checkedAt - Duration(microseconds: (ageMs * 1000).ceil()),
+          ) ||
+          !current()) {
+        interrupted();
+        return false;
+      }
+      return true;
+    } on RouteStoreFailure {
+      interrupted();
+      return false;
+    }
+  }
+
+  bool _returnActive = false, _returnReselect = false;
   Future<void> _continueFrom({String? excludeApproachId}) async {
     final generation = _camera.generation,
         floorId = draft.floor.id,
-        incoming = draft.incomingId,
-        direction = draft.direction;
-    final value = await showDialog<String>(
-      context: context,
-      builder: (context) => SimpleDialog(
-        title: Text(t('揀你而家所在嘅已錄位置', 'Choose your current recorded position')),
-        children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-            child: Text(
-              t(
-                _guidedMode
-                    ? '只喺你實際返到以下位置，並面向當初錄製方向後先揀；揀選即代表你已核實位置及面向。選擇位置唔會自動定位。'
-                    : '請先返回所選位置，面向當初錄製嘅方向。選擇位置唔會自動定位。',
-                _guidedMode
-                    ? 'Choose only after physically returning to the location and facing as recorded. Selecting it confirms both position and facing. Selecting a position does not locate you automatically.'
-                    : 'Return to the selected position and face the way you did when it was recorded. Selecting a position does not locate you automatically.',
-              ),
-            ),
-          ),
-          for (final entry in draft.approaches.entries)
-            if (entry.key != excludeApproachId)
-              SimpleDialogOption(
-                onPressed: () => Navigator.pop(context, entry.key),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Text(
-                    entry.value.isStart
-                        ? '${draft.node(entry.key)!.name}，${entry.value.label}'
-                        : t(
-                            '${draft.node(entry.key)!.name}，由${entry.value.label}行過嚟嘅方向',
-                            '${draft.node(entry.key)!.name}, facing as you approach from ${entry.value.label}',
-                          ),
+        incoming = draft.incomingId;
+    if (_busy || _returnActive || !_camera.running || draft.direction != null) {
+      return;
+    }
+    _returnActive = true;
+    try {
+      do {
+        if (!mounted) return;
+        _returnReselect = false;
+        final value = await showDialog<String>(
+          context: context,
+          builder: (context) => SimpleDialog(
+            title: Text(t('揀要返回嘅已錄位置', 'Choose where to return')),
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 24,
+                  vertical: 8,
+                ),
+                child: Text(
+                  t(
+                    '選擇位置唔會自動定位。返到現場後，另外核對位置及面向。',
+                    'Selecting a position does not locate you automatically. Verify the place and facing after you get there.',
                   ),
                 ),
               ),
-          if (_guidedMode)
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: Text(t('取消', 'Cancel')),
-            ),
-        ],
-      ),
-    );
-    if (!mounted || !_camera.running || value == null) return;
-    if (_guidedMode &&
-        (_camera.generation != generation ||
-            draft.floor.id != floorId ||
-            draft.incomingId != incoming ||
-            draft.direction != direction ||
-            _pendingLift != null)) {
-      setState(
-        () => _notice = t(
-          '錄路位置或相機已變更，請重新核對現場位置。',
-          'Recording position or camera changed; verify the physical position again.',
-        ),
-      );
-      return;
+              for (final entry in draft.approaches.entries)
+                if (entry.key != excludeApproachId)
+                  Builder(
+                    builder: (context) {
+                      final original = draft.returnReference(entry.key);
+                      final shopNames = draft.floorShops
+                          .where(
+                            (shop) => shop.entrances.containsKey(entry.key),
+                          )
+                          .map((s) => s.name)
+                          .join('、');
+                      return SimpleDialogOption(
+                        onPressed: original == null
+                            ? null
+                            : () => Navigator.pop(context, entry.key),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                entry.value.isStart
+                                    ? '${draft.node(entry.key)!.name}，${entry.value.label}'
+                                    : t(
+                                        '${draft.node(entry.key)!.name}，由${entry.value.label}行過嚟嘅方向',
+                                        '${draft.node(entry.key)!.name}, facing as you approach from ${entry.value.label}',
+                                      ),
+                              ),
+                              Text(
+                                [
+                                  draft.floor.label,
+                                  if (shopNames.isNotEmpty) shopNames,
+                                  original == null
+                                      ? t(
+                                          '冇原相，唔可以用呢個位置',
+                                          'Original photo missing; unavailable',
+                                        )
+                                      : t(
+                                          '選擇後可核對原相',
+                                          'Select to inspect original photo',
+                                        ),
+                                ].join(' · '),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: Text(t('取消', 'Cancel')),
+              ),
+            ],
+          ),
+        );
+        if (!mounted ||
+            value == null ||
+            !_camera.running ||
+            generation != _camera.generation ||
+            floorId != draft.floor.id ||
+            incoming != draft.incomingId ||
+            draft.direction != null ||
+            _pendingLift != null) {
+          return;
+        }
+        if (!await _verifyReturn(value)) {
+          if (_returnReselect && mounted && _camera.generation == generation) {
+            continue;
+          }
+          return;
+        }
+        if (!mounted || !_camera.running || generation != _camera.generation) {
+          return;
+        }
+        await _act(() {
+          draft.continueFrom(value);
+          _smartSelectionPending = false;
+          _recordedDoor = null;
+        });
+        return;
+      } while (_returnReselect);
+    } finally {
+      _returnActive = false;
     }
-    await _act(() {
-      draft.continueFrom(value);
-      _smartSelectionPending = false;
-      _recordedDoor = null;
-    });
   }
 
   Future<void> _photographSign() async {
     MallSignDraft? recorded;
+    final token = _captureScope;
     await _act(() async {
       final image = await _takePhoto(text: true);
-      if (image != null && mounted) {
+      if (image != null && mounted && await _canApply(token)) {
         recorded = draft.recordSign(image);
         await _checkpoint();
       }
     });
     final sign = recorded;
     if (!mounted || sign == null || _checkpointBlocked) return;
+    final namingScope = _captureScope;
     final name = await _askSignName(sign, duringRecording: true);
     if (!mounted) return;
     await _act(() async {
       if (name != null) {
+        if (!await _canApply(namingScope)) return;
         draft.confirmSignName(sign.id, name);
         await _checkpoint();
       }
@@ -662,9 +1193,23 @@ class _MallRecordPageState extends State<MallRecordPage>
   );
 
   Future<void> _reviewSign(MallSignDraft sign) async {
+    final original = draft,
+        session = _guided,
+        revision = _guided?.entry.revision;
     final name = await _askSignName(sign);
+    bool current() =>
+        mounted &&
+        !_published &&
+        ModalRoute.of(context)?.isCurrent == true &&
+        identical(draft, original) &&
+        identical(_guided, session) &&
+        _guided?.entry.revision == revision &&
+        draft.pendingSigns.contains(sign);
     if (mounted && name != null) {
       await _act(() async {
+        if (!current()) return;
+        await session?.verifyBase();
+        if (!current()) return;
         draft.reviewSign(sign.id, name);
         await _checkpoint();
       });
@@ -672,6 +1217,7 @@ class _MallRecordPageState extends State<MallRecordPage>
   }
 
   Future<void> _connect() async {
+    final scope = _captureScope;
     final incoming = draft.incomingId;
     final choice = await showDialog<(String, MallDirection)>(
       context: context,
@@ -701,6 +1247,10 @@ class _MallRecordPageState extends State<MallRecordPage>
       return;
     }
     await _act(() async {
+      if (!await _canApply(scope) ||
+          !draft.connectionsToVerify.any((edge) => edge.id == choice.$1)) {
+        return;
+      }
       draft.verifyConnection(choice.$1, choice.$2);
       await _checkpoint();
     });
@@ -722,7 +1272,9 @@ class _MallRecordPageState extends State<MallRecordPage>
             'Start automatic capture along route' => 'Auto capture',
             'Stop capture and choose route photos' => 'Choose photos',
             'Keep start and direction, review route' => 'Keep draft & review',
+            'Continue recording from here' when _guidedMode => 'From here',
             'Continue recording from here' => 'Continue here',
+            'Finish recording and review route' when _guidedMode => 'Review',
             'Finish recording and review route' => 'Review route',
             'Start recording camera' => 'Start camera',
             'Confirm arrival on another floor' when _guidedMode =>
@@ -735,6 +1287,8 @@ class _MallRecordPageState extends State<MallRecordPage>
             'Retry stopping camera' when _guidedMode => 'Retry stop',
             'Resume unpaired lift' when _guidedMode => 'Resume lift',
             'Change actual floor reached' when _guidedMode => 'Change floor',
+            'Continue after reaching a recorded position' when _guidedMode =>
+              'Saved point',
             'Continue after reaching a recorded position' =>
               'Continue at saved point',
             _ => label,
@@ -795,13 +1349,15 @@ class _MallRecordPageState extends State<MallRecordPage>
   }
 
   Future<void> _captureApproach() => _act(() async {
+    final token = _captureScope;
     await _cancelCandidates();
     if (!mounted || !_camera.running) return;
     final image = await _takePhoto();
     if (image != null &&
         mounted &&
         _camera.running &&
-        draft.direction != null) {
+        draft.direction != null &&
+        await _canApply(token)) {
       draft.recordApproach(image);
       _smartSelectionPending = false;
     }
@@ -826,7 +1382,55 @@ class _MallRecordPageState extends State<MallRecordPage>
     return node;
   }
 
+  Future<void> _continueAtDoor() async {
+    if (!_guidedMode) {
+      setState(() => _recordedDoor = null);
+      return;
+    }
+    final oldDoor = _recordedDoor, scope = _captureScope;
+    if (oldDoor == null || !_camera.running || _busy) return;
+    final actual = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text(t('由${oldDoor.name}繼續', 'Continue from ${oldDoor.name}')),
+        scrollable: true,
+        content: Text(
+          t(
+            '請企喺啱啱錄低嘅店門，保持到店時嘅面向。已經轉身就要另拍離開方向；原有路段唔會自動變成返程。',
+            'Stand at the recorded doorway facing as you approached. If you have turned around, record a separate departure. The existing passage does not become a return route.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: Text(t('取消', 'Cancel')),
+          ),
+          if (_departureNode != null)
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, false),
+              child: Text(t('已轉身，另錄離開方向', 'I turned around, record departure')),
+            ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: Text(t('仍在店門，面向不變', 'Still at the door, facing unchanged')),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || actual == null || !identical(oldDoor, _recordedDoor)) {
+      return;
+    }
+    bool accepted = false;
+    await _act(() async {
+      if (!await _canApply(scope) || !identical(oldDoor, _recordedDoor)) return;
+      accepted = true;
+      if (actual) _recordedDoor = null;
+    });
+    if (accepted && !actual && mounted) await _recordDeparture();
+  }
+
   Future<void> _recordDeparture() async {
+    final scope = _captureScope;
     final incoming = draft.incomingId;
     final node = _departureNode;
     if (node == null || !_camera.running || _busy) return;
@@ -863,7 +1467,12 @@ class _MallRecordPageState extends State<MallRecordPage>
     if (confirmed != true || !current()) return;
     await _act(() async {
       final image = await _takePhoto();
-      if (image == null || !current()) return;
+      if (image == null ||
+          !current() ||
+          !await _canApply(scope) ||
+          !current()) {
+        return;
+      }
       draft.recordStart(
         name: name,
         facing: mallStartFacing(settings, MallDirection.straight),
@@ -880,6 +1489,7 @@ class _MallRecordPageState extends State<MallRecordPage>
   }
 
   Future<void> _recordOutdoorExit() async {
+    final scope = _captureScope;
     final incoming = draft.incomingId;
     final choices = draft.exitGateChoices;
     if (!_camera.running || _busy || choices.isEmpty) return;
@@ -953,6 +1563,7 @@ class _MallRecordPageState extends State<MallRecordPage>
     if (confirmed != true || !current()) return;
     await _act(() async {
       // Core validates same node, actual arrival and verified gate.
+      if (!await _canApply(scope) || !current()) return;
       draft.recordExit(gateId);
       _recordedDoor = null;
       _notice = t(
@@ -964,6 +1575,7 @@ class _MallRecordPageState extends State<MallRecordPage>
   }
 
   Future<void> _connectGate() => _act(() async {
+    final scope = _captureScope;
     final id = draft.incomingId;
     if (id == null || !draft.atStart) return;
     LocationFix? fix;
@@ -972,7 +1584,12 @@ class _MallRecordPageState extends State<MallRecordPage>
     } catch (_) {
       // A failed location request must leave an existing link untouched.
     }
-    if (!mounted || id != draft.incomingId || !_camera.running) return;
+    if (!mounted ||
+        id != draft.incomingId ||
+        !_camera.running ||
+        scope != _captureScope) {
+      return;
+    }
     if (fix == null ||
         !fix.usable(navigationNow(), const NavigationRules()) ||
         fix.accuracy > 10 ||
@@ -1108,6 +1725,13 @@ class _MallRecordPageState extends State<MallRecordPage>
       );
       return;
     }
+    if (!await _canApply(scope) ||
+        !mounted ||
+        !_camera.running ||
+        draft.incomingId != id ||
+        !fix.usable(navigationNow(), const NavigationRules())) {
+      return;
+    }
     draft.connectGate(
       MallGate(
         id,
@@ -1137,6 +1761,7 @@ class _MallRecordPageState extends State<MallRecordPage>
   Future<void> _lift([MallLift? waiting]) async {
     if (_guidedMode && waiting != null) return;
     final arrival = draft.incomingId;
+    final generation = _camera.generation, floorId = draft.floor.id;
     String value = '';
     final ok = await showDialog<bool>(
       context: context,
@@ -1159,6 +1784,13 @@ class _MallRecordPageState extends State<MallRecordPage>
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (_guidedMode && waiting == null)
+              Text(
+                t(
+                  '第 1 步：核對候梯位置。企喺已拍攝嘅候梯點，對照現場升降機組別。',
+                  'Step 1: check the waiting point. Stand at the recorded spot and check the lift group on site.',
+                ),
+              ),
             if (waiting != null)
               Text(
                 t(
@@ -1210,10 +1842,22 @@ class _MallRecordPageState extends State<MallRecordPage>
     if (!mounted ||
         ok != true ||
         !_camera.running ||
-        arrival != draft.incomingId) {
+        arrival != draft.incomingId ||
+        generation != _camera.generation ||
+        floorId != draft.floor.id) {
       return;
     }
     await _act(() async {
+      if (_guided case final session?) {
+        await session.verifyBase();
+        if (!mounted ||
+            !_camera.running ||
+            _camera.generation != generation ||
+            arrival != draft.incomingId ||
+            floorId != draft.floor.id) {
+          return;
+        }
+      }
       if (waiting == null) {
         draft.recordLiftWait(value);
         if (_guidedMode) {
@@ -1326,7 +1970,29 @@ class _MallRecordPageState extends State<MallRecordPage>
     await _camera.start(draft.id, draft.baseRevision + 1, monitorHealth: true);
   }
 
-  Future<void> _chooseLiftFloor() async {
+  List<String> _quickFloorChoices(MallLift lift) {
+    final source = draft.floorLabel(lift.waitId);
+    final choices = <String>[];
+    for (final label in [
+      ...draft.floors.map((f) => f.label),
+      t('地下', 'G/F'),
+      'L1',
+      'L2',
+      'L3',
+    ]) {
+      if (MallFloorEvidence.sameFloorLabel(source, label) ||
+          choices.any(
+            (prior) => MallFloorEvidence.sameFloorLabel(prior, label),
+          )) {
+        continue;
+      }
+      choices.add(label);
+      if (choices.length == 4) break;
+    }
+    return choices;
+  }
+
+  Future<void> _chooseLiftFloor([String? onSiteFloor]) async {
     final wait = _pendingLift;
     if (_busy ||
         wait == null ||
@@ -1334,83 +2000,103 @@ class _MallRecordPageState extends State<MallRecordPage>
         _camera.status == RouteCaptureStatus.stopUnconfirmed) {
       return;
     }
+    final original = draft,
+        session = _guided,
+        revision = _guided?.entry.revision,
+        generation = _camera.generation;
     final sourceId = draft.node(wait.waitId)!.floorId;
     final source = draft.floors.singleWhere((floor) => floor.id == sourceId);
     final known = draft.floors.where((floor) => floor.id != sourceId).toList();
+    if (onSiteFloor != null &&
+        !_quickFloorChoices(wait).contains(onSiteFloor)) {
+      return;
+    }
     String selected = 'new', typed = '';
-    final target = await showDialog<String>(
-      context: context,
-      builder: (dialog) => StatefulBuilder(
-        builder: (context, update) => AlertDialog(
-          scrollable: true,
-          title: _guidedDialogLabel(
-            '確認已到達另一樓層',
-            'Confirm actual arrival on another floor',
-            'Confirm floor',
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                t(
-                  '請實際乘搭 ${wait.group} 並離開升降機，企喺出口，核對目前樓層。唔好用升降機按鈕作樓層證據。',
-                  'Take lift ${wait.group}, exit it, stand at the landing and check the actual floor. Do not use a lift button as floor evidence.',
-                ),
+    final target =
+        onSiteFloor ??
+        await showDialog<String>(
+          context: context,
+          builder: (dialog) => StatefulBuilder(
+            builder: (context, update) => AlertDialog(
+              scrollable: true,
+              title: _guidedDialogLabel(
+                '確認已到達另一樓層',
+                'Confirm actual arrival on another floor',
+                'Confirm floor',
               ),
-              DropdownButtonFormField<String>(
-                initialValue: selected,
-                isExpanded: true,
-                decoration: InputDecoration(
-                  labelText: t('實際到達樓層', 'Actual floor reached'),
-                ),
-                items: [
-                  for (final floor in known)
-                    DropdownMenuItem(value: floor.id, child: Text(floor.label)),
-                  DropdownMenuItem(
-                    value: 'new',
-                    child: Text(t('新增樓層', 'Add a floor')),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    t(
+                      '請實際乘搭啱啱記錄嘅 ${wait.group}，離開升降機後喺出口核對樓層。同名唔代表同一組；升降機按鈕唔係樓層證據。',
+                      'Take the lift you just recorded (${wait.group}). Verify the floor at its landing. A matching lift name or a lift button does not verify the group or floor.',
+                    ),
                   ),
+                  DropdownButtonFormField<String>(
+                    initialValue: selected,
+                    isExpanded: true,
+                    decoration: InputDecoration(
+                      labelText: t('實際到達樓層', 'Actual floor reached'),
+                    ),
+                    items: [
+                      for (final floor in known)
+                        DropdownMenuItem(
+                          value: floor.id,
+                          child: Text(floor.label),
+                        ),
+                      DropdownMenuItem(
+                        value: 'new',
+                        child: Text(t('新增樓層', 'Add a floor')),
+                      ),
+                    ],
+                    onChanged: (value) =>
+                        update(() => selected = value ?? 'new'),
+                  ),
+                  if (selected == 'new')
+                    MallEditableLabel(
+                      label: t('樓層名稱', 'Floor name'),
+                      initial: typed,
+                      suggestionLabel: t(
+                        '揀常見樓層名稱',
+                        'Choose a common floor label',
+                      ),
+                      options: [t('地下', 'G/F'), 'L1', 'L2', 'L3'].where(
+                        (label) => !draft.floors.any(
+                          (f) =>
+                              MallFloorEvidence.sameFloorLabel(f.label, label),
+                        ),
+                      ),
+                      onChanged: (value) => update(() => typed = value.trim()),
+                    ),
                 ],
-                onChanged: (value) => update(() => selected = value ?? 'new'),
               ),
-              if (selected == 'new')
-                MallEditableLabel(
-                  label: t('樓層名稱', 'Floor name'),
-                  initial: typed,
-                  suggestionLabel: t('揀常見樓層名稱', 'Choose a common floor label'),
-                  options: [t('地下', 'G/F'), 'L1', 'L2', 'L3'].where(
-                    (label) => !draft.floors.any(
-                      (f) => MallFloorEvidence.sameFloorLabel(f.label, label),
-                    ),
-                  ),
-                  onChanged: (value) => update(() => typed = value.trim()),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialog),
+                  child: Text(t('取消', 'Cancel')),
                 ),
-            ],
+                FilledButton(
+                  onPressed: selected == 'new' && !MallMap.validLabel(typed)
+                      ? null
+                      : () => Navigator.pop(
+                          dialog,
+                          selected == 'new'
+                              ? typed
+                              : known
+                                    .singleWhere((f) => f.id == selected)
+                                    .label,
+                        ),
+                  child: _guidedDialogLabel(
+                    '已到達此樓層，繼續錄製',
+                    'At this floor, continue recording',
+                    'Continue',
+                  ),
+                ),
+              ],
+            ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialog),
-              child: Text(t('取消', 'Cancel')),
-            ),
-            FilledButton(
-              onPressed: selected == 'new' && !MallMap.validLabel(typed)
-                  ? null
-                  : () => Navigator.pop(
-                      dialog,
-                      selected == 'new'
-                          ? typed
-                          : known.singleWhere((f) => f.id == selected).label,
-                    ),
-              child: _guidedDialogLabel(
-                '已到達此樓層，繼續錄製',
-                'At this floor, continue recording',
-                'Continue',
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
+        );
     if (!mounted ||
         target == null ||
         _pendingLift?.waitId != wait.waitId ||
@@ -1418,6 +2104,19 @@ class _MallRecordPageState extends State<MallRecordPage>
       return;
     }
     await _act(() async {
+      bool current() =>
+          mounted &&
+          !_published &&
+          ModalRoute.of(context)?.isCurrent == true &&
+          identical(original, draft) &&
+          identical(_guided, session) &&
+          _guided?.entry.revision == revision &&
+          generation == _camera.generation &&
+          !_camera.running &&
+          _pendingLift?.waitId == wait.waitId;
+      if (!current()) return;
+      await session?.verifyBase();
+      if (!current()) return;
       // A spelling alias of the same physical source floor is not a lift trip.
       if (MallFloorEvidence.sameFloorLabel(source.label, target)) {
         throw const FormatException('Verify a different floor');
@@ -1507,6 +2206,7 @@ class _MallRecordPageState extends State<MallRecordPage>
         shops: draft.floorShops.toList(),
         photoLabels: image.recognizedLabels,
         nearbySignLabels: const [],
+        fallbackName: _suggestPointName(MallPointKind.start, lift: wait),
         liftExit: MallLiftExitEvidence(
           group: wait.group,
           floorLabel: draft.floor.label,
@@ -1530,6 +2230,7 @@ class _MallRecordPageState extends State<MallRecordPage>
       return;
     }
     await _act(() async {
+      await _guided!.verifyBase();
       if (!current()) return;
       if (!MallMap.validLabel(sign) ||
           (!MallFloorEvidence.reads(sign, image.recognizedLabels) &&
@@ -1632,7 +2333,15 @@ class _MallRecordPageState extends State<MallRecordPage>
         Semantics(
           header: true,
           child: Text(
-            t('升降機接駁 · ${lift.group}', 'Lift connection · ${lift.group}'),
+            selected
+                ? t(
+                    '第 3 步：核對出口 · ${lift.group}',
+                    'Step 3: verify the exit · ${lift.group}',
+                  )
+                : t(
+                    '第 2 步：轉換樓層 · ${lift.group}',
+                    'Step 2: travel in the lift · ${lift.group}',
+                  ),
           ),
         ),
         Text(
@@ -1651,6 +2360,31 @@ class _MallRecordPageState extends State<MallRecordPage>
             '確認相機停止後乘升降機。實際到達另一層先揀樓層。',
             'Take the lift only after camera capture stops. Choose the floor after actual arrival.',
           ),
+        if (!busy && !unconfirmed && !selected && !_camera.running) ...[
+          Text(
+            t(
+              '離開升降機、睇清楚現場樓層牌先揀。以下唔係自動定位；揀完仍須拍攝出口核對。其他樓層用「確認已到達另一樓層」。',
+              'After leaving the lift, read the fixed floor sign and select its floor. These are not location estimates. You must then photograph and verify the exit. For another floor, choose “Confirm actual arrival on another floor”.',
+            ),
+          ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              for (final label in _quickFloorChoices(lift))
+                ActionChip(
+                  onPressed: _busy ? null : () => _chooseLiftFloor(label),
+                  label: Text(
+                    t('我已到 $label', 'I’m at $label'),
+                    semanticsLabel: t(
+                      '已離開升降機，現場樓層牌係 $label',
+                      'I have left the lift and the floor sign here reads $label',
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
         if (mallCameraStatus(settings, _camera.status) case final status?)
           Semantics(liveRegion: true, child: Text(status)),
         if (selected && !busy && !unconfirmed)
@@ -1697,6 +2431,7 @@ class _MallRecordPageState extends State<MallRecordPage>
   }
 
   Future<void> _retake() async {
+    final scope = _captureScope;
     final id = await showDialog<String>(
       context: context,
       builder: (context) => SimpleDialog(
@@ -1743,6 +2478,7 @@ class _MallRecordPageState extends State<MallRecordPage>
         _notice = t('未能分辨左右，原相保留。', 'Facing unclear. Original retained.');
         return;
       }
+      if (!await _canApply(scope) || !draft.canRetakeReference(id)) return;
       draft.replaceReference(id, image);
       _recordedDoor = null;
       _notice = t('已替換，請覆核後儲存。', 'View replaced. Review before saving.');
@@ -1779,12 +2515,64 @@ class _MallRecordPageState extends State<MallRecordPage>
     });
   }
 
+  Future<void> _undoLastLeaf() async {
+    final id = draft.undoableLeafId, session = _guided;
+    if (id == null || session == null || _returnActive) return;
+    final label = draft.node(id)?.name;
+    if (label == null) return;
+    final approved = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(t('撤銷剛錄嘅末段？', 'Undo the last unpublished passage?')),
+        content: Text(
+          t(
+            '今次草稿去到「$label」嘅末段、末點相片同隨段新建嘅店門會移除。正式路網同舊版本不變。重新錄之前要核對實際位置同面向。',
+            'This removes the last draft passage to “$label”, its end-point photos and any shop door created with it. Published routes and history stay unchanged. Recheck your actual position and facing before recording.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: Text(t('保留', 'Keep')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: Text(t('確認撤銷未發布末段', 'Confirm undo of unpublished passage')),
+          ),
+        ],
+      ),
+    );
+    if (!mounted ||
+        approved != true ||
+        draft.undoableLeafId != id ||
+        !_camera.running) {
+      return;
+    }
+    await _act(() async {
+      await session.verifyBase();
+      if (!mounted || !_camera.running || draft.undoableLeafId != id) return;
+      draft.undoLastLeaf(id);
+      _recordedDoor = null;
+      _smartCompleted = false;
+      _smartSelectionPending = false;
+      await _checkpoint();
+      if (mounted && !_checkpointBlocked) {
+        _notice = t(
+          '已撤銷未發布末段。請重新核對實際位置同面向。',
+          'Unpublished passage undone. Recheck your actual position and facing.',
+        );
+      }
+    });
+  }
+
   Future<void> _moreRecordingActions() async {
     if (_collecting || _candidateReview) await _cancelCandidates();
     if (!mounted || !_camera.running) return;
     final incoming = draft.incomingId;
     final direction = draft.direction;
     final actions = <(String, String, FutureOr<void> Function())>[
+      if (_guidedMode && !_returnActive && draft.undoableLeafId != null)
+        ('撤銷上一個未發布末段', 'Undo last unpublished passage', _undoLastLeaf),
       if (incoming != null) ('拍沿路店招', 'Photograph a sign', _photographSign),
       if (draft.hasApproach)
         ('重拍到達前嘅畫面', 'Retake the before-arrival view', _captureApproach),
@@ -1850,8 +2638,37 @@ class _MallRecordPageState extends State<MallRecordPage>
   );
 
   Future<void> _beginDirection(MallDirection direction, {String? from}) async {
-    if (_pendingLift != null) return;
+    if (_pendingLift != null || _returnActive || _busy) return;
+    if (from != null) {
+      _returnActive = true;
+      _returnReselect = false;
+      bool accepted = false;
+      try {
+        accepted = await _verifyReturn(from);
+      } finally {
+        _returnActive = false;
+      }
+      if (!accepted) {
+        if (_returnReselect && mounted && _camera.running) {
+          await _continueFrom();
+        }
+        return;
+      }
+    }
+    final token = _captureScope;
+    final generation = _camera.generation;
     await _act(() async {
+      if (_guided case final session?) {
+        await session.verifyBase();
+        if (!mounted ||
+            !_camera.running ||
+            generation != _camera.generation ||
+            _captureScope != token ||
+            ModalRoute.of(context)?.isCurrent != true ||
+            _pendingLift != null) {
+          return;
+        }
+      }
       if (from != null) draft.continueFrom(from);
       _smartSelectionPending = false;
       draft.beginSegment(direction);
@@ -1891,7 +2708,7 @@ class _MallRecordPageState extends State<MallRecordPage>
     ],
   );
 
-  Widget _captureArrivalActions() {
+  List<Widget> _captureArrivalActions() {
     final choices = [
       _shutter(
         '拍攝固定位置／分叉',
@@ -1904,17 +2721,15 @@ class _MallRecordPageState extends State<MallRecordPage>
         () => _point(MallPointKind.door),
       ),
     ];
-    // Full-width alternate actions avoid pathological wrapping at 2x.
-    return _compactActions
-        ? Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: 4,
-            children: choices,
-          )
-        : Row(
-            spacing: 8,
-            children: [for (final button in choices) Expanded(child: button)],
-          );
+    // Keep the two full-width shutters as separate actions so neither
+    // is clipped in the limited primary viewport on a small screen.
+    if (_compactActions) return choices;
+    return [
+      Row(
+        spacing: 8,
+        children: [for (final button in choices) Expanded(child: button)],
+      ),
+    ];
   }
 
   ({List<Widget> details, List<Widget> actions}) _recordingStep() {
@@ -1965,6 +2780,12 @@ class _MallRecordPageState extends State<MallRecordPage>
             'Destination recorded: ${door.name}',
           ),
           Text(
+            t(
+              '已錄 ${draft.shopCount} 個目的地 · ${draft.segmentCount} 段路。',
+              '${draft.shopCount} destination(s) · ${draft.segmentCount} passage(s) recorded.',
+            ),
+          ),
+          Text(
             t('入口位於行走方向$side。', 'As you approached, the entrance was $side.'),
           ),
           if (_departureNode != null)
@@ -1992,7 +2813,7 @@ class _MallRecordPageState extends State<MallRecordPage>
           _button(
             '由目前位置繼續錄路',
             'Continue recording from here',
-            () => setState(() => _recordedDoor = null),
+            _continueAtDoor,
             filled: true,
           ),
         ],
@@ -2043,6 +2864,16 @@ class _MallRecordPageState extends State<MallRecordPage>
               '到地標、分叉或店門前幾步停低，手機向前。先拍到達前嘅畫面，唔好企喺地標旁邊先拍。',
               'Stop a few steps before the landmark, junction or shop entrance. Aim forward and capture the approach view before reaching it.',
             ),
+            if (_guidedMode &&
+                _collecting &&
+                _candidates?.frames.isNotEmpty == true) ...[
+              Text(
+                t(
+                  '如果已到現場，先核對沿路相片，再另外拍攝你而家企嘅位置。',
+                  'Already there? Review the approach, then take a separate photo where you are standing.',
+                ),
+              ),
+            ],
             if (_collecting && !_guidedMode)
               Text(
                 t(
@@ -2074,7 +2905,7 @@ class _MallRecordPageState extends State<MallRecordPage>
             _button('記錄升降機候梯點', 'Record lift waiting point', () => _lift()),
           _chooseDirection(),
         ] else if (draft.hasApproach)
-          _captureArrivalActions()
+          ..._captureArrivalActions()
         else ...[
           _button(
             _collecting ? '停止取景，揀沿路相片' : '開始沿路自動取景',
@@ -2088,11 +2919,33 @@ class _MallRecordPageState extends State<MallRecordPage>
                 : _startCandidates,
             filled: _collecting,
           ),
+          // Keep the manual shutter in place as photos arrive. New
+          // shortcuts must not move it out of reach or replace a pending tap.
           _shutter(
             '拍攝到達前嘅畫面',
             'Photograph the view before arrival',
             _captureApproach,
           ),
+          if (_guidedMode &&
+              _collecting &&
+              _candidates?.frames.isNotEmpty == true)
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                _button(
+                  '已到分叉或固定地標',
+                  'At the junction or landmark',
+                  () => _arrivedWithCandidates(MallPointKind.waypoint),
+                ),
+                _button(
+                  '已到店門',
+                  'At the shop entrance',
+                  () => _arrivedWithCandidates(MallPointKind.door),
+                ),
+              ],
+            ),
         ],
       ],
     );
@@ -2124,16 +2977,11 @@ class _MallRecordPageState extends State<MallRecordPage>
         if (_guidedMode)
           Semantics(
             header: true,
-            child: Text(
-              t('草稿已儲存 · 路網未發布', 'Draft saved · Map not published'),
-              semanticsLabel: t(
-                '上次確認的草稿已保留。未經檢查和儲存，不能用於導航。',
-                'The last confirmed draft is kept. Review and save the map before using it for navigation.',
-              ),
-            ),
+            child: Text(t('商場錄製進度', 'Mall recording progress')),
           ),
         if (cameraStatus != null)
           Semantics(liveRegion: true, child: Text(cameraStatus)),
+        if (_collecting && _candidateHint != null) Text(_candidateHint!),
         ...?step?.details,
         if (_camera.running && draft.approaches.isNotEmpty)
           TextButton.icon(
@@ -2217,6 +3065,7 @@ class _MallRecordPageState extends State<MallRecordPage>
         builder: (_) => MallTopologyPage(
           map: map,
           settings: settings,
+          verifiedViewIds: {for (final view in draft.views) view.viewId},
           beforeMap: widget.repairBaseline,
           unsaved: true,
           canSave: direct,
@@ -2530,38 +3379,76 @@ class _MallRecordPageState extends State<MallRecordPage>
     );
   }
 
+  _CompanionPhase get _phase {
+    if (_published) return _CompanionPhase.saved;
+    if (_publicationUnconfirmed || _checkpointBlocked) {
+      return _CompanionPhase.saving;
+    }
+    if (_reviewing) return _CompanionPhase.reviewing;
+    if (_camera.status == RouteCaptureStatus.starting) {
+      return _CompanionPhase.startingCamera;
+    }
+    if (_camera.status == RouteCaptureStatus.stopping) {
+      return _CompanionPhase.stoppingCamera;
+    }
+    if (_camera.status == RouteCaptureStatus.stopUnconfirmed) {
+      return _CompanionPhase.stopUnconfirmed;
+    }
+    if (_pendingLift != null && !_targetFloorSelected) {
+      return _CompanionPhase.transfer;
+    }
+    if (!_camera.running) return _CompanionPhase.paused;
+    if (_pendingLift != null) return _CompanionPhase.exit;
+    if (_returnActive) return _CompanionPhase.checkReturn;
+    if (_candidateReview) return _CompanionPhase.reviewingCandidates;
+    if (_collecting) return _CompanionPhase.walking;
+    if (draft.hasApproach) return _CompanionPhase.endpoint;
+    if (draft.direction != null) return _CompanionPhase.approaching;
+    return draft.incomingId == null
+        ? _CompanionPhase.checkStart
+        : _CompanionPhase.ready;
+  }
+
   Widget _guidedDockStatus() {
-    final status = _camera.status;
     final count = _candidates?.frames.length ?? 0;
-    final waiting = _pendingLift;
-    final short = _collecting
-        ? t('已暫存 $count 張（未儲存）', '$count photos held (not saved)')
-        : status == RouteCaptureStatus.starting
-        ? t('開啟相機中', 'Starting camera')
-        : status == RouteCaptureStatus.stopping
-        ? t('停止相機中', 'Stopping camera')
-        : status == RouteCaptureStatus.stopUnconfirmed
-        ? t('停止相機未確認', 'Stop not confirmed')
-        : waiting != null && !_targetFloorSelected
-        ? t('待確認到達樓層', 'Verify floor reached')
-        : !_camera.running
-        ? t('相機未開啟', 'Camera stopped')
-        : waiting != null
-        ? t('待拍攝升降機出口', 'Capture lift exit')
-        : draft.hasApproach
-        ? t('待拍攝實際終點', 'Capture actual endpoint')
-        : draft.direction != null
-        ? t('待拍攝到達前嘅畫面', 'Photograph the view before arrival')
-        : draft.incomingId == null
-        ? t('待核對現場位置', 'Verify position')
-        : t('已確認位置', 'Position confirmed');
+    final short = switch (_phase) {
+      _CompanionPhase.walking => t(
+        '已暫存 $count 張（未儲存）',
+        '$count photos held (not saved)',
+      ),
+      _CompanionPhase.startingCamera => t('開啟相機中', 'Starting camera'),
+      _CompanionPhase.stoppingCamera => t('停止相機中', 'Stopping camera'),
+      _CompanionPhase.stopUnconfirmed => t('停止相機未確認', 'Stop not confirmed'),
+      _CompanionPhase.transfer => t('待確認到達樓層', 'Verify floor reached'),
+      _CompanionPhase.paused => t('相機未開啟', 'Camera stopped'),
+      _CompanionPhase.exit => t('待拍攝升降機出口', 'Capture lift exit'),
+      _CompanionPhase.endpoint => t('待拍攝實際終點', 'Capture actual endpoint'),
+      _CompanionPhase.approaching => t(
+        '待拍攝到達前嘅畫面',
+        'Photograph the view before arrival',
+      ),
+      _CompanionPhase.checkStart ||
+      _CompanionPhase.checkReturn => t('待核對現場位置', 'Verify position'),
+      _CompanionPhase.ready => t('已確認位置', 'Position confirmed'),
+      _CompanionPhase.reviewingCandidates => t(
+        '核對沿路相片',
+        'Reviewing route photos',
+      ),
+      _CompanionPhase.reviewing => t('核對路線', 'Reviewing route'),
+      _CompanionPhase.saving => t('待核對儲存結果', 'Check save result'),
+      _CompanionPhase.saved => t('路線已儲存', 'Route saved'),
+    };
     return Semantics(
       key: _collecting
           ? const ValueKey('guided-candidate-count')
           : const ValueKey('guided-live-status'),
       liveRegion: true,
       child: Text(
-        '$short · ${draft.floor.label}',
+        [
+          short,
+          draft.floor.label,
+          if (draft.incomingId case final id?) draft.node(id)?.name,
+        ].whereType<String>().join(' · '),
         maxLines: 2,
         overflow: TextOverflow.ellipsis,
         semanticsLabel: _collecting
@@ -2570,8 +3457,8 @@ class _MallRecordPageState extends State<MallRecordPage>
                 'Recording floor ${draft.floor.label}. Automatic capture: $count photos held, not saved. Companion review required.',
               )
             : t(
-                '錄製樓層 ${draft.floor.label}，$short',
-                'Recording floor ${draft.floor.label}, $short',
+                '錄製樓層 ${draft.floor.label}，${draft.incomingId == null ? "" : draft.node(draft.incomingId!)?.name ?? ""}，$short',
+                'Recording floor ${draft.floor.label}, ${draft.incomingId == null ? "" : draft.node(draft.incomingId!)?.name ?? ""}, $short',
               ),
         textAlign: TextAlign.center,
       ),
@@ -2583,8 +3470,14 @@ class _MallRecordPageState extends State<MallRecordPage>
     List<Widget> actions, {
     required bool showStatus,
   }) {
-    final height = (body.maxHeight - 4 - (body.maxHeight >= 240 ? 48 : 0))
-        .clamp(0.0, body.maxHeight);
+    // Reserve the live preview plus room for independently scrollable
+    // details. Candidate shortcuts can scroll without hiding the camera.
+    final reserve = showStatus && _camera.running && body.maxHeight >= 420
+        ? 136.0
+        : body.maxHeight >= 240
+        ? 48.0
+        : 0.0;
+    final height = (body.maxHeight - 4 - reserve).clamp(0.0, body.maxHeight);
     final leading = <Widget>[
       if (showStatus) _guidedDockStatus(),
       if (actions.isNotEmpty) actions.first,
@@ -2687,20 +3580,42 @@ class _MallRecordPageState extends State<MallRecordPage>
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (widget.repairDescription case final label?)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-              child: Semantics(
-                container: true,
-                header: true,
-                child: Text(
-                  t('今次補錄：$label', 'Recording to repair: $label'),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  semanticsLabel: t(
-                    '今次只補錄 $label。仍須核對現場位置及面向。',
-                    'Recording only $label. Verify the actual position and facing.',
+            TextButton(
+              key: const ValueKey('mall-repair-target-details'),
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (dialog) => AlertDialog(
+                  scrollable: true,
+                  title: Text(t('今次補錄嘅路段', 'Passage to record')),
+                  content: Text(
+                    t(
+                      '今次只補錄：$label。繼續前，請核對現場位置同面向。',
+                      'Record only: $label. Verify your actual location and facing before continuing.',
+                    ),
                   ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(dialog),
+                      child: Text(t('返回', 'Back')),
+                    ),
+                  ],
                 ),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      t('今次補錄：$label', 'Recording to repair: $label'),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      semanticsLabel: t(
+                        '查看今次補錄嘅路段：$label。仍須核對現場位置及面向。',
+                        'View the passage to record: $label. Verify the actual position and facing.',
+                      ),
+                    ),
+                  ),
+                  const Icon(Icons.info_outline),
+                ],
               ),
             ),
           SizedBox(
@@ -2754,6 +3669,14 @@ class _MallRecordPageState extends State<MallRecordPage>
                                 child: Text(_notice!),
                               ),
                             ...parts.details,
+                            if (_guidedMode)
+                              Semantics(
+                                liveRegion: _savingDraft || _checkpointBlocked,
+                                child: Text(
+                                  _saveStatus(),
+                                  key: const ValueKey('mall-draft-save-status'),
+                                ),
+                              ),
                           ],
                         ),
                       ),
@@ -2802,8 +3725,8 @@ class _MallRecordPageState extends State<MallRecordPage>
         ),
         content: Text(
           t(
-            '已確認嘅錄路進度可稍後繼續。未確認相片唔會變成正式路網。',
-            'Confirmed recording progress can be resumed later. Unconfirmed photos will not become a published map.',
+            '今次錄製：${draft.segmentCount} 條路段、${draft.shopCount} 間店舖。${draft.direction != null ? "目前路段尚未完成。" : ""}已確認嘅草稿可以稍後繼續。放棄本次錄製只會移除呢份草稿，唔會刪除正式路網或舊版本。未確認相片唔會成為正式路網。',
+            'This recording: ${draft.segmentCount} passages, ${draft.shopCount} shops. ${draft.direction != null ? "The current passage is unfinished. " : ""}Keep confirmed draft progress to resume later. Discard removes only this draft, never published maps or past versions. Unconfirmed photos do not become a published map.',
           ),
         ),
         actions: [
@@ -2943,6 +3866,8 @@ class _MallCandidateReviewDialogState
     extends State<_MallCandidateReviewDialog> {
   int? _approach;
   final _earlier = <int>{};
+  final _recommended = <int>{};
+  bool _showAll = false;
 
   @override
   void initState() {
@@ -2956,6 +3881,7 @@ class _MallCandidateReviewDialogState
       )!;
       _approach = suggested.approach;
       _earlier.addAll(suggested.earlier);
+      _recommended.addAll([suggested.approach, ...suggested.earlier]);
     }
   }
 
@@ -3009,6 +3935,12 @@ class _MallCandidateReviewDialogState
                               'Confirm these were captured along the chosen direction. Choose a view approaching, but not at, the next landmark; optionally select up to two earlier views.',
                             ),
                           ),
+                          Text(
+                            t(
+                              '已暫存 ${frames.length} 張沿途相片，尚未儲存。',
+                              '${frames.length} route photos held, not yet saved.',
+                            ),
+                          ),
                           if (widget.recommend && valid)
                             Text(
                               t(
@@ -3016,66 +3948,85 @@ class _MallCandidateReviewDialogState
                                 'Suggested before-arrival photo and earlier route photos. Review, change or capture manually.',
                               ),
                             ),
-                          for (var i = 0; i < frames.length; i++) ...[
-                            ExcludeSemantics(
-                              child: Image.memory(
-                                frames[i].capture.frame.bytes,
-                                height: 100,
-                                fit: BoxFit.contain,
+                          if (widget.recommend &&
+                              frames.length > _recommended.length)
+                            TextButton(
+                              onPressed: () =>
+                                  setState(() => _showAll = !_showAll),
+                              child: Text(
+                                _showAll
+                                    ? t(
+                                        '只睇推薦相片',
+                                        'Show recommended photos only',
+                                      )
+                                    : t('查看其他相片', 'View other photos'),
                               ),
                             ),
-                            Semantics(
-                              selected: selected == i,
-                              child: OutlinedButton(
-                                onPressed: () => setState(() {
-                                  _approach = i;
-                                  _earlier.removeWhere((j) => j >= i);
-                                }),
-                                child: Text(
-                                  compact
-                                      ? t(
-                                          '候選 ${i + 1}：選作到達前相片',
-                                          'Before-arrival photo ${i + 1}',
-                                        )
-                                      : t(
-                                          '候選 ${i + 1}：選作到達前相片',
-                                          'Photo ${i + 1}: use as the before-arrival photo',
-                                        ),
-                                  semanticsLabel: t(
-                                    '候選 ${i + 1}：選作到達前相片',
-                                    'Photo ${i + 1}: use as the before-arrival photo',
-                                  ),
-                                  textAlign: TextAlign.center,
+                          for (var i = 0; i < frames.length; i++)
+                            if (!widget.recommend ||
+                                _showAll ||
+                                _recommended.contains(i) ||
+                                i == selected ||
+                                _earlier.contains(i)) ...[
+                              ExcludeSemantics(
+                                child: Image.memory(
+                                  frames[i].capture.frame.bytes,
+                                  height: 100,
+                                  fit: BoxFit.contain,
                                 ),
                               ),
-                            ),
-                            if (selected == i)
-                              Text(
-                                t('已選到達前相片', 'Before-arrival photo selected'),
-                              ),
-                            if (selected != null && i < selected)
-                              CheckboxListTile(
-                                contentPadding: EdgeInsets.zero,
-                                title: Text(
-                                  t(
-                                    '加入途中參考相片 ${i + 1}',
-                                    'Add reference photo ${i + 1} along route',
+                              Semantics(
+                                selected: selected == i,
+                                child: OutlinedButton(
+                                  onPressed: () => setState(() {
+                                    _approach = i;
+                                    _earlier.removeWhere((j) => j >= i);
+                                  }),
+                                  child: Text(
+                                    compact
+                                        ? t(
+                                            '候選 ${i + 1}：選作到達前相片',
+                                            'Before-arrival photo ${i + 1}',
+                                          )
+                                        : t(
+                                            '候選 ${i + 1}：選作到達前相片',
+                                            'Photo ${i + 1}: use as the before-arrival photo',
+                                          ),
+                                    semanticsLabel: t(
+                                      '候選 ${i + 1}：選作到達前相片',
+                                      'Photo ${i + 1}: use as the before-arrival photo',
+                                    ),
+                                    textAlign: TextAlign.center,
                                   ),
                                 ),
-                                value: _earlier.contains(i),
-                                onChanged:
-                                    _earlier.contains(i) ||
-                                        _earlier.length < widget.extraLimit
-                                    ? (checked) => setState(() {
-                                        if (checked == true) {
-                                          _earlier.add(i);
-                                        } else {
-                                          _earlier.remove(i);
-                                        }
-                                      })
-                                    : null,
                               ),
-                          ],
+                              if (selected == i)
+                                Text(
+                                  t('已選到達前相片', 'Before-arrival photo selected'),
+                                ),
+                              if (selected != null && i < selected)
+                                CheckboxListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  title: Text(
+                                    t(
+                                      '加入途中參考相片 ${i + 1}',
+                                      'Add reference photo ${i + 1} along route',
+                                    ),
+                                  ),
+                                  value: _earlier.contains(i),
+                                  onChanged:
+                                      _earlier.contains(i) ||
+                                          _earlier.length < widget.extraLimit
+                                      ? (checked) => setState(() {
+                                          if (checked == true) {
+                                            _earlier.add(i);
+                                          } else {
+                                            _earlier.remove(i);
+                                          }
+                                        })
+                                      : null,
+                                ),
+                            ],
                         ],
                       ],
                     ),

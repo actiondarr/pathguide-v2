@@ -253,6 +253,8 @@ void main() {
       await t.tap(find.text('錄路及管理（同行者）'));
       await t.pumpAndSettle();
       await captureG15(t, '06-route-management');
+      await t.tap(find.text('錄製新路線'));
+      await t.pumpAndSettle();
       final outdoor = find.text('錄製戶外路線');
       await t.tap(outdoor);
       await t.pumpAndSettle();
@@ -264,6 +266,11 @@ void main() {
       await t.pumpAndSettle();
       expect(methods, contains('stopLocation'));
 
+      await t.ensureVisible(find.text('進階管理'));
+      await t.tap(find.text('進階管理'));
+      await t.pumpAndSettle();
+      await t.ensureVisible(find.text('已錄戶外路線'));
+      await t.pumpAndSettle();
       await t.tap(find.text('已錄戶外路線'));
       await t.pumpAndSettle();
       expect(fullLibrary, findsOneWidget);

@@ -22,6 +22,7 @@ class OutdoorRouteList extends StatefulWidget {
     super.key,
     required this.settings,
     this.showHeading = true,
+    this.savedReview,
     this.openStore,
     this.replayBuilder,
     this.directionalReplayBuilder,
@@ -34,6 +35,15 @@ class OutdoorRouteList extends StatefulWidget {
   });
   final AppSettings settings;
   final OutdoorRouteListMode mode;
+
+  /// Open only this acknowledged saved version; never substitute a newer route.
+  final ({
+    String id,
+    int version,
+    String manifest,
+    OutdoorReviewSection section,
+  })?
+  savedReview;
   final VoidCallback? onFinished, onSearchDestination;
   final bool showHeading;
   final Widget Function(RouteSnapshot, bool startImmediately)? replayBuilder;
@@ -88,7 +98,41 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
     if (_shortcuts && !_busy && state == AppLifecycleState.resumed) _load();
   }
 
+  bool _receiptOpened = false;
+
   Future<void> _load() async {
+    final receipt = widget.savedReview;
+    if (receipt != null) {
+      if (_receiptOpened) {
+        if (mounted) setState(() => _busy = false);
+        return;
+      }
+      _receiptOpened = true;
+      try {
+        _store ??= await (widget.openStore ?? OutdoorRouteStore.open)();
+        final entry = await _freshEntry(receipt.id);
+        if (_blocked(entry)) throw StateError("Saved route unavailable");
+        if (!mounted) return;
+        setState(() => _busy = false);
+        await _preview(entry);
+      } catch (_) {
+        if (mounted) {
+          setState(() {
+            _busy = false;
+            _actionError = tr(
+              '未能核對啱啱儲存嘅版本。',
+              'The saved version could not be verified.',
+            );
+          });
+        }
+      }
+      if (mounted &&
+          _actionError == null &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.pop(context);
+      }
+      return;
+    }
     if (_shortcuts &&
         widget.settings.outdoorRouteFavorites.isEmpty &&
         (widget.recentShortcutLimit == 0 ||
@@ -391,14 +435,23 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
       var snapshot = _shortcuts
           ? await _freshShortcut(entry)
           : await _freshSelection(entry);
+      final receipt = widget.savedReview;
+      if (receipt != null &&
+          (entry.id != receipt.id ||
+              snapshot.version != receipt.version ||
+              snapshot.manifestSha != receipt.manifest)) {
+        throw StateError('Saved review version changed');
+      }
       var approvalEntry = entry;
       final track = snapshot.document.outdoor;
       if (!mounted) return;
       if (track == null) throw const FormatException('Not an outdoor route');
+      if (receipt != null && ModalRoute.of(context)?.isCurrent != true) return;
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
           builder: (previewContext) => OutdoorRoutePreviewPage(
             name: snapshot.displayName,
+            initialSection: receipt?.section,
             track: track,
             english: widget.settings.language == AppLanguage.english,
             reverseVerifiedSegments: snapshot.canReplayReverse
@@ -1017,6 +1070,22 @@ class _OutdoorRouteListState extends State<OutdoorRouteList>
 
   @override
   Widget build(BuildContext context) {
+    if (widget.savedReview != null) {
+      return Padding(
+        padding: const EdgeInsets.all(16),
+        child: Semantics(
+          liveRegion: true,
+          child: Text(
+            _actionError == null
+                ? tr('路線已儲存。正在核對版本…', 'Route saved. Checking its version…')
+                : tr(
+                    '路線已儲存，但未能開啟相同版本嘅覆核。請返回熟悉路線重新核對。',
+                    'Route saved, but the same version could not be opened for review. Reopen it in Familiar Routes.',
+                  ),
+          ),
+        ),
+      );
+    }
     if (_shortcuts &&
         !_busy &&
         !_error &&

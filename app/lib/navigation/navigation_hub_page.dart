@@ -292,7 +292,9 @@ class _MapFavouriteShortcutsState extends State<MapFavouriteShortcuts>
   }
 }
 
-class RouteManagementPage extends StatelessWidget {
+typedef CompanionDraftCounts = ({int indoor, int outdoor});
+
+class RouteManagementPage extends StatefulWidget {
   const RouteManagementPage({
     super.key,
     required this.settings,
@@ -303,8 +305,11 @@ class RouteManagementPage extends StatelessWidget {
     required this.onManageFloorLift,
     required this.onOutdoorDrafts,
     required this.onIndoorDrafts,
+    this.onAddDestination,
+    this.onCheckMall,
+    this.onUpdateMall,
+    this.loadDrafts,
   });
-
   final AppSettings settings;
   final VoidCallback onRecordOutdoor,
       onRecordIndoor,
@@ -313,6 +318,60 @@ class RouteManagementPage extends StatelessWidget {
       onManageFloorLift,
       onOutdoorDrafts,
       onIndoorDrafts;
+  final VoidCallback? onAddDestination, onCheckMall, onUpdateMall;
+  final Future<CompanionDraftCounts> Function()? loadDrafts;
+  @override
+  State<RouteManagementPage> createState() => _RouteManagementPageState();
+}
+
+class _RouteManagementPageState extends State<RouteManagementPage> {
+  Future<CompanionDraftCounts>? _drafts;
+  int? _expanded;
+  bool _active = false;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final active = ModalRoute.isCurrentOf(context) ?? true;
+    if (active && !_active) _drafts = widget.loadDrafts?.call();
+    _active = active;
+  }
+
+  String t(String zh, String en) =>
+      widget.settings.language == AppLanguage.english ? en : zh;
+  Widget task(
+    int index,
+    String zh,
+    String en,
+    IconData icon,
+    List<(String, String, VoidCallback)> choices,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        GuideManagementEntry(
+          title: t(zh, en),
+          icon: icon,
+          onPressed: () {
+            if (choices.length == 1) {
+              choices.single.$3();
+              return;
+            }
+            setState(() => _expanded = _expanded == index ? null : index);
+          },
+        ),
+        if (_expanded == index)
+          for (final choice in choices)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(start: 16),
+              child: ListTile(
+                title: Text(t(choice.$1, choice.$2)),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: choice.$3,
+              ),
+            ),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -320,69 +379,119 @@ class RouteManagementPage extends StatelessWidget {
       toolbarHeight: MediaQuery.textScalerOf(context).scale(16) > 24 ? 100 : 64,
       title: Semantics(
         header: true,
-        label: _language('錄路及管理（同行者）', 'Record & manage routes (companion)'),
+        label: t('錄路及管理（同行者）', 'Record & manage routes (companion)'),
         excludeSemantics: true,
         child: Text(
           MediaQuery.textScalerOf(context).scale(16) > 24
-              ? _language('同行者路線管理', 'Companion routes')
-              : _language('錄路及管理（同行者）', 'Record & manage routes (companion)'),
+              ? t('同行者路線管理', 'Companion routes')
+              : t('錄路及管理（同行者）', 'Record & manage routes (companion)'),
           maxLines: 2,
-          overflow: TextOverflow.clip,
         ),
       ),
     ),
     body: SafeArea(
-      child: ListView(
-        padding: const EdgeInsets.all(20),
-        children: [
-          _section('新增及補錄', 'Record and extend'),
-          GuideManagementEntry(
-            title: _language('錄製／補錄商場路網', 'Record or extend mall maps'),
-            icon: Icons.photo_camera_outlined,
-            onPressed: onRecordIndoor,
-          ),
-          GuideManagementEntry(
-            title: _language('錄製戶外路線', 'Record outdoor route'),
-            icon: Icons.radio_button_checked,
-            onPressed: onRecordOutdoor,
-          ),
-          _section('已錄路線及路網', 'Recorded routes and maps'),
-          GuideManagementEntry(
-            title: _language('已錄戶外路線', 'Recorded outdoor routes'),
-            icon: Icons.map_outlined,
-            onPressed: onManageOutdoor,
-          ),
-          GuideManagementEntry(
-            title: _language('商場路網管理', 'Manage mall maps'),
-            icon: Icons.storefront_outlined,
-            onPressed: onManageMall,
-          ),
-          GuideManagementEntry(
-            title: _language('樓層及升降機管理', 'Manage floors and lifts'),
-            icon: Icons.elevator_outlined,
-            onPressed: onManageFloorLift,
-          ),
-          _section('草稿及恢復', 'Drafts and recovery'),
-          GuideManagementEntry(
-            title: _language('戶外草稿', 'Outdoor drafts'),
-            icon: Icons.folder_open,
-            onPressed: onOutdoorDrafts,
-          ),
-          GuideManagementEntry(
-            title: _language('室內草稿', 'Indoor drafts'),
-            icon: Icons.folder_open,
-            onPressed: onIndoorDrafts,
-          ),
-        ],
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            task(0, '錄製新路線', 'Record a new route', Icons.add_road, [
+              ('錄製戶外路線', 'Record outdoor route', widget.onRecordOutdoor),
+              ('錄製商場路線', 'Record a mall route', widget.onRecordIndoor),
+              (
+                '接續已錄商場入口',
+                'Extend a recorded mall entrance',
+                widget.onAddDestination ?? widget.onManageMall,
+              ),
+            ]),
+            task(
+              1,
+              '加入新目的地',
+              'Add a destination',
+              Icons.add_location_alt_outlined,
+              [
+                (
+                  '選擇已有商場',
+                  'Choose a recorded mall',
+                  widget.onAddDestination ?? widget.onManageMall,
+                ),
+              ],
+            ),
+            if (_drafts != null)
+              FutureBuilder<CompanionDraftCounts>(
+                future: _drafts,
+                builder: (context, state) {
+                  if (state.hasError) {
+                    return TextButton(
+                      onPressed: () =>
+                          setState(() => _drafts = widget.loadDrafts?.call()),
+                      child: Text(
+                        t('未能查閱草稿，重試', 'Could not check drafts. Retry'),
+                      ),
+                    );
+                  }
+                  final c = state.data;
+                  if (c == null || (c.indoor == 0 && c.outdoor == 0)) {
+                    return const SizedBox.shrink();
+                  }
+                  return task(
+                    2,
+                    '繼續未完成錄製',
+                    'Resume unfinished recording',
+                    Icons.play_arrow,
+                    [
+                      if (c.indoor > 0)
+                        (
+                          '室內草稿（${c.indoor}）',
+                          'Indoor drafts (${c.indoor})',
+                          widget.onIndoorDrafts,
+                        ),
+                      if (c.outdoor > 0)
+                        (
+                          '戶外草稿（${c.outdoor}）',
+                          'Outdoor drafts (${c.outdoor})',
+                          widget.onOutdoorDrafts,
+                        ),
+                    ],
+                  );
+                },
+              ),
+            task(3, '更新已有路線', 'Update a recorded route', Icons.edit_road, [
+              (
+                '商場封路、搬舖或補錄',
+                'Mall closure, moved shop or repair',
+                widget.onUpdateMall ?? widget.onManageMall,
+              ),
+              (
+                '更新或補錄戶外路線',
+                'Update or repair an outdoor route',
+                widget.onManageOutdoor,
+              ),
+            ]),
+            task(
+              4,
+              '檢查已錄路線',
+              'Check a recorded route',
+              Icons.fact_check_outlined,
+              [
+                (
+                  '商場目的地及去回程',
+                  'Mall destinations and directions',
+                  widget.onCheckMall ?? widget.onManageMall,
+                ),
+                ('已錄戶外路線', 'Recorded outdoor routes', widget.onManageOutdoor),
+              ],
+            ),
+            task(5, '進階管理', 'Advanced tools', Icons.tune, [
+              ('商場路網管理', 'Manage mall maps', widget.onManageMall),
+              ('樓層及升降機管理', 'Manage floors and lifts', widget.onManageFloorLift),
+              ('戶外草稿', 'Outdoor drafts', widget.onOutdoorDrafts),
+              ('室內草稿', 'Indoor drafts', widget.onIndoorDrafts),
+              ('已錄戶外路線', 'Recorded outdoor routes', widget.onManageOutdoor),
+            ]),
+          ],
+        ),
       ),
     ),
-  );
-
-  String _language(String zh, String en) =>
-      settings.language == AppLanguage.english ? en : zh;
-
-  Widget _section(String zh, String en) => Padding(
-    padding: const EdgeInsets.only(top: 12),
-    child: Semantics(header: true, child: Text(_language(zh, en))),
   );
 }

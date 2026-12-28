@@ -394,8 +394,8 @@ class _OutdoorCoveredRecordPageState extends State<OutdoorCoveredRecordPage>
         ? (
             t('第 1 步：入口', 'Step 1: entrance'),
             t(
-              '喺入口企定，揀一個唔會移動嘅地標。先拍入口，再拍沿路地標，最後拍出口。',
-              'Stand at the entrance and choose a fixed landmark. Record the entrance, then landmarks along the way, then the exit.',
+              '喺實際入口企定，等兩次精確 GPS 定位。面向一個唔會移動嘅地標拍入口；相片唔可以代替定位。',
+              'Stand still at the entrance for two precise GPS fixes. Face a fixed landmark and take the entrance photo. A photo cannot replace GPS.',
             ),
           )
         : (
@@ -461,6 +461,21 @@ class _OutdoorCoveredRecordPageState extends State<OutdoorCoveredRecordPage>
                       'Companion: confirm actual level, fixed landmark and facing. GPS cannot distinguish levels.',
                     ),
                   ),
+                  if (_anchors.isNotEmpty)
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        _entry.length == 2
+                            ? t(
+                                '入口相片及兩次 GPS 定位已記錄。出口仍要另外核對。',
+                                'Entrance photo and two GPS fixes recorded. The exit needs its own check.',
+                              )
+                            : t(
+                                '已保留入口相片，但入口未有兩次有效 GPS 定位。呢張相唔會授權接駁。',
+                                'Entrance photo kept, but two valid entrance GPS fixes are missing. The photo does not verify the connection.',
+                              ),
+                      ),
+                    ),
                   if (_camera.running)
                     MallPreview(builder: widget.previewBuilder),
                   if (mallCameraStatus(widget.settings, _camera.status)

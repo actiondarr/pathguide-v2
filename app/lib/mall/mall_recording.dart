@@ -247,7 +247,13 @@ class MallRecording {
         !atStart ||
         _direction != null ||
         node(wait)!.floorId == floor.id ||
-        !MallMap.validLabel(floorSign)) {
+        !MallMap.validLabel(floorSign) ||
+        MallFloorEvidence.conflicts(
+          previewMap(),
+          floor.id,
+          const <String>[],
+          verifiedFloorSign: floorSign,
+        )) {
       throw const FormatException('Invalid lift exit');
     }
     _lifts[wait] = MallLift(l.group, wait, exitId: exit, floorSign: floorSign);
@@ -340,6 +346,87 @@ class MallRecording {
     _media.removeWhere((sha, _) => removeHashes.contains(sha));
   }
 
+  // Only the last new terminal branch in this in-memory session is undoable.
+  // Do not recreate destructive authority from a saved or restored snapshot.
+  ({String edge, String origin, String? newShop, MallDirection? previousHint})?
+  _lastLeaf;
+  String? get undoableLeafId {
+    final last = _lastLeaf;
+    if (last == null ||
+        last.edge != _incomingId ||
+        _direction != null ||
+        _committedSegmentIds.contains(last.edge)) {
+      return null;
+    }
+    final edge = _segments[last.edge];
+    if (edge == null ||
+        edge.blocked ||
+        _starts.values.any((s) => s.nodeId == edge.toId) ||
+        _segments.values.any(
+          (s) =>
+              s.id != edge.id && (s.fromId == edge.toId || s.toId == edge.toId),
+        ) ||
+        _turns.keys.any(
+          (k) =>
+              k.incomingId == edge.id ||
+              (k.outgoingId == edge.id && k.incomingId != last.origin),
+        ) ||
+        _unfinished.containsKey(edge.id) ||
+        _lifts.containsKey(edge.id) ||
+        _exits.values.any((e) => e.arrivalSegmentId == edge.id) ||
+        _signs.values.any(
+          (s) => s.nodeId == edge.toId || s.segmentId == edge.id,
+        ) ||
+        _pendingSigns.values.any(
+          (s) => s.nodeId == edge.toId || s._segmentId == edge.id,
+        ) ||
+        _shops.values.any(
+          (s) =>
+              s.entrances.containsKey(edge.id) &&
+              (s.id != last.newShop || s.entrances.length != 1),
+        )) {
+      return null;
+    }
+    return edge.id;
+  }
+
+  /// No filesystem delete. Only prune this private recording's unreferenced
+  /// in-memory media. The journal retains its own independent version and CAS.
+  void undoLastLeaf(String expectedEdge) {
+    if (undoableLeafId != expectedEdge) {
+      throw const FormatException('Cannot undo this recorded passage');
+    }
+    final last = _lastLeaf!,
+        edge = _segments[expectedEdge]!,
+        ids = edge.orderedViewIds.toSet();
+    final removed = _views.where((v) => ids.contains(v.viewId)).toList();
+    if (removed.length != ids.length ||
+        removed.any((v) => v.nodeId != edge.id)) {
+      throw const FormatException('Unverified references; undo blocked');
+    }
+    _segments.remove(edge.id);
+    _nodes.remove(edge.toId);
+    _turns.remove((incomingId: last.origin, outgoingId: edge.id));
+    if (last.newShop != null) _shops.remove(last.newShop);
+    if (last.previousHint case final hint?) _unfinished[last.origin] = hint;
+    _views.removeWhere((v) => ids.contains(v.viewId));
+    final remaining = {
+      for (final v in _views) ...[
+        v.imageSha,
+        if (v.featureSha != null) v.featureSha!,
+      ],
+    };
+    for (final v in removed) {
+      for (final sha in [v.imageSha, if (v.featureSha != null) v.featureSha!]) {
+        if (!remaining.contains(sha)) _media.remove(sha);
+      }
+    }
+    _lastLeaf = null;
+    _lastRecordedAnchorId = null;
+    // Undoing data does not mean the user has walked back to the old pose.
+    _incomingId = null;
+  }
+
   int get segmentCount => _segments.length;
   int get shopCount => _shops.length;
   Iterable<String> get references =>
@@ -391,7 +478,26 @@ class MallRecording {
   final Map<String, Uint8List> _media;
   final _pendingSigns = <String, MallSignDraft>{};
   final _segmentSigns = <MallSignDraft>[];
-  String? _incomingId;
+  String? _incomingId, _lastRecordedAnchorId;
+  String? _repairSegmentId;
+  Set<String> _repairShopIds = const {};
+  String? get repairSegmentId => _repairSegmentId;
+  Set<String> get repairShopIds => _repairShopIds;
+
+  /// Supplies a form hint, never a selected route or live position.
+  void describeRepair(String? segment, Iterable<String> shops) {
+    if (baseVersion <= 0 ||
+        (segment == null && shops.isEmpty) ||
+        (segment != null &&
+            (!_committedSegmentIds.contains(segment) ||
+                !_segments.containsKey(segment))) ||
+        !_shops.keys.toSet().containsAll(shops)) {
+      throw const FormatException('Invalid repair source');
+    }
+    _repairSegmentId = segment;
+    _repairShopIds = Set.unmodifiable(shops);
+  }
+
   MallDirection? _direction;
   MallCapture? _approach;
   List<MallCapture> _intermediate = const [];
@@ -429,6 +535,16 @@ class MallRecording {
       if (!segment.blocked && node(segment.id)?.floorId == floor.id)
         segment.id: (label: _nodes[segment.fromId]!.name, isStart: false),
   };
+
+  /// Arrival image only. An earlier approach image is not proof of arrival.
+  Uint8List? returnReference(String id) {
+    if (!approaches.containsKey(id)) return null;
+    final viewId = _starts[id]?.viewId ?? _segments[id]?.endViewId;
+    final view = _views
+        .where((v) => v.nodeId == id && v.viewId == viewId)
+        .firstOrNull;
+    return view == null ? null : _media[view.imageSha];
+  }
 
   static String newId() => newRouteToken();
 
@@ -488,6 +604,7 @@ class MallRecording {
     _starts[start.id] = start;
     _attach(view, capture);
     _incomingId = start.id;
+    _lastRecordedAnchorId = start.id;
     return start;
   }
 
@@ -497,6 +614,7 @@ class MallRecording {
     if (_direction != null || !approaches.containsKey(incomingId)) {
       throw const FormatException('Invalid arrival');
     }
+    _lastLeaf = null;
     _incomingId = incomingId;
   }
 
@@ -529,6 +647,7 @@ class MallRecording {
       throw const FormatException('Choose a verified start or arrival');
     }
     _ensureRoom(2);
+    _lastLeaf = null;
     _direction = direction;
   }
 
@@ -726,6 +845,14 @@ class MallRecording {
       );
     }
 
+    _lastLeaf = existingNodeId == null && door?.existingShopId == null
+        ? (
+            edge: edge.id,
+            origin: incoming,
+            newShop: shop?.id,
+            previousHint: _unfinished[incoming],
+          )
+        : null;
     _nodes[end.id] = end;
     _segments[edge.id] = edge;
     _turns[(incomingId: incoming, outgoingId: edge.id)] = direction;
@@ -742,6 +869,7 @@ class MallRecording {
     }
     if (_unfinished[incoming] == direction) _unfinished.remove(incoming);
     _incomingId = edge.id;
+    _lastRecordedAnchorId = edge.id;
     cancelSegment();
     return edge;
   }
@@ -837,6 +965,9 @@ class MallRecording {
       committedSegmentIds: _committedSegmentIds,
       pendingSigns: pending,
       pendingLiftWaitId: pendingLiftWaitId,
+      lastRecordedAnchorId: _lastRecordedAnchorId,
+      repairSegmentId: _repairSegmentId,
+      repairShopIds: _repairShopIds,
     );
   }
 
@@ -890,6 +1021,10 @@ class MallRecording {
             .._segmentId = sign.segmentId
             .._order = sign.order
             .._confirmedName = sign.confirmedName;
+    }
+    draft._lastRecordedAnchorId = snapshot.lastRecordedAnchorId;
+    if (snapshot.repairSegmentId != null || snapshot.repairShopIds.isNotEmpty) {
+      draft.describeRepair(snapshot.repairSegmentId, snapshot.repairShopIds);
     }
     return draft;
   }

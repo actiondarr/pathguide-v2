@@ -11,6 +11,10 @@ import 'package:pathguide/mall/mall_record_page.dart';
 import 'package:pathguide/mall/mall_recording.dart' show MallSavedMap;
 import 'package:pathguide/mall/mall_topology_page.dart';
 import 'package:pathguide/ui/guide_design.dart';
+import 'package:pathguide/ui/app_shell.dart';
+import 'package:pathguide/l10n/app_language.dart';
+import 'package:pathguide/outdoor_routes/outdoor_route_store.dart';
+import 'package:pathguide/route_memory/encrypted_route_store.dart';
 
 import 'mall_page_test.dart' show analyzeReply, photoReply, field;
 import 'support/g15_capture.dart';
@@ -25,13 +29,13 @@ typedef ReplayFrame = ({
 });
 
 class Journey {
-  Journey(this.h, {required this.typeAll});
+  Journey(this.h, {required this.typeAll, this.guidedShortcuts=false});
   final G60GuidedHost h;
-  final bool typeAll;
+  final bool typeAll, guidedShortcuts;
   WidgetTester get t => h.t;
   String l(String zh, String en) => h.l(zh, en);
   String get locale => h.english ? 'en' : 'zh';
-  String get viewport => h.compact ? 'compact' : 'normal';
+  String get viewport => h.compact ? 'compact' : h.smallNormal ? 'small-normal' : 'normal';
   int prefilledNames = 0, prefilledSigns = 0, shots = 0;
   late MallSavedMap saved;
   MallMap get map => saved.map;
@@ -230,8 +234,32 @@ class Journey {
     expect(t.takeException(), isNull);
     await captureG15(
       t,
-      'g63-companion-$locale-$viewport-${typeAll ? 'manual' : 'prefill'}-${++shots}-$name',
+      '${guidedShortcuts ? 'g73-guided' : 'g63-companion'}-$locale-$viewport-${typeAll ? 'manual' : 'prefill'}-${++shots}-$name',
     );
+  }
+
+  Future<void> checkReturnPhoto(bool checking) async {
+    final dialog = find.byKey(
+      ValueKey(checking ? 'mall-return-confirm' : 'mall-return-target'),
+    );
+    final photo = find.descendant(of: dialog, matching: find.byType(Image));
+    await h.wait(photo);
+    await t.pumpAndSettle();
+    // Both checks start on the complete reference, even after scrolling the
+    // previous dialog to its action. A tappable confirmation alone is unsafe.
+    final pixels = find.descendant(of: photo, matching: find.byType(RawImage));
+    expect(t.widget<RawImage>(pixels).image, isNotNull);
+    expect(t.getSize(photo).height, greaterThanOrEqualTo(120));
+    for (final y in [-.9, .9]) {
+      expect(photo.hitTestable(at: Alignment(0, y)), findsOneWidget);
+    }
+    await shot(checking ? 'compare-current-position-facing' : 'return-target-original-photo');
+    final action = find.descendant(of: dialog, matching: find.byType(FilledButton));
+    await t.ensureVisible(action);
+    await t.pumpAndSettle();
+    expect(t.getSize(action).height, greaterThanOrEqualTo(48));
+    expect(action.hitTestable(), findsOneWidget);
+    await captureG15(t, 'g73-return-$locale-$viewport-${checking ? "confirm" : "target"}-actions');
   }
 
   Future<void> notPublished() async {
@@ -299,6 +327,21 @@ class Journey {
     await h.wait(find.text(l('已記錄目的地：$name', 'Destination recorded: $name')));
   }
 
+  Future<void> shopPassage(String zh,String en,String name) async {
+    if(!guidedShortcuts){await approach(zh,en);await door(name);return;}
+    await press(zh,en);
+    await control('已到店門','At the shop entrance');
+    await press('已到店門','At the shop entrance');
+    // The selected approach is historical. This tap also obtains a new
+    // endpoint picture, and still must not create the shop by itself.
+    h.ocr=[name];h.alternate=false;
+    await press('使用所選相片','Use selected photos');
+    await enter('目的地名稱','Destination name',name,name:true);
+    await shot('direct-door-side-$name');
+    await press('確認目的地，入口：右邊','Confirm destination, entrance: on your right');
+    await h.wait(find.text(l('已記錄目的地：$name','Destination recorded: $name')));
+  }
+
   Future<void> lift(String group, String floor, String exit) async {
     final original = await h.persisted();
     final oldLeases = h.leases;
@@ -327,9 +370,13 @@ class Journey {
     expect(h.leases, oldLeases);
     await notPublished();
     await shot('wait-$group');
-    await press('確認已到達另一樓層', 'Confirm arrival on another floor');
-    await enter('樓層名稱', 'Floor name', floor);
-    await press('已到達此樓層，繼續錄製', 'At this floor, continue recording');
+    if(guidedShortcuts){
+      await press('已離開升降機，現場樓層牌係 $floor','I have left the lift and the floor sign here reads $floor');
+    }else{
+      await press('確認已到達另一樓層', 'Confirm arrival on another floor');
+      await enter('樓層名稱', 'Floor name', floor);
+      await press('已到達此樓層，繼續錄製', 'At this floor, continue recording');
+    }
     await control('拍攝升降機出口', 'Capture lift exit');
     expect(h.leases, oldLeases + 1);
     final selectedFloor = await h.persisted();
@@ -364,10 +411,25 @@ class Journey {
     await shot('paired-$group-$floor');
   }
 
-  Future<void> record() async {
-    await h.showManagement();
+  Future<void> record({Future<void> Function(Journey)? onGroundStart,bool fromHome=false}) async {
+    if(fromHome){
+      final outdoor=(await t.runAsync(()async=>OutdoorRouteStore(await EncryptedRouteStore.open(root:h.root,vault:h.vault,outdoor:true))))!;
+      final theme=await g15CaptureTheme(t);
+      t.view.devicePixelRatio=1;t.view.physicalSize=(h.compact||h.smallNormal)?const Size(320,568):const Size(430,932);
+      addTearDown(t.view.reset);
+      await t.pumpWidget(MaterialApp(theme:theme,builder:(c,child)=>MediaQuery(data:MediaQuery.of(c).copyWith(textScaler:TextScaler.linear(h.compact?2:1)),child:AppLanguageScope(language:h.settings.language,child:child!)),home:AppShell(
+        settings:h.settings,navigationMallStore:()async=>h.store,recordingMallJournal:()async=>h.journal,
+        openOutdoorStore:()async=>outdoor,recordingPreview:(_)=>Image.memory(h.grid,fit:BoxFit.cover))));
+      await press('路線導航','Walking navigation');
+      if(find.text(l('開始前','Before you start')).evaluate().isNotEmpty)await press('開始','Start');
+      await press('錄路及管理（同行者）','Record & manage routes (companion)');
+      await shot('companion-task-home');
+      await press('錄製新路線','Record a new route');await shot('new-route-choices');
+      await press('錄製商場路線','Record a mall route');
+      await h.wait(field(l('商場名稱','Mall name')));
+    }else{await h.showManagement();}
     expect(h.native.calls, isEmpty);
-    await press('開始智能錄路', 'Start guided recording');
+    if(!fromHome)await press('開始智能錄路', 'Start guided recording');
     await enter('商場名稱', 'Mall name', h.mapName);
     await enter('樓層名稱', 'Floor name', '地下');
     await press('開始錄製', 'Start recording');
@@ -376,14 +438,20 @@ class Journey {
     expect(initial.snapshot.map, isNull);
     await notPublished();
     await control('記錄起點', 'Record starting point');
+    if(fromHome)await shot('camera-and-start-prompt');
     expect(h.leases, 1);
     await start('萬寧');
     await shot('ground-start');
+    await onGroundStart?.call(this);
     h.alternate = true;
     await press('直行', 'Straight');
     await h.wait(find.textContaining(l('已暫存 2 張', '2 photos held')));
     await shot('auto-candidates-two');
-    await press('停止取景，揀沿路相片', 'Stop capture and choose route photos');
+    if(guidedShortcuts){
+      await press('已到分叉或固定地標','At the junction or landmark');
+    }else{
+      await press('停止取景，揀沿路相片', 'Stop capture and choose route photos');
+    }
     expect(
       find.text(l('已選到達前相片', 'Before-arrival photo selected')),
       findsOneWidget,
@@ -393,26 +461,37 @@ class Journey {
       isTrue,
     );
     await shot('selected-candidates');
-    await press('使用所選相片', 'Use selected photos');
-    await control('拍攝固定位置／分叉', 'Capture fixed position or junction');
-    expect((await h.persisted()).snapshot.map!.segments, isEmpty);
-    h.alternate = false;
-    await fork('KFC 分叉');
+    if(guidedShortcuts){
+      h.ocr=['KFC 分叉'];h.alternate=false;
+      await press('使用所選相片', 'Use selected photos');
+      await enter('位置名稱','Position name','KFC 分叉',name:true);
+      expect((await h.persisted()).snapshot.map!.segments,isEmpty);
+      await press('確認記低','Confirm and record');
+      await h.wait(find.text(l('已記低 KFC 分叉','Recorded KFC 分叉')));
+    }else{
+      await press('使用所選相片', 'Use selected photos');
+      await control('拍攝固定位置／分叉', 'Capture fixed position or junction');
+      expect((await h.persisted()).snapshot.map!.segments, isEmpty);
+      h.alternate = false;
+      await fork('KFC 分叉');
+    }
     await notPublished();
     await shot('ground-fork');
-    await approach('右轉', 'Turn right');
-    await door('書店');
+    await shopPassage('右轉','Turn right','書店');
     await shot('ground-shop');
     await press('到達已錄位置後繼續', 'Continue after reaching a recorded position');
     await press('KFC 分叉，由萬寧行過嚟嘅方向', 'KFC 分叉, facing as you approach from 萬寧');
+    if (fromHome) await checkReturnPhoto(false);
+    await press('我已到達，開始核對', 'I’m here, check position');
+    if (fromHome) await checkReturnPhoto(true);
+    await press('位置及面向相同，繼續', 'Same position and facing, continue');
     await approach('左轉', 'Turn left');
     await fork('A候梯');
     await lift('A組', 'L1', 'A出口');
     await approach('直行', 'Straight');
     await fork('B候梯');
     await lift('B組', 'L3', 'B出口');
-    await approach('直行', 'Straight');
-    await door('三樓測試店');
+    await shopPassage('直行','Straight','三樓測試店');
     await notPublished();
     await shot('top-shop');
     final exact = await h.persisted();
@@ -443,6 +522,12 @@ class Journey {
     await h.expectNoPublished();
     await shot('complete-unsaved-topology');
     expect(review.canSave, isTrue);
+    if(fromHome){
+      await press('去程同回程錄好未？','Review recorded outbound and return journeys');
+      await h.wait(find.byKey(const ValueKey('mall-assessment-outbound')));
+      expect(find.byKey(const ValueKey('mall-assessment-return')),findsOneWidget);
+      await shot('review-outbound-and-missing-return');
+    }
     await control('儲存路線', 'Save route');
     await h.expectNoPublished();
     await press('儲存路線', 'Save route');
@@ -464,6 +549,7 @@ class Journey {
       reason: 'One real Save must finish and leave the recorder.',
     );
     await h.wait(find.text(h.mapName));
+    if(fromHome)await shot('successful-publication-before-restart');
     await h.close();
     await h.reopen();
     final entries = (await t.runAsync(h.store.list))!;
@@ -569,13 +655,7 @@ class Journey {
     await shot('navigation-lift-$floor');
   }
 
-  Future<void> navigate() async {
-    final tapsBefore = h.taps, leasesBefore = h.leases, shotsBefore = shots;
-    await h.settings.setNavigationRecognition(false);
-    await h.settings.rememberIndoorDestination(
-      jsonEncode([map.id, selected.id]),
-      favorite: true,
-    );
+  void attachNavigationReplies() {
     preview.value = h.grid;
     h.native.changeCapture = (result) {
       final frame = next;
@@ -621,6 +701,16 @@ class Journey {
         ],
       };
     });
+  }
+  Future<void> navigate({Future<void> Function(Journey)? openFromHome}) async {
+    final tapsBefore = h.taps, leasesBefore = h.leases, shotsBefore = shots;
+    await h.settings.setNavigationRecognition(false);
+    await h.settings.rememberIndoorDestination(
+      jsonEncode([map.id, selected.id]),
+      favorite: true,
+    );
+    attachNavigationReplies();
+    if (openFromHome!=null) { await openFromHome(this); } else {
     final theme = await g15CaptureTheme(t);
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = h.compact
@@ -647,6 +737,7 @@ class Journey {
         ),
       ),
     );
+    }
     final shortcut =
         '${selected.name} · ${map.name} · ${map.floors[selected.floorId]!.label}';
     await h.wait(find.text(shortcut));

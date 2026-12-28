@@ -80,7 +80,11 @@ class MallDraftSnapshot {
     Iterable<String> committedSegmentIds = const [],
     Iterable<MallDraftPendingSign> pendingSigns = const [],
     this.pendingLiftWaitId,
-  }) : views = List.unmodifiable(views),
+    this.lastRecordedAnchorId,
+    this.repairSegmentId,
+    Iterable<String> repairShopIds = const [],
+  }) : repairShopIds = Set.unmodifiable(repairShopIds),
+       views = List.unmodifiable(views),
        media = Map.unmodifiable({
          for (final e in media.entries)
            e.key: Uint8List.fromList(e.value).asUnmodifiableView(),
@@ -97,6 +101,9 @@ class MallDraftSnapshot {
   final Set<String> committedSegmentIds;
   final List<MallDraftPendingSign> pendingSigns;
   final String? pendingLiftWaitId;
+  // A historical label only. Never a restored physical location.
+  final String? lastRecordedAnchorId, repairSegmentId;
+  final Set<String> repairShopIds;
 
   Map<String, Object?> _state() => {
     'schema': 1,
@@ -110,6 +117,11 @@ class MallDraftSnapshot {
     'committedSegmentIds': committedSegmentIds.toList()..sort(),
     'pendingSigns': pendingSigns.map((s) => s.toMap()).toList(),
     'pendingLiftWaitId': pendingLiftWaitId,
+    if (lastRecordedAnchorId != null)
+      'lastRecordedAnchorId': lastRecordedAnchorId,
+    if (repairSegmentId != null) 'repairSegmentId': repairSegmentId,
+    if (repairShopIds.isNotEmpty)
+      'repairShopIds': repairShopIds.toList()..sort(),
   };
 
   factory MallDraftSnapshot._decode(
@@ -141,6 +153,10 @@ class MallDraftSnapshot {
       committedSegmentIds: (value['committedSegmentIds'] as List)
           .cast<String>(),
       pendingLiftWaitId: value['pendingLiftWaitId'] as String?,
+      lastRecordedAnchorId: value['lastRecordedAnchorId'] as String?,
+      repairSegmentId: value['repairSegmentId'] as String?,
+      repairShopIds: (value['repairShopIds'] as List? ?? const [])
+          .cast<String>(),
       pendingSigns: (value['pendingSigns'] as List).map(
         (s) =>
             MallDraftPendingSign.fromMap(Map<String, dynamic>.from(s as Map)),
@@ -739,6 +755,7 @@ class MallDraftJournal {
     MallDraftSnapshot snapshot, {
     required String draftId,
     required int expectedDraftRevision,
+    void Function()? onVerifying,
   }) async {
     if (!RouteDocument.validId(draftId) || expectedDraftRevision < 0) {
       throw const RouteStoreFailure(RouteProblem.invalid);
@@ -768,6 +785,7 @@ class MallDraftJournal {
       if (old != null &&
           old.revision == expectedDraftRevision + 1 &&
           previous!['digest'] == digest) {
+        onVerifying?.call();
         await _readRecord(old, previous, key);
         return old;
       }
@@ -889,6 +907,7 @@ class MallDraftJournal {
       } on RouteStoreFailure catch (error) {
         if (error.problem == RouteProblem.outcomeUnknown) {
           // Re-read authenticated pointer, never blindly delete staged files.
+          onVerifying?.call();
           final latest = await _catalog(key);
           final confirmed = latest['drafts'][snapshot.mapId] as Map?;
           if (confirmed != null &&
@@ -967,6 +986,9 @@ class MallDraftJournal {
             snapshot.media.isNotEmpty ||
             snapshot.pendingSigns.isNotEmpty ||
             snapshot.pendingLiftWaitId != null ||
+            snapshot.lastRecordedAnchorId != null ||
+            snapshot.repairSegmentId != null ||
+            snapshot.repairShopIds.isNotEmpty ||
             snapshot.committedSegmentIds.isNotEmpty) {
           throw const FormatException();
         }
@@ -980,6 +1002,23 @@ class MallDraftJournal {
           ) ||
           (snapshot.baseVersion == 0 &&
               snapshot.committedSegmentIds.isNotEmpty)) {
+        throw const FormatException();
+      }
+      if (snapshot.repairSegmentId != null &&
+          (snapshot.baseVersion == 0 ||
+              !snapshot.committedSegmentIds.contains(
+                snapshot.repairSegmentId,
+              ) ||
+              !map.segments.containsKey(snapshot.repairSegmentId))) {
+        throw const FormatException();
+      }
+      if (snapshot.repairShopIds.isNotEmpty &&
+          (snapshot.baseVersion == 0 ||
+              !map.shops.keys.toSet().containsAll(snapshot.repairShopIds))) {
+        throw const FormatException();
+      }
+      if (snapshot.lastRecordedAnchorId != null &&
+          map.anchorNode(snapshot.lastRecordedAnchorId!) == null) {
         throw const FormatException();
       }
       if (snapshot.pendingLiftWaitId != null) {

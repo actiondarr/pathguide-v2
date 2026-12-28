@@ -18,7 +18,7 @@ import 'package:pathguide/settings/app_settings.dart';
 
 import 'captured_route_store_test.dart' show TestVault;
 import 'g66_navigation_arrival_test.dart' show testStore, record, place, venue;
-import 'mall_page_test.dart' show tapLabel, waitFor;
+import 'mall_page_test.dart' show tapLabel, waitFor, photoReply, analyzeReply;
 import 'navigation_test.dart' as gps;
 import 'route_camera_fixture.dart';
 import 'support/g15_capture.dart';
@@ -225,7 +225,21 @@ void main() {
         floor: m.fork.recording.floor,
         existing: m.saved,
       );
-      final native = RouteNativeFixture()..attach();
+      final grid = File('test/fixtures/route_camera/synthetic-detail-grid.jpg')
+          .readAsBytesSync();
+      var sequence = 0;
+      final native = RouteNativeFixture()
+        ..changeCapture = (result) => photoReply(result, grid, ++sequence);
+      native.attach();
+      const landmark = MethodChannel('hk.pathguide/route_landmark');
+      native.messenger.setMockMethodCallHandler(landmark, (call) async {
+        if (call.method == 'cancel') return null;
+        return analyzeReply(
+          Map<String, Object?>.from(call.arguments as Map),
+          grid.sublist(0, 3),
+        );
+      });
+      addTearDown(() => native.messenger.setMockMethodCallHandler(landmark, null));
       addTearDown(native.detach);
       const channel = MethodChannel('hk.pathguide/navigation');
       final messenger =
@@ -260,6 +274,10 @@ void main() {
       await waitFor(t, find.text('到達已錄位置後繼續'));
       await tapLabel(t, '到達已錄位置後繼續');
       await tapLabel(t, '萬寧，向 KFC');
+      await tapLabel(t, '我已到達，開始核對');
+      await tapLabel(t, '位置及面向相同，繼續');
+      await waitFor(t, find.text('左轉'));
+      expect(d.incomingId, m.fork.start.id);
       await tapLabel(t, '更多操作');
       await tapLabel(t, '連接戶外入口');
       // A live recorder shows its spinner behind these nonopaque dialogs.

@@ -42,6 +42,29 @@ class MallGuidedSession {
     }
   }
 
+  /// Manual capture and pose confirmations belong to exactly one saved draft.
+  /// Checking both catalogs rejects replies from another copy of the recorder
+  /// before changing in-memory topology. Checkpoint CAS remains authoritative.
+  Future<void> verifyBase() async {
+    final expected = _entry;
+    await _checkBase(
+      store,
+      recording.id,
+      recording.name,
+      recording.baseVersion,
+      recording.baseRevision,
+    );
+    final current = (await journal.list())
+        .where((e) => e.mapId == expected.mapId && !e.isArchived)
+        .firstOrNull;
+    if (!identical(expected, _entry) ||
+        current == null ||
+        current.draftId != expected.draftId ||
+        current.revision != expected.revision) {
+      throw const RouteStoreFailure(RouteProblem.conflict);
+    }
+  }
+
   static Future<MallGuidedSession> begin(
     MallRecording recording,
     MallStore store,
@@ -127,7 +150,7 @@ class MallGuidedSession {
     return saved;
   }
 
-  Future<void> checkpoint() async {
+  Future<void> checkpoint({void Function()? onVerifying}) async {
     if (_busy) throw const RouteStoreFailure(RouteProblem.busy);
     _busy = true;
     try {
@@ -142,6 +165,7 @@ class MallGuidedSession {
         recording.journalSnapshot(pendingLiftWaitId: pendingLiftWaitId),
         draftId: _entry.draftId,
         expectedDraftRevision: _entry.revision,
+        onVerifying: onVerifying,
       );
     } finally {
       _busy = false;

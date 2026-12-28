@@ -61,8 +61,8 @@ Future<void> fillExit(G60GuidedHost h, List<String> ocr) async {
   await h.wait(name);
   expect(
     h.t.widget<TextField>(name).controller!.text,
-    ocr.contains('L1') && ocr.contains('A出口') ? 'A出口' : '',
-    reason: 'Use the confirmed floor to separate its sign from the only remaining name. Do not propose an ambiguous name.',
+    ocr.contains('L1') && ocr.contains('A出口') ? 'A出口' : 'L1A組升降機出口1',
+    reason: 'Use a unique sign name or editable floor-and-group label, never an ambiguous shop name. This is not floor evidence.',
   );
   await h.enter('起點名稱', 'A出口');
   await h.press('右');
@@ -156,8 +156,13 @@ void main() {
         h.ocr = ['L1'];
         await h.press('拍攝升降機出口');
         await h.wait(field('起點名稱'));
-        expect(h.t.widget<TextField>(field('起點名稱')).controller!.text, isEmpty);
+        expect(
+          h.t.widget<TextField>(field('起點名稱')).controller!.text,
+          'L1A組升降機出口1',
+        );
         expect(h.t.widget<TextField>(field('現場樓層牌文字')).controller!.text, 'L1');
+        // A suggested display name is editable and is never floor evidence.
+        await h.enter('起點名稱', '');
         await h.press('確認出口樓層及面向');
         await h.wait(find.text('請填寫'));
         expect(
@@ -319,12 +324,16 @@ void main() {
         await h.press('開啟錄路相機');
         await h.press('到達已錄位置後繼續');
         await h.press('南門，拍攝方向右邊');
+        await h.press('我已到達，開始核對');
+        await h.press('位置及面向相同，繼續');
         await h.wait(find.text('直行'));
         expect(find.text('繼續未配對升降機'), findsNothing);
         await h.press('更多操作');
         expect(find.textContaining('配對升降機 A組 ·'), findsNothing);
         await h.press('到達已錄位置後繼續');
         await h.press('A候梯，由南門行過嚟嘅方向');
+        await h.press('我已到達，開始核對');
+        await h.press('位置及面向相同，繼續');
         await h.wait(find.text('繼續未配對升降機'));
         await h.press('繼續未配對升降機');
         await h.wait(find.text('繼續未配對升降機 A組'));

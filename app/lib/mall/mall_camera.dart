@@ -14,6 +14,16 @@ import 'mall_recording.dart';
 
 /// Uses the shared route-camera lease. Operations from a stopped session
 /// cannot deliver a reference photograph or observation to the Flutter page.
+enum MallRecordingImageIssue {
+  noFrame,
+  analysis,
+  changed,
+  dark,
+  bright,
+  lowDetail,
+  stale,
+}
+
 class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
   MallCamera({this.wallClock}) {
     WidgetsBinding.instance.addObserver(this);
@@ -38,6 +48,8 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
   final _entranceLayouts = <String, MallEntranceAlignment>{};
   Duration? _lastTextAt;
   var _viewGate = CameraHealthGate();
+  MallRecordingImageIssue? _recordingImageIssue;
+  MallRecordingImageIssue? get recordingImageIssue => _recordingImageIssue;
   CameraViewIssue? get viewIssue => _viewGate.issue;
   bool get viewBlocked => _viewGate.blocked;
   final _clock = Stopwatch()..start();
@@ -264,21 +276,45 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
         _epoch == epoch && (!candidate || candidateEpoch == _candidateEpoch);
     _capturing = true;
     final requestedAt = now;
+    void issue(MallRecordingImageIssue? value) {
+      if (active() && !navigation) _recordingImageIssue = value;
+    }
+
+    issue(null);
     try {
       final result = await _source.capture();
       final frame = result.keyframe;
-      if (!active() || frame == null) return null;
+      if (!active()) return null;
+      if (frame == null) {
+        issue(
+          result.status == RouteCaptureStatus.staleFrame
+              ? MallRecordingImageIssue.stale
+              : MallRecordingImageIssue.noFrame,
+        );
+        return null;
+      }
       if (candidate &&
           (frame.observation['rotationDegrees'] != 90 ||
               frame.observation['cameraHealth'] != 'clear' ||
               frame.observation['viewEpoch'] is! int)) {
+        issue(MallRecordingImageIssue.changed);
         return null;
       }
       final age = (frame.observation['ageMs'] as num).toDouble();
       // The request duration is a conservative upper bound on delivery time.
       final capturedAt =
           requestedAt - Duration(microseconds: (age * 1000).ceil());
-      final usable = await RouteFrameQuality.usable(frame);
+      final quality = await RouteFrameQuality.evaluate(frame);
+      final usable = quality == RouteFrameQualityResult.usable;
+      if (!usable) {
+        issue(switch (quality) {
+          RouteFrameQualityResult.dark => MallRecordingImageIssue.dark,
+          RouteFrameQualityResult.bright => MallRecordingImageIssue.bright,
+          RouteFrameQualityResult.lowDetail =>
+            MallRecordingImageIssue.lowDetail,
+          _ => MallRecordingImageIssue.noFrame,
+        });
+      }
       if (!active()) return null;
       if (navigation) {
         final native = CameraViewIssue.parse(frame.observation['cameraHealth']);
@@ -298,6 +334,7 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
       final readyAt = now;
       if ((navigation || candidate) &&
           readyAt - capturedAt > MallNavigation.maximumFrameAge) {
+        issue(MallRecordingImageIssue.stale);
         return null;
       }
       var readText = includeText;
@@ -312,13 +349,18 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
       }
       final analysis = await _analyzer.analyze(frame, includeText: readText);
       if (!active()) return null;
-      final value = await use(MallCapture(frame, analysis, capturedAt: wallClock?.call()), capturedAt);
+      final value = await use(
+        MallCapture(frame, analysis, capturedAt: wallClock?.call()),
+        capturedAt,
+      );
       if ((navigation || candidate) &&
           !await observationStillCurrent(frame, capturedAt)) {
+        issue(MallRecordingImageIssue.changed);
         return null;
       }
       return active() && !_disposed ? value : null;
     } catch (_) {
+      issue(MallRecordingImageIssue.analysis);
       return null;
     } finally {
       _capturing = false;

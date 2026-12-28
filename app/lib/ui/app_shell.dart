@@ -18,6 +18,7 @@ import '../route_memory/route_capture_page.dart';
 import '../account/account_ui.dart';
 import '../chat/chat_page.dart';
 import '../mall/mall_page.dart';
+import '../mall/mall_draft_journal.dart';
 import '../mall/mall_store.dart';
 import '../navigation/navigation_page.dart';
 import '../navigation/navigation_hub_page.dart';
@@ -55,6 +56,8 @@ class AppShell extends StatefulWidget {
     this.outdoorReplayBuilder,
     this.destinationStore,
     this.navigationMallStore,
+    this.recordingMallJournal,
+    this.recordingPreview,
   });
 
   final AppSection initialSection;
@@ -66,6 +69,10 @@ class AppShell extends StatefulWidget {
   /// Null in the app. Widget journeys can use an isolated, real saved graph.
   @visibleForTesting
   final Future<MallStore> Function()? navigationMallStore;
+  @visibleForTesting
+  final Future<MallDraftJournal> Function()? recordingMallJournal;
+  @visibleForTesting
+  final WidgetBuilder? recordingPreview;
   final Widget Function(RouteSnapshot, OutdoorReplayDirection, bool)?
   outdoorReplayBuilder;
 
@@ -234,6 +241,25 @@ class _AppShellState extends State<AppShell> {
         MaterialPageRoute(
           builder: (context) => RouteManagementPage(
             settings: widget.settings,
+            loadDrafts: () async {
+              final journal =
+                  await (widget.recordingMallJournal?.call() ??
+                      MallDraftJournal.open());
+              final indoor = (await journal.list()).length;
+              final store =
+                  await (widget.openOutdoorStore?.call() ??
+                      OutdoorRouteStore.open());
+              final outdoor = (await store.list()).routes
+                  .where((r) => r.problem == null && r.draftVersion != null)
+                  .length;
+              return (indoor: indoor, outdoor: outdoor);
+            },
+            onAddDestination: () =>
+                _openMallManagement(task: MallCompanionTask.extend),
+            onCheckMall: () =>
+                _openMallManagement(task: MallCompanionTask.check),
+            onUpdateMall: () =>
+                _openMallManagement(task: MallCompanionTask.update),
             onRecordOutdoor: _openOutdoorRecorder,
             onRecordIndoor: () => Navigator.of(context).push<void>(
               MaterialPageRoute(
@@ -241,6 +267,10 @@ class _AppShellState extends State<AppShell> {
                   settings: widget.settings,
                   management: true,
                   managementHeading: MallManagementHeading.record,
+                  offerNewRecording: true,
+                  openStore: widget.navigationMallStore,
+                  openJournal: widget.recordingMallJournal,
+                  previewBuilder: widget.recordingPreview,
                 ),
               ),
             ),
@@ -262,11 +292,16 @@ class _AppShellState extends State<AppShell> {
 
   void _openMallManagement({
     MallManagementFocus focus = MallManagementFocus.all,
+    MallCompanionTask? task,
   }) => Navigator.of(context).push<void>(
     MaterialPageRoute(
       builder: (_) => MallPage(
         settings: widget.settings,
         managementFocus: focus,
+        openStore: widget.navigationMallStore,
+        openJournal: widget.recordingMallJournal,
+        previewBuilder: widget.recordingPreview,
+        companionTask: task,
         managementHeading: switch (focus) {
           MallManagementFocus.all => MallManagementHeading.maps,
           MallManagementFocus.floorsAndLifts =>
@@ -282,6 +317,7 @@ class _AppShellState extends State<AppShell> {
       builder: (_) => MallPage(
         settings: widget.settings,
         management: false,
+        openStore: widget.navigationMallStore,
         onFinished: _finishAndGoHome,
       ),
     ),

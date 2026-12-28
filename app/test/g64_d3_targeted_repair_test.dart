@@ -123,9 +123,11 @@ void main() {
         );
         await h.wait(find.text('到達已錄位置後繼續'));
         await h.press('到達已錄位置後繼續');
-        await h.wait(find.text('揀你而家所在嘅已錄位置'));
+        await h.wait(find.text('揀要返回嘅已錄位置'));
         expect(find.textContaining('選擇位置唔會自動定位'), findsOneWidget);
         await h.press('KFC 分叉，由萬寧行過嚟嘅方向');
+        await h.press('我已到達，開始核對');
+        await h.press('位置及面向相同，繼續');
         await h.wait(find.text('左轉'));
         await h.press('左轉');
         await h.press('拍攝到達前嘅畫面');

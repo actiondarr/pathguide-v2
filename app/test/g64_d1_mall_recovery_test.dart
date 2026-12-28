@@ -36,6 +36,8 @@ void main() {
         await h.press('開啟錄路相機');
         await h.press('到達已錄位置後繼續');
         await h.press('南門，拍攝方向右邊');
+        await h.press('我已到達，開始核對');
+        await h.press('位置及面向相同，繼續');
         await h.press('直行');
         await h.press('拍攝到達前嘅畫面');
         await h.press('拍攝固定位置／分叉');
