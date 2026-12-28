@@ -93,6 +93,16 @@ void main() {
           ),
         ),
       );
+      for (final label in [
+        'guide-title-backplate',
+        'guide-compact-status-backplate',
+      ]) {
+        final panel = find.byKey(ValueKey(label));
+        expect(panel, findsOneWidget);
+        final decoration =
+            tester.widget<DecoratedBox>(panel).decoration as BoxDecoration;
+        expect(decoration.color, AppColors.background);
+      }
       final retry = find.byKey(const ValueKey('guide-camera-retry'));
       expect(retry.hitTestable(), findsOneWidget);
       for (final label in [

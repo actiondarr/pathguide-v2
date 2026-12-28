@@ -486,7 +486,14 @@ class GuideCameraStage extends StatelessWidget {
                       SingleChildScrollView(
                         key: const ValueKey('guide-title-scroll'),
                         primary: false,
-                        child: title,
+                        child: DecoratedBox(
+                          key: const ValueKey('guide-title-backplate'),
+                          decoration: BoxDecoration(
+                            color: AppColors.background,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: title,
+                        ),
                       ),
                     ),
                   ),
@@ -648,7 +655,23 @@ class GuideCameraStage extends StatelessWidget {
                                   if ((compact || !navigationStyle) &&
                                       statusRibbon != null) ...[
                                     const SizedBox(height: 8),
-                                    Center(child: ordered(2, statusRibbon!)),
+                                    Center(
+                                      child: ordered(
+                                        2,
+                                        DecoratedBox(
+                                          key: const ValueKey(
+                                            'guide-compact-status-backplate',
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: AppColors.background,
+                                            borderRadius: BorderRadius.circular(
+                                              8,
+                                            ),
+                                          ),
+                                          child: statusRibbon!,
+                                        ),
+                                      ),
+                                    ),
                                   ],
                                   if (feedback != null) ...[
                                     const SizedBox(height: 8),
