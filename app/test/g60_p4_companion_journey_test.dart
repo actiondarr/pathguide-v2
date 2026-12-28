@@ -567,7 +567,39 @@ class Journey {
       findsNothing,
       reason: 'One real Save must finish and leave the recorder.',
     );
-    await h.wait(find.text(h.mapName));
+    // G76 returns a verified publication receipt, not necessarily a lazy
+    // standalone list tile with the map name on a compact screen.
+    final receipt = find.byKey(const ValueKey('mall-after-publication'));
+    await h.wait(receipt);
+    final title = find.descendant(
+      of: receipt,
+      matching: find.text(l(
+        '已儲存「${h.mapName}」：下一步',
+        '“${h.mapName}” saved: next steps',
+      )),
+    );
+    expect(title, findsOneWidget);
+    expect(find.text(l(
+      '路線已儲存。建議由另一位組員試行一次。請有人陪同。',
+      'Route saved. Ask another team member to walk-test it with a companion.',
+    )), findsOneWidget);
+    await t.ensureVisible(title);
+    await t.pump();
+    expect(title.hitTestable(), findsOneWidget);
+    final receiptEntries = (await t.runAsync(h.store.list))!;
+    expect(receiptEntries, hasLength(1));
+    final receiptEntry = receiptEntries.single;
+    expect(receiptEntry.id, exact.snapshot.mapId);
+    expect(receiptEntry.name, h.mapName);
+    expect(receiptEntry.activeVersion, 1);
+    expect(receiptEntry.revision, 1);
+    expect(receiptEntry.versions, [1]);
+    final receiptMap = (await t.runAsync(() => h.store.readCurrent(receiptEntry.id)))!;
+    expect(receiptMap.map.id, exact.snapshot.mapId);
+    expect(receiptMap.version, 1);
+    expect(receiptMap.revision, 1);
+    expect(await t.runAsync(() => h.store.isCurrent(receiptMap)), isTrue);
+    debugPrintSynchronously('G76_P4_AUTHENTICATED_RECEIPT ${receiptMap.map.id} v${receiptMap.version}/r${receiptMap.revision}');
     if(fromHome)await shot('successful-publication-before-restart');
     await h.close();
     await h.reopen();

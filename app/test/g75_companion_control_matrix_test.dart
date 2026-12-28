@@ -323,7 +323,36 @@ void main() {
               await shot('07-shop-confirmed');
               await j.press('完成錄製，檢查路線', 'Finish recording and review route');
               await h.wait(find.byType(MallTopologyPage));
-              await j.press('路網健康檢查', 'Recording health check');
+              final review = t.widget<MallTopologyPage>(
+                find.byType(MallTopologyPage),
+              );
+              expect(review.unsaved, isTrue);
+              expect(review.canSave, isTrue);
+              final save = find.byKey(const ValueKey('mall-topology-save-map'));
+              final back = find.byKey(
+                const ValueKey('mall-topology-return-review'),
+              );
+              final saveRect = t.getRect(save), backRect = t.getRect(back);
+              for (final action in [save, back]) {
+                expect(action.hitTestable(), findsOneWidget);
+                expect(t.getSize(action).height, greaterThanOrEqualTo(48));
+                expect(
+                  t
+                      .getSemantics(action)
+                      .getSemanticsData()
+                      .hasAction(ui.SemanticsAction.tap),
+                  isTrue,
+                );
+              }
+              // The new summary offers the same read-only health review in
+              // a direct action, without scrolling to an unbuilt old panel.
+              await j.press('查看未完成部分', 'Review unfinished recordings');
+              await h.wait(find.byType(AlertDialog));
+              final health = find.descendant(
+                of: find.byType(AlertDialog),
+                matching: find.byKey(const ValueKey('mall-health-review')),
+              );
+              expect(health, findsOneWidget);
               expect(
                 find.textContaining(
                   h.l('已核對回程：0/1', 'Return data checked: 0/1'),
@@ -342,6 +371,15 @@ void main() {
               );
               await visible('已核對去程：', 'Outbound data checked:');
               await shot('08-draft-health');
+              await j.press('返回', 'Back');
+              await t.pumpAndSettle();
+              expect(find.byType(AlertDialog), findsNothing);
+              expect(find.byType(MallTopologyPage), findsOneWidget);
+              expect(t.getRect(save), saveRect);
+              expect(t.getRect(back), backRect);
+              expect(save.hitTestable(), findsOneWidget);
+              expect(back.hitTestable(), findsOneWidget);
+              await h.expectNoPublished();
               await j.press('儲存路線', 'Save route');
               for (
                 var i = 0;
@@ -354,12 +392,31 @@ void main() {
                 await t.pump(const Duration(milliseconds: 16));
               }
               expect(find.byType(MallRecordPage), findsNothing);
+              final receipt = find.byKey(
+                const ValueKey('mall-after-publication'),
+              );
+              await h.wait(receipt);
+              final title = find.descendant(
+                of: receipt,
+                matching: find.text(
+                  h.l(
+                    '已儲存「${h.mapName}」：下一步',
+                    '“${h.mapName}” saved: next steps',
+                  ),
+                ),
+              );
+              expect(title, findsOneWidget);
               final list = await disk(t, h.store.list);
               expect(list, hasLength(1));
               final saved = await disk(
                 t,
                 () => h.store.readCurrent(list.single.id),
               );
+              expect(saved.map.id, persisted.snapshot.mapId);
+              expect(saved.version, 1);
+              expect(saved.revision, 1);
+              expect(list.single.versions, [1]);
+              expect(await disk(t, () => h.store.isCurrent(saved)), isTrue);
               expect(saved.map.floors, hasLength(2));
               expect(saved.map.shops, hasLength(1));
               expect(saved.map.lifts.values.single.exitId, isNotNull);
