@@ -32,6 +32,12 @@ class _ControlJourney extends Journey {
       // exclude the visual child from semantics. Use its actual, independently
       // labelled outer node; never deliver a pointer tap as accessibility.
       final label = l(zh, en);
+      final wrapper = find.byWidgetPredicate(
+        (w) =>
+            w is Semantics &&
+            w.properties.label == label &&
+            w.properties.onTap != null,
+      );
       final named = find.semantics.byPredicate((candidate) {
         final data = candidate.getSemanticsData();
         return data.hasAction(ui.SemanticsAction.tap) &&
@@ -39,13 +45,53 @@ class _ControlJourney extends Journey {
                 data.label.split('\n').contains(label) ||
                 data.tooltip == label);
       });
+      if (named.evaluate().isEmpty) {
+        // The original four failures were partially visible pointer targets
+        // outside the traversable semantics viewport. Scroll by the actual
+        // accessibility action, not ensureVisible or a coordinate fallback.
+        expect(wrapper, findsOneWidget);
+        final scrollable = find
+            .ancestor(of: wrapper, matching: find.byType(Scrollable))
+            .first;
+        final position = t.state<ScrollableState>(scrollable).position;
+        final viewport = t.getRect(scrollable);
+        final beforeSettle = position.pixels, beforeRect = t.getRect(wrapper);
+        await t.pumpAndSettle();
+        debugPrint(
+          'G75_AX_SETTLED $label pixels=$beforeSettle->${position.pixels} rect=$beforeRect->${t.getRect(wrapper)} viewport=$viewport max=${position.maxScrollExtent} named=${named.evaluate().length}',
+        );
+        for (var n = 0; n < 10 && named.evaluate().isEmpty; n++) {
+          final oldPixels = position.pixels, rect = t.getRect(wrapper);
+          final action = rect.center.dy < viewport.top
+              ? ui.SemanticsAction.scrollDown
+              : ui.SemanticsAction.scrollUp;
+          final scroll = find.semantics.byPredicate(
+            (candidate) => candidate.getSemanticsData().hasAction(action),
+          );
+          expect(
+            scroll,
+            findsOneWidget,
+            reason: 'Real scrollable semantics for $label',
+          );
+          t.semantics.performAction(scroll, action);
+          await t.pumpAndSettle();
+          expect(
+            position.pixels,
+            isNot(oldPixels),
+            reason: 'Semantic scroll must move actual scroll position',
+          );
+          debugPrint(
+            'G75_AX_SCROLL $label pixels=$oldPixels->${position.pixels} rect=$rect->${t.getRect(wrapper)} viewport=$viewport',
+          );
+        }
+      }
       expect(
         named,
         findsOneWidget,
         reason: 'Exactly one actual accessible action for $label',
       );
       node = named.evaluate().single;
-      debugPrint('G75_AX_OUTER_SEMANTICS $label');
+      debugPrint('G75_AX_OUTER_SEMANTICS $label node=${node.id} tap=true');
     }
     final data = node.getSemanticsData();
     expect(data.hasAction(ui.SemanticsAction.tap), isTrue, reason: l(zh, en));
