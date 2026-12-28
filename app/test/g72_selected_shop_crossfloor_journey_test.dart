@@ -1498,8 +1498,24 @@ void main() {
         isTrue,
         reason: 'Entrance controls use the live frozen outdoor proof',
       );
+      // The start is the recorded ground-floor entrance, not the selected
+      // Cafe on L7. Actual contradictory OCR revokes entrance admission.
+      final entryFloorId = savedMall.map.nodes[fork.start.nodeId]!.floorId;
+      final entryFloorLabel = savedMall.map.floors[entryFloorId]!.label;
+      expect(entryFloorLabel, MallFork.floor.label);
+      expect(entryFloorLabel, '地下');
+      final beforeWrongFloorOcr = requestedOcr.length;
       await see(13, 0, text: ['L7']); // wrong floor, NOT the entry image
-      expect(card(), isNot(contains('沿已錄通道直行')));
+      expect(requestedOcr.skip(beforeWrongFloorOcr), contains(['L7']));
+      expect(card(indoor: true), contains('樓層牌同錄製資料唔一致'));
+      expect(mustStandStill(card(indoor: true)), isTrue);
+      expect(lastIndoorSteps, 0);
+      expect(find.bySemanticsLabel('重聽下一步'), findsNothing);
+      // Retain both original stale input counterexamples. They must never
+      // refresh the frozen outdoor receipt or count as landmark evidence.
+      // Two real fresh visually correct samples without OCR are ALSO a
+      // counterexample after the explicit wrong-floor result.
+      final beforeNoTextOcr = requestedOcr.length;
       await rejectExpiredThenCompare(1, 0);
       final firstEntrance = frameProofs.last;
       expect(
@@ -1507,12 +1523,78 @@ void main() {
         isTrue,
         reason: 'A stale capture does not renew or bypass outdoor admission',
       );
-      expect(card(), isNot(contains('沿已錄通道直行')));
+      expect(card(indoor: true), contains('樓層牌同錄製資料唔一致'));
+      expect(mustStandStill(card(indoor: true)), isTrue);
+      expect(lastIndoorSteps, 0);
       await see(1, 0);
+      final secondNoTextEntrance = frameProofs.last;
       expect(comparedSequence, greaterThan(firstEntrance.sequence));
-      expect(frameProofs.last.sha, isNot(firstEntrance.sha));
-      expect(card(), contains('直行'));
-      expect(card(), contains('已確認商場入口'));
+      expect(secondNoTextEntrance.sha, isNot(firstEntrance.sha));
+      expect(
+        requestedOcr
+            .skip(beforeNoTextOcr)
+            .where((words) => words.isEmpty)
+            .length,
+        greaterThanOrEqualTo(2),
+        reason: 'Both actual fresh compare calls lacked the expected floor OCR',
+      );
+      expect(card(indoor: true), contains('樓層牌同錄製資料唔一致'));
+      expect(mustStandStill(card(indoor: true)), isTrue);
+      expect(lastIndoorSteps, 0);
+      expect(find.bySemanticsLabel('重聽下一步'), findsNothing);
+      debugPrintSynchronously(
+        'G76-CAFE-WRONG-FLOOR-NO-TEXT-REJECTED seq=${firstEntrance.sequence},${secondNoTextEntrance.sequence} sha=${firstEntrance.sha},${secondNoTextEntrance.sha} steps=$lastIndoorSteps',
+      );
+
+      // In the next actual stationary captures the synthetic companion can
+      // now read the recorded physical floor sign. Both the sign and the
+      // correct entrance visual must be fresh, independently captured, and
+      // processed by the actual native analyzer and global matcher. Do NOT
+      // renew the frozen outdoor proof or feed movement while asked to stop.
+      final beforeCorrectOcr = requestedOcr.length;
+      expect(indoor.entranceProofCurrent!.call(), isTrue);
+      await see(1, 0, text: [entryFloorLabel]);
+      final firstCorrectEntrance = frameProofs.last;
+      expect(
+        firstCorrectEntrance.sequence,
+        greaterThan(secondNoTextEntrance.sequence),
+      );
+      expect(firstCorrectEntrance.sha, isNot(secondNoTextEntrance.sha));
+      expect(requestedOcr.skip(beforeCorrectOcr), contains([entryFloorLabel]));
+      expect(mustStandStill(card(indoor: true)), isTrue);
+      expect(find.bySemanticsLabel('重聽下一步'), findsNothing);
+      expect(lastIndoorSteps, 0);
+      expect(
+        indoor.entranceProofCurrent!.call(),
+        isTrue,
+        reason: 'The first proper floor witness has not consumed or extended entrance admission',
+      );
+      await see(1, 0, text: [entryFloorLabel]);
+      final secondCorrectEntrance = frameProofs.last;
+      expect(
+        secondCorrectEntrance.sequence,
+        greaterThan(firstCorrectEntrance.sequence),
+      );
+      expect({
+        firstEntrance.sha,
+        secondNoTextEntrance.sha,
+        firstCorrectEntrance.sha,
+        secondCorrectEntrance.sha,
+      }, hasLength(4));
+      expect(
+        requestedOcr
+            .skip(beforeCorrectOcr)
+            .where((words) => listEquals(words, [entryFloorLabel]))
+            .length,
+        greaterThanOrEqualTo(2),
+        reason: 'Two independent actual OCR receipts identify the recorded ground floor',
+      );
+      expect(lastIndoorSteps, 0);
+      expect(card(indoor: true), contains('直行'));
+      expect(card(indoor: true), contains('已確認商場入口'));
+      debugPrintSynchronously(
+        'G76-CAFE-GROUND-FLOOR-RECOVERED floor=$entryFloorLabel seq=${firstCorrectEntrance.sequence},${secondCorrectEntrance.sequence} sha=${firstCorrectEntrance.sha},${secondCorrectEntrance.sha} steps=$lastIndoorSteps',
+      );
       // The actual onEntranceVerified callback consumes the frozen outdoor
       // proof. It must not be expected to stay true after legal admission.
       // Freeze the outdoor proof only until the entrance really matches twice.
