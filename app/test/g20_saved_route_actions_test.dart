@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/mall/mall_page.dart';
+import 'package:pathguide/mall/mall_share_page.dart';
 import 'package:pathguide/mall/mall_store.dart';
 import 'package:pathguide/outdoor_routes/outdoor_route_list.dart';
 import 'package:pathguide/outdoor_routes/outdoor_route_store.dart';
@@ -123,7 +124,30 @@ void main() {
       await waitFor(tester, find.text('刪除整個商場'));
       await tester.tap(find.text('刪除整個商場'));
       await waitFor(tester, find.textContaining('呢部手機未有商場路網。'));
-      expect(find.textContaining('請同行者先錄一條商場路線'), findsOneWidget);
+      expect(find.text('呢部手機未有商場路網。可以接收同行者分享嘅路網，或者請同行者先錄路。'), findsOneWidget);
+      // An empty library can receive a separate shared mall map. Opening
+      // the real receiver must not create a map, publish, or start navigation.
+      final receive = find.text('接收商場路網');
+      await tester.ensureVisible(receive);
+      await tester.pumpAndSettle();
+      expect(receive.hitTestable(), findsOneWidget);
+      expect(
+        tester
+            .widget<OutlinedButton>(
+              find.ancestor(of: receive, matching: find.byType(OutlinedButton)),
+            )
+            .onPressed,
+        isNotNull,
+      );
+      await tester.tap(receive);
+      await tester.pumpAndSettle();
+      final sharing = find.byType(MallSharePage);
+      expect(sharing, findsOneWidget);
+      expect(tester.widget<MallSharePage>(sharing).canPublish, isFalse);
+      expect(find.text('從「檔案」匯入路網'), findsOneWidget);
+      expect(find.text('匯出路網去「檔案」'), findsNothing);
+      await tester.pageBack();
+      await waitFor(tester, find.textContaining('呢部手機未有商場路網。'));
       await finishIo(tester, () async {
         final reopened = await MallStore.open(root: root, vault: vault);
         expectSync(await reopened.list(), isEmpty);

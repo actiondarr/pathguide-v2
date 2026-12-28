@@ -266,9 +266,25 @@ void main() {
       await t.pumpAndSettle();
       expect(methods, contains('stopLocation'));
 
-      await t.ensureVisible(find.text('進階管理'));
-      await t.tap(find.text('進階管理'));
+      // AppShell supplies the sharing callback. The former advanced group
+      // now has a distinct sharing entry, without removing outdoor tools.
+      expect(find.text('進階管理'), findsNothing);
+      final sharingGroup = find.text('分享與管理路網');
+      await t.ensureVisible(sharingGroup);
+      await t.tap(sharingGroup);
       await t.pumpAndSettle();
+      final share = find.text('分享與接收路網');
+      await t.ensureVisible(share);
+      await t.pumpAndSettle();
+      expect(share.hitTestable(), findsOneWidget);
+      expect(
+        t
+            .widget<ListTile>(
+              find.ancestor(of: share, matching: find.byType(ListTile)),
+            )
+            .onTap,
+        isNotNull,
+      );
       await t.ensureVisible(find.text('已錄戶外路線'));
       await t.pumpAndSettle();
       await t.tap(find.text('已錄戶外路線'));
