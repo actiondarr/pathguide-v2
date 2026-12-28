@@ -243,8 +243,10 @@ class _ActualIndoorHost {
 
   Future<void> openLinked(VoidCallback onVerified) async {
     final theme = await g15CaptureTheme(t);
-    t.view.physicalSize = const Size(430, 932);
+    t.view.physicalSize = compact ? const Size(320, 568) : const Size(430, 932);
     t.view.devicePixelRatio = 1;
+    if (compact) t.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
     addTearDown(t.view.reset);
     await t.pumpWidget(
       MaterialApp(
@@ -621,4 +623,139 @@ void main() {
     },
     variant: const TargetPlatformVariant({TargetPlatform.iOS}),
   );
+  // G74: entering the right-looking doorway on the wrong floor must not
+  // transfer the task. Both contributors must postdate a contradiction.
+  for (final english in [false, true]) {
+    for (final compact in [false, true]) {
+      testWidgets(
+        'G74 linked entrance rejects contradictory floor and explains next action en=$english compact=$compact',
+        (t) async {
+          final h = _ActualIndoorHost(t, english: english, compact: compact);
+          await h.setup(linked: true);
+          var entered = 0;
+          try {
+            await h.openLinked(() => entered++);
+            await h.frame(1);
+            await h.frame(1, words: ['3/F']);
+            expect(
+              entered,
+              0,
+              reason:
+                  'A matching image cannot override a contradictory floor sign',
+            );
+            expect(h.directional, isFalse);
+            await h.frame(1, words: ['3/F']);
+            expect(entered, 0);
+            expect(
+              h.status.message,
+              contains(h.label('未能核對商場入口', 'Mall entrance not verified')),
+            );
+            expect(h.status.message, contains(h.label('樓層', 'floor')));
+            await h.captureGuide('g74-7-hold-$english-$compact');
+            await h.frame(1);
+            expect(entered, 0);
+            await h.frame(1);
+            expect(entered, 1);
+            expect(
+              h.status.message,
+              contains(h.label('已確認商場入口', 'Mall entrance confirmed')),
+            );
+            expect(h.status.message, contains(h.chosenShop.name));
+            expect(h.leases, 1);
+            await h.captureGuide('g74-7-confirmed-$english-$compact');
+          } finally {
+            await h.close();
+          }
+        },
+        variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+      );
+    }
+  }
+
+  for (final english in [false, true]) {
+    for (final compact in [false, true]) {
+      testWidgets(
+        'G74 wrong floor observation is not a confirmed location; two verified other landing images can name the floor but never release a turn en=$english compact=$compact',
+        (t) async {
+          final h = _ActualIndoorHost(t, english: english, compact: compact);
+          await h.setup(layers: true);
+          try {
+            await h.open();
+            await h.frame(3);
+            await h.frame(3);
+            await h.frame(11, stationary: false, steps: 3);
+            await h.frame(12, stationary: false, steps: 6);
+            expect(h.status.message, contains(h.label('升降機去 L7', ' to L7.')));
+            expect(
+              h.status.message,
+              isNot(contains(h.label('出𨋢後', 'After leaving the lift'))),
+            ); // Future exit checks belong to the next stage.
+            expect(
+              h.status.message,
+              contains(h.label('等候位置', 'waiting point')),
+            );
+            expect(
+              h.status.message,
+              isNot(contains(h.label('請搭', 'Take lift'))),
+            );
+            await h.captureGuide('g74-8-wait-$english-$compact');
+            await h.frame(12, steps: 6);
+            expect(h.status.message, contains(h.label('請搭', 'Take lift')));
+            expect(h.directional, isFalse);
+            await h.captureGuide('g74-8-transfer-$english-$compact');
+            await h.frame(12, steps: 6, stationary: false);
+            expect(
+              h.status.message,
+              isNot(contains(h.label('請搭', 'Take lift'))),
+            );
+            expect(h.directional, isFalse);
+            await h.frame(
+              13,
+              steps: 6,
+              words: ['L9'],
+            ); // L7 image + L9 sign contradict.
+            expect(h.status.message, contains(h.label('樓層牌', 'floor sign')));
+            expect(
+              h.status.message,
+              isNot(contains(h.label('已確認身處 L9', 'Confirmed on L9'))),
+            );
+            await h.frame(
+              19,
+              steps: 6,
+              words: ['L9'],
+            ); // ONE matching frame at another known landing.
+            expect(
+              h.status.message,
+              isNot(contains(h.label('已確認身處 L9', 'Confirmed on L9'))),
+            );
+            await h.frame(19, steps: 6, words: ['L9']);
+            expect(
+              h.status.message,
+              contains(h.label('已確認身處 L9', 'Confirmed on L9')),
+            );
+            expect(h.status.message, contains('L7'));
+            expect(h.directional, isFalse);
+            await h.captureGuide('g74-8-wrong-floor-$english-$compact');
+            await h.frame(13, steps: 6, words: ['L7']);
+            expect(h.directional, isFalse);
+            expect(
+              h.status.message,
+              isNot(contains(h.label('已確認身處 L9', 'Confirmed on L9'))),
+            );
+            await h.frame(13, steps: 6, words: ['L7']);
+            expect(h.status.icon, Icons.turn_left_rounded);
+            expect(
+              h.status.message,
+              contains(h.label('已確認 L7 出口', 'L7 exit confirmed')),
+            );
+            expect(h.goal, contains('Top Shop'));
+            await h.captureGuide('g74-8-landed-$english-$compact');
+          } finally {
+            await h.close();
+          }
+        },
+        variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+      );
+    }
+  }
 }

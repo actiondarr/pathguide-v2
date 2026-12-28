@@ -1278,6 +1278,16 @@ void main() {
       await healthFrame('lowLight');
       expect(announcements.last, contains('方向提示已暫停'));
       expect(announcements.last, contains('畫面太暗'));
+      final darkReported = announcements.length;
+      final statusReplay = find.byTooltip('重聽目前狀態');
+      await tester.tap(statusReplay.hitTestable());
+      await tester.pumpAndSettle();
+      expect(announcements.length, greaterThan(darkReported));
+      expect(
+        announcements.last,
+        contains('畫面太暗'),
+        reason: 'Replay must explain the same known camera issue as the screen',
+      );
       expect(native.current, same(original));
       await healthFrame('clear');
       expect(
@@ -1323,7 +1333,13 @@ void main() {
       await frame(6, 12);
       await waitFor(tester, find.text('再確認入口'));
       expect(textRequests, greaterThan(0));
-      expect(announcements, contains('已到 書店 記錄嘅入口位置。入口喺右邊。'));
+      expect(announcements.last, contains('已到 書店'));
+      expect(announcements.last, contains('右邊'));
+      expect(announcements.last, contains('未有已錄回程'));
+      expect(find.text('開始回程'), findsNothing);
+      await tapLabel(tester, '重聽位置');
+      expect(announcements.last, contains('未有已錄回程'));
+      expect(announcements.last, contains('右邊'));
       await tester.tap(find.byKey(const ValueKey('navigation-help')));
       await tester.pumpAndSettle();
       expect(find.text('求助，導航已暫停'), findsOneWidget);

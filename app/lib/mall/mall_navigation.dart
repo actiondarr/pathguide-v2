@@ -24,8 +24,17 @@ enum MallCueKind {
   ended,
 }
 
+enum MallHoldReason {
+  floorConflict,
+  similarViews,
+  verifiedOtherFloor,
+  liftTransfer,
+  rechecking,
+}
+
 typedef MallCue = ({
   MallCueKind kind,
+  MallHoldReason? hold,
   String? landmark,
   MallDirection? direction,
   MallSide? side,
@@ -116,7 +125,13 @@ class MallNavigation {
           requireStationaryStart &&
           !verifyEntrance &&
           !isOutward);
-  bool get requiresFloorText => checkingLift || requiresStationaryAnchor;
+  bool get requiresFloorText =>
+      checkingLift ||
+      requiresStationaryAnchor ||
+      (_incomingId == null && (verifyEntrance || isOutward)) ||
+      (_approach != null && _terminal(_approach!.edge.id)) ||
+      _pendingDoor != null ||
+      _atDoor;
   MallMap get effectiveMap => _map;
   MallItinerary? get itinerary => _itinerary(_incomingId ?? startId);
   void _indexFloor(MallMap map, String floor) {
@@ -215,11 +230,22 @@ class MallNavigation {
 
   // Reaching the lift ends the walking lease. Only the verified wait
   // frame can authorize the transfer announcement, never a walking cue.
-  Duration? _liftWaitAt;
+  Duration? _liftWaitAt, _otherFloorFirstAt;
+  int? _liftWaitSteps;
+  ({String view, MallObservation frame})? _otherLanding;
 
   /// Side-effect-free check for a queued direction at the native speech
   /// publication boundary. Uses the existing position lease, not the timer.
   bool committedCueCurrentAt(MallCue expected, Duration now) {
+    if (expected.hold == MallHoldReason.verifiedOtherFloor) {
+      final at = _otherFloorFirstAt;
+      return !_ended &&
+          checkingLift &&
+          _cue == expected &&
+          at != null &&
+          now >= at &&
+          now - at <= maximumFrameAge;
+    }
     if (expected.kind == MallCueKind.lift) {
       final wait = _liftWaitAt;
       return !_ended &&
@@ -254,15 +280,33 @@ class MallNavigation {
 
   void _set(
     MallCueKind kind, {
+    MallHoldReason? hold,
     String? landmark,
     MallDirection? direction,
     MallSide? side,
   }) {
-    _cue = (kind: kind, landmark: landmark, direction: direction, side: side);
+    // One transition, one current instruction for sighted, spoken and
+    // screen-reader output. A withdrawn turn is not an ordinary status.
+    if (kind == MallCueKind.checking &&
+        (_cue.direction != null || _cue.hold == MallHoldReason.rechecking)) {
+      hold = MallHoldReason.rechecking;
+    }
+    _cue = (
+      kind: kind,
+      hold: hold,
+      landmark: landmark,
+      direction: direction,
+      side: side,
+    );
   }
 
   void tick(Duration now) {
     if (_ended) return;
+    if (cue.hold == MallHoldReason.verifiedOtherFloor &&
+        !committedCueCurrentAt(cue, now)) {
+      _otherFloorFirstAt = null;
+      _set(MallCueKind.checkExit);
+    }
     if (cue.kind == MallCueKind.lift && !committedCueCurrentAt(cue, now)) {
       _liftWaitAt = null;
       _set(MallCueKind.checkExit);
@@ -337,7 +381,7 @@ class MallNavigation {
     }
     final (globalMatch, ambiguous) = matchViews(frame.distances, referenceIds);
     if (_riding case final ride?) {
-      _observeExit(ride, frame);
+      _observeExit(ride, frame, now);
       return;
     }
     if (requiresStationaryAnchor) {
@@ -353,6 +397,20 @@ class MallNavigation {
       final view = _map.anchorView(startId)!;
       final prior = _entryCandidate;
       _entryCandidate = null;
+      // An aligned pair cannot prove arrival at an entrance if a fresh
+      // physical floor sign contradicts its recorded floor. OCR never
+      // establishes the person's current floor by itself.
+      final floor = _map.anchorNode(startId)?.floorId;
+      if (floor == null ||
+          MallFloorEvidence.conflicts(_map, floor, frame.text)) {
+        _set(MallCueKind.alignmentHelp, hold: MallHoldReason.floorConflict);
+        return;
+      }
+      if (ambiguous) {
+        _set(MallCueKind.alignmentHelp, hold: MallHoldReason.similarViews);
+        return;
+      }
+      if (_cue.hold != null) _set(MallCueKind.seeking);
       if (matchViews(frame.distances, referenceIds).$1 != view ||
           !_validDoorFrame(view, frame) ||
           (verifyEntrance && !_map.gates.containsKey(startId)) ||
@@ -378,6 +436,9 @@ class MallNavigation {
     _visibleSign = null;
     if (ambiguous) {
       _losePosition(keepCue: _incomingId == null);
+      if (_incomingId != null) {
+        _set(MallCueKind.lost, hold: MallHoldReason.similarViews);
+      }
       return;
     }
     final signDistance = frame.distances[sign?.viewId];
@@ -425,6 +486,7 @@ class MallNavigation {
       _signCandidate = null;
       if (_terminal(anchor) && _map.segments[anchor]?.blocked == false) {
         if (_atDoor &&
+            !MallFloorEvidence.conflicts(_map, _targetFloor, frame.text) &&
             _validDoorFrame(anchorView, frame) &&
             !_stepsChanged(_doorSteps, frame.walkingSteps)) {
           _lastSeenAt = frame.capturedAt;
@@ -473,15 +535,87 @@ class MallNavigation {
     }
   }
 
-  void _observeExit(MallLiftLeg ride, MallObservation frame) {
+  void _observeExit(MallLiftLeg ride, MallObservation frame, Duration now) {
     final lift = ride.lift;
     final exit = ride.exitId;
     final view = _map.anchorView(exit)!;
     final (match, ambiguous) = matchViews(frame.distances, referenceIds);
     final prior = _exitCandidate;
     _exitCandidate = null;
+    final other = _otherLanding;
+    _otherLanding = null;
+    _otherFloorFirstAt = null;
+    final waitView = _map.anchorView(lift.waitId);
+    // Announce the recorded group and floor as a separate action only while
+    // the original wait-position proof is still valid. This never renews or
+    // grants a walking lease, nor claims the person boarded the lift.
+    if (_cue.kind == MallCueKind.lift &&
+        match != null &&
+        match == waitView &&
+        !ambiguous &&
+        _validDoorFrame(match, frame) &&
+        committedCueCurrentAt(_cue, now)) {
+      final waitFloor = _map.anchorNode(lift.waitId)?.floorId;
+      if (waitFloor != null &&
+          !_stepsChanged(_liftWaitSteps, frame.walkingSteps) &&
+          !MallFloorEvidence.conflicts(_map, waitFloor, frame.text)) {
+        _set(
+          MallCueKind.lift,
+          hold: MallHoldReason.liftTransfer,
+          landmark: lastConfirmed?.name,
+        );
+      } else {
+        _set(MallCueKind.checkExit);
+      }
+      return;
+    }
+    // Do not infer a wrong floor from a single sign, a similar image or a
+    // missing expected sign. Only recognize a separately recorded landing.
+    if (match != null &&
+        match != view &&
+        !ambiguous &&
+        _validDoorFrame(match, frame)) {
+      final candidates = _map.lifts.values.where(
+        (l) =>
+            l.exitId != null &&
+            l.floorSign != null &&
+            _map.anchorView(l.exitId!) == match,
+      );
+      final ids = candidates.map((l) => l.exitId!).toSet();
+      if (ids.length == 1) {
+        final floor = _map.anchorNode(ids.single)?.floorId;
+        if (floor != null &&
+            floor != ride.targetFloorId &&
+            candidates.every(
+              (l) =>
+                  MallFloorEvidence.reads(l.floorSign!, frame.text) &&
+                  !MallFloorEvidence.conflicts(
+                    _map,
+                    floor,
+                    frame.text,
+                    verifiedFloorSign: l.floorSign,
+                  ),
+            )) {
+          _otherLanding = (view: match, frame: frame);
+          if (other != null &&
+              other.view == match &&
+              now - other.frame.capturedAt <= maximumFrameAge &&
+              other.frame.stationarySample! < frame.stationarySample! &&
+              !_stepsChanged(other.frame.walkingSteps, frame.walkingSteps)) {
+            _otherFloorFirstAt = other.frame.capturedAt;
+            _set(
+              MallCueKind.checkExit,
+              hold: MallHoldReason.verifiedOtherFloor,
+              landmark: _map.floors[floor]!.label,
+            );
+            return;
+          }
+        }
+      }
+    }
     if (ambiguous || match != view || !_validDoorFrame(view, frame)) {
-      if (_cue.kind != MallCueKind.lift ||
+      if (_cue.hold == MallHoldReason.liftTransfer ||
+          _cue.kind != MallCueKind.lift ||
           (match != null && match != _map.anchorView(lift.waitId))) {
         _set(MallCueKind.checkExit);
       }
@@ -493,7 +627,7 @@ class MallNavigation {
       frame.text,
       verifiedFloorSign: lift.floorSign,
     )) {
-      _set(MallCueKind.checkExit);
+      _set(MallCueKind.checkExit, hold: MallHoldReason.floorConflict);
       return;
     }
     _exitCandidate = frame;
@@ -704,6 +838,7 @@ class MallNavigation {
       _riding = ride;
       _requireNewAnchor();
       _liftWaitAt = frame.capturedAt;
+      _liftWaitSteps = frame.walkingSteps;
       _set(MallCueKind.lift, landmark: lastConfirmed?.name);
       return;
     }
@@ -847,6 +982,16 @@ class MallNavigation {
       frame.stationarySample! >= 0;
 
   bool _doorConfirmed(String view, MallObservation frame) {
+    if (MallFloorEvidence.conflicts(_map, _targetFloor, frame.text)) {
+      _doorCandidate = null;
+      _atDoor = false;
+      _set(
+        MallCueKind.checkingEntrance,
+        landmark: _targetName,
+        hold: MallHoldReason.floorConflict,
+      );
+      return false;
+    }
     _set(MallCueKind.checkingEntrance, landmark: _targetName);
     if (!_validDoorFrame(view, frame)) {
       _doorCandidate = null;
@@ -987,7 +1132,10 @@ class MallNavigation {
   }
 
   void _requireNewAnchor() {
+    _otherLanding = null;
+    _otherFloorFirstAt = null;
     _liftWaitAt = null;
+    _liftWaitSteps = null;
     _entryCandidate = null;
     _exitCandidate = null;
     _stationaryCandidate = null;

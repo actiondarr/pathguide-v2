@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/mall/mall_guidance_page.dart';
+import 'package:pathguide/mall/mall_return_page.dart'
+    show mallReturnAvailability, MallReturnAvailability;
 import 'package:pathguide/mall/mall_map.dart';
 import 'package:pathguide/mall/mall_navigation.dart';
 import 'package:pathguide/mall/mall_recording.dart';
@@ -109,6 +111,31 @@ class ReturnReplay {
 }
 
 void main() {
+  test('G74 distinguishes separately recorded, closed, incomplete and absent return without reversing the outward walk', () {
+    final f = ReturnFixture();
+    final shop = f.fork.bookShop.id;
+    expect(mallReturnAvailability(f.map, shop), MallReturnAvailability.ready);
+    expect(
+      mallReturnAvailability(
+        f.map.withPassageStatus(f.outward.id, blocked: true),
+        shop,
+      ),
+      MallReturnAvailability.closed,
+    );
+    final partial = f.map.toMap()..remove('exits');
+    expect(
+      mallReturnAvailability(
+        MallMap.fromMap(f.map.id, f.map.name, partial),
+        shop,
+      ),
+      MallReturnAvailability.incomplete,
+    );
+    final old = MallFork();
+    expect(
+      mallReturnAvailability(old.map, old.bookShop.id),
+      MallReturnAvailability.unrecorded,
+    );
+  });
   TestWidgetsFlutterBinding.ensureInitialized();
   test('old inward gate and directed geometry do not invent a return exit', () {
     final f = MallFork();

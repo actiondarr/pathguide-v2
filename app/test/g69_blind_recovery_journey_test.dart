@@ -1025,8 +1025,8 @@ void main() {
       await wait(find.text('完成導航'));
       expect(find.textContaining('已到 書店'), findsWidgets);
       await shot('g69-18-indoor-shop-arrived');
-      expect(find.text('離開商場，去下一個地方'), findsOneWidget);
-      await tap(find.text('離開商場，去下一個地方'));
+      expect(find.text('開始回程'), findsOneWidget);
+      await tap(find.text('開始回程'));
       await wait(find.byType(MallReturnPage));
       await waitFor(t, find.text(park.name));
       await shot('g69-19-return-planning');

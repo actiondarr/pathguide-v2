@@ -66,6 +66,33 @@ class Replay {
 }
 
 void main() {
+  test('G74 a contradictory floor sign breaks both confirming shop-door frames and withdraws even an observed arrival', () {
+    final f = MallFork();
+    final r = Replay(f)..toFork();
+    r.see(f.book.approachViewId, 8);
+    void frame(int n, {bool wrong = false}) => r.see(
+      f.book.endViewId,
+      12,
+      stationarySample: n.toDouble(),
+      aligned: true,
+      text: wrong ? ['L9'] : [],
+    );
+    frame(1);
+    frame(2, wrong: true);
+    expect(r.navigation.cue.kind, MallCueKind.checkingEntrance);
+    expect(r.navigation.cue.hold, MallHoldReason.floorConflict);
+    frame(3);
+    expect(r.navigation.cue.side, isNull);
+    frame(4);
+    expect(r.navigation.cue.kind, MallCueKind.arrived);
+    frame(5, wrong: true);
+    expect(r.navigation.cue.kind, MallCueKind.checkingEntrance);
+    expect(r.navigation.cue.side, isNull);
+    frame(6);
+    expect(r.navigation.cue.side, isNull);
+    frame(7);
+    expect(r.navigation.cue.kind, MallCueKind.arrived);
+  });
   for (final delay in [6, 9]) {
     test('stop for $delay seconds clears old movement and turn evidence', () {
       final f = MallFork();

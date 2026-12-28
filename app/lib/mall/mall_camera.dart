@@ -322,6 +322,8 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
             ? native
             : usable
             ? CameraViewIssue.clear
+            : quality == RouteFrameQualityResult.dark
+            ? CameraViewIssue.lowLight
             : CameraViewIssue.lowDetail;
         final previous = viewIssue;
         final capturedMs =

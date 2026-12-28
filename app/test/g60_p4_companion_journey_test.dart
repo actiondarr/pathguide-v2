@@ -778,7 +778,7 @@ class Journey {
       findsWidgets,
     );
     expect(
-      find.text(l('離開商場，去下一個地方', 'Leave the mall for another destination')),
+      find.text(l('開始回程', 'Start return trip')),
       findsNothing,
     );
     await shot('navigation-actual-recorded-arrival');

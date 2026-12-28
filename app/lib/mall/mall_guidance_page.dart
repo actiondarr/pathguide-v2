@@ -134,6 +134,9 @@ class _MallGuidancePageState extends State<MallGuidancePage>
 
   bool _startAnnounced = false;
   String? _pendingStartSpeech;
+  MallCue? _justEnteredWith, _justLeftLiftWith;
+  String? _justLeftLiftFloor;
+  String? _lastViewIssue;
   bool _viewBlocked = false;
   bool get _recognize => settings.recognitionForTrip(widget.recognize);
   bool _foreground = true;
@@ -290,15 +293,17 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     final pose = _poseEpoch;
     final route = _saved.map.id, version = _saved.version;
     final invalidNotice = _invalidRoute && message == _invalidMessage;
-    final actionable = const {
-      MallCueKind.located,
-      MallCueKind.recovered,
-      MallCueKind.lift,
-      MallCueKind.arrived,
-      MallCueKind.turn,
-      MallCueKind.prepareTurn,
-      MallCueKind.rerouted,
-    }.contains(cue.kind);
+    final actionable =
+        cue.hold == MallHoldReason.verifiedOtherFloor ||
+        const {
+          MallCueKind.located,
+          MallCueKind.recovered,
+          MallCueKind.lift,
+          MallCueKind.arrived,
+          MallCueKind.turn,
+          MallCueKind.prepareTurn,
+          MallCueKind.rerouted,
+        }.contains(cue.kind);
     bool valid() =>
         mounted &&
         speechAllowed &&
@@ -338,11 +343,16 @@ class _MallGuidancePageState extends State<MallGuidancePage>
 
   @override
   void onSpeechSubmitted(String message, {required bool voiceOver}) {
+    _usingTts = !voiceOver;
+    if (voiceOver) _voice.protectScreenReaderCue(message);
     if (_pendingStartSpeech == message) _startAnnounced = true;
     _feedback.submitted(message, voiceOver: voiceOver);
   }
 
-  void _sayCue(String message) {
+  void _sayCue(
+    String message, {
+    NavigationSpeechPriority priority = NavigationSpeechPriority.maneuver,
+  }) {
     if (!_startAnnounced && _camera.running && !_invalidRoute) {
       final start = navigationStartText(
         _destinationName,
@@ -354,7 +364,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       message = '$start $message';
       _pendingStartSpeech = message;
     }
-    unawaited(say(message));
+    unawaited(say(message, priority: priority));
   }
 
   Future<void> _output(String text) async {
@@ -376,7 +386,6 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                 publication.valid()));
     if (!valid()) return;
     _usingTts = !MediaQuery.accessibleNavigationOf(context);
-    if (!_usingTts) _voice.protectScreenReaderCue(text);
     await super.say(text, isCurrent: valid);
   }
 
@@ -545,6 +554,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       return;
     }
     _feedback.cameraState(_diagnosticCameraState);
+    final previousIssue = _lastViewIssue;
+    _lastViewIssue = _camera.viewIssue?.name;
     if (_wasRunning && !_camera.running && !_ending) {
       _initialLocator?.reset();
       _navigation.cameraPaused();
@@ -555,6 +566,12 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       _initialLocator?.reset();
       _navigation.cameraPaused();
       unawaited(_voice.stop());
+      _refresh(force: true);
+    } else if (_camera.running &&
+        _viewBlocked &&
+        _camera.viewBlocked &&
+        !_ending &&
+        previousIssue != _lastViewIssue) {
       _refresh(force: true);
     } else if (_camera.running &&
         !_camera.viewBlocked &&
@@ -663,16 +680,14 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         _references,
         entranceImages: _entranceImages,
         hasSigns: _navigation.hasSigns,
-        verifyingFloor:
-            _navigation.checkingLift ||
-            _navigation.requiresStationaryAnchor ||
-            _autoSeeking,
+        verifyingFloor: _navigation.requiresFloorText || _autoSeeking,
       );
       if (!active()) return;
       // Check the current store even without an image while a cue can direct
       // the user, for unavailable storage or writers outside this isolate.
       if (result == null) {
         if (_displayCue.direction != null ||
+            _displayCue.hold == MallHoldReason.verifiedOtherFloor ||
             _displayCue.kind == MallCueKind.lift ||
             _displayCue.kind == MallCueKind.arrived) {
           await _verifyPublishedMap();
@@ -746,7 +761,14 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         return;
       }
       final oldShop = _navigation.shopId;
+      final liftFloor = _navigation.liftTargetFloorId;
       _navigation.observe(result.observation, now: _camera.now);
+      if (liftFloor != null &&
+          !_navigation.checkingLift &&
+          _navigation.confirmedStart) {
+        _justLeftLiftWith = _navigation.cue;
+        _justLeftLiftFloor = _saved.map.floors[liftFloor]?.label;
+      }
       if (!_navigation.requiresStationaryAnchor) _replanNotice = null;
       if (oldShop != _navigation.shopId) {
         _startAnnounced = false;
@@ -766,6 +788,9 @@ class _MallGuidancePageState extends State<MallGuidancePage>
           return;
         }
         _entered = true;
+        if (widget.onEntranceVerified != null) {
+          _justEnteredWith = _navigation.cue;
+        }
         widget.onEntranceVerified?.call();
       }
       _refresh();
@@ -1156,13 +1181,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       return;
     }
     if (_camera.running && (_viewBlocked || _walkingWarning != null)) {
-      await say(
-        t(
-          '請停低。暫時未能核對室內位置及方向，可以重新確認位置或求助。',
-          'Stop. Indoor position and direction cannot be confirmed. Recheck your location or ask for help.',
-        ),
-        priority: request,
-      );
+      await say(_message(_displayCue), priority: request);
       return;
     }
     final epoch = _poseEpoch;
@@ -1177,7 +1196,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       MallCueKind.prepareTurn,
       MallCueKind.rerouted,
     };
-    if (actionable.contains(_displayCue.kind) &&
+    if ((actionable.contains(_displayCue.kind) ||
+            _displayCue.hold == MallHoldReason.verifiedOtherFloor) &&
         (!await _verifyPublishedMap() ||
             !mounted ||
             epoch != _poseEpoch ||
@@ -1241,6 +1261,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
 
   void _refresh({bool force = false}) {
     final next = _navigation.cue;
+    if (next != _justEnteredWith) _justEnteredWith = null;
+    if (next != _justLeftLiftWith) _justLeftLiftWith = null;
     if (!mounted || (!force && next == _displayCue)) return;
     _feedback.context = {
       'state': next.kind.name,
@@ -1253,16 +1275,27 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     final oldDirection = _displayCue.direction;
     setState(() => _displayCue = next);
     if (oldDirection != null && next.kind == MallCueKind.checking) {
-      final paused = t(
-        '方向提示已暫停。請企定，保持鏡頭向前，等候重新辨認。',
-        'Directions paused. Stand still with the camera facing forward while your position is checked.',
-      );
-      unawaited(say(paused));
+      unawaited(say(_message(next), priority: NavigationSpeechPriority.safety));
     } else if (next.kind == MallCueKind.checking ||
         next.kind == MallCueKind.ended) {
       unawaited(_voice.stop());
     } else {
-      _sayCue(_message(next));
+      final priority =
+          _viewBlocked ||
+              _walkingWarning != null ||
+              next.kind == MallCueKind.lost ||
+              next.kind == MallCueKind.passageClosed
+          ? NavigationSpeechPriority.safety
+          : const {
+              MallCueKind.seeking,
+              MallCueKind.alignmentHelp,
+              MallCueKind.checkExit,
+              MallCueKind.cameraPaused,
+              MallCueKind.checkingEntrance,
+            }.contains(next.kind)
+          ? NavigationSpeechPriority.status
+          : NavigationSpeechPriority.maneuver;
+      _sayCue(_message(next), priority: priority);
     }
   }
 
@@ -1292,13 +1325,31 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       return t('方向提示已暫停。請停低。', 'Directions paused. Please stop. ') +
           appText(_camera.viewIssue!.message, settings.language);
     }
-    if (cue.kind == MallCueKind.seeking && _walkingWarning != null) {
+    if (_camera.running && _walkingWarning != null) {
       return _walkingWarning!;
     }
     if (_stationaryScene) {
       return guideSceneHoldMessage(settings.language == AppLanguage.english);
     }
     final point = cue.landmark;
+    if (cue.hold == MallHoldReason.rechecking) {
+      return t(
+        '方向提示已暫停。請企定，保持鏡頭向前，等候重新辨認。',
+        'Directions paused. Stand still with the camera facing forward while your position is checked.',
+      );
+    }
+    if (cue.hold == MallHoldReason.floorConflict && !_entered) {
+      return t(
+        '請停低。未能核對商場入口。樓層牌同錄製資料唔一致，請同行者核對。',
+        'Stop. Mall entrance not verified. The floor sign differs from the recorded floor. Ask your companion to check.',
+      );
+    }
+    if (cue.hold == MallHoldReason.similarViews) {
+      return t(
+        '請停低。幾個已錄位置嘅畫面相似。請保持原位，等候重新辨認。',
+        'Stop. Several recorded views look alike. Stay where you are while your position is checked.',
+      );
+    }
     String startLabel() =>
         mallStartLabel(settings, _saved.map, _navigation.startId);
     if (_autoSeeking &&
@@ -1335,10 +1386,41 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     final turn = cue.direction == null
         ? ''
         : mallDirection(settings, cue.direction!);
-    return switch (cue.kind) {
+    final returnStatus = !_outward && cue.kind == MallCueKind.arrived
+        ? switch (mallReturnAvailability(_saved.map, _navigation.shopId!)) {
+            MallReturnAvailability.ready => '',
+            MallReturnAvailability.closed => t(
+              '回程有路段封閉。方向提示已停。',
+              ' The return route is closed. Directions stopped.',
+            ),
+            MallReturnAvailability.incomplete => t(
+              '回程未錄齊。請同行者補錄。',
+              ' The return route is incomplete. Ask your companion to record the missing part.',
+            ),
+            MallReturnAvailability.unrecorded => t(
+              '呢度未有已錄回程。',
+              ' No return route is recorded here.',
+            ),
+          }
+        : '';
+    final instruction = switch (cue.kind) {
+      MallCueKind.lift when cue.hold == MallHoldReason.liftTransfer => t(
+        '請搭 ${_navigation.liftGroup} 升降機去 $liftLabel。步行提示已停。',
+        'Take lift ${_navigation.liftGroup} to $liftLabel. Walking directions paused.',
+      ),
       MallCueKind.lift => t(
-        '已到 $point。請搭 ${_navigation.liftGroup} 升降機去 $liftLabel。步行提示已停，出𨋢後請企定核對樓層同面向。',
-        'At $point. Take lift ${_navigation.liftGroup} to $liftLabel. Walking directions paused. Stand still at the exit for a floor and facing check.',
+        '已到 ${_navigation.liftGroup} 組升降機等候位置。下一程：升降機去 $liftLabel。步行提示已停。',
+        'At the waiting point for lift ${_navigation.liftGroup}. Next: lift to $liftLabel. Walking directions paused.',
+      ),
+      MallCueKind.checkExit
+          when cue.hold == MallHoldReason.verifiedOtherFloor =>
+        t(
+          '請停低。已確認身處 $point，目的地樓層係 $liftLabel。方向提示已停。',
+          'Stop. Confirmed on $point, not the required $liftLabel. Directions paused.',
+        ),
+      MallCueKind.checkExit when cue.hold == MallHoldReason.floorConflict => t(
+        '請停低。樓層牌同 $liftLabel 唔一致。未確認身處邊層，方向提示已停。',
+        'Stop. The floor sign differs from $liftLabel. Your floor is not verified. Directions paused.',
       ),
       MallCueKind.checkExit => t(
         '未確認 $liftLabel 嘅出口同面向。請對準出口樓層標示，方向提示已停。',
@@ -1426,9 +1508,15 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                 'Recorded outward exit at $_destinationName and facing confirmed. Preparing outdoor return.',
               )
             : t(
-                '已到 $_destinationName 記錄嘅入口位置。入口喺${mallSide(settings, cue.side!)}。',
-                'You have reached the recorded entrance for $_destinationName. It is ${mallSide(settings, cue.side!)}.',
+                '已到 $_destinationName。店門喺${mallSide(settings, cue.side!)}。$returnStatus',
+                'You have reached the recorded entrance for $_destinationName. It is ${mallSide(settings, cue.side!)}.$returnStatus',
               ),
+      MallCueKind.checkingEntrance
+          when cue.hold == MallHoldReason.floorConflict =>
+        t(
+          '目的地入口未確認。樓層牌同記錄唔一致。請停低，核對樓層同入口。',
+          'Destination entrance not confirmed. The floor sign does not match the recording. Stop and check the floor and entrance.',
+        ),
       MallCueKind.checkingEntrance =>
         _outward
             ? t(
@@ -1441,6 +1529,20 @@ class _MallGuidancePageState extends State<MallGuidancePage>
               ),
       MallCueKind.ended => t('導航已結束。', 'Guidance ended.'),
     };
+    if (_justLeftLiftWith == cue && _justLeftLiftFloor != null) {
+      return t(
+            '已確認 $_justLeftLiftFloor 出口。',
+            '$_justLeftLiftFloor exit confirmed. ',
+          ) +
+          instruction;
+    }
+    return _justEnteredWith == cue
+        ? t(
+                '已確認商場入口，繼續前往 $_destinationName。',
+                'Mall entrance confirmed. Continuing to $_destinationName. ',
+              ) +
+              instruction
+        : instruction;
   }
 
   void _block(String id) {
@@ -1983,12 +2085,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                         onPressed: _planningReturn || _ending
                             ? null
                             : _planReturnFromArrival,
-                        child: Text(
-                          t(
-                            '離開商場，去下一個地方',
-                            'Leave the mall for another destination',
-                          ),
-                        ),
+                        child: Text(t('開始回程', 'Start return trip')),
                       ),
                   ],
                 ),
@@ -2043,6 +2140,12 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                         ? t('重試停止相機', 'Retry stopping camera')
                         : t('重新定位並繼續', 'Recheck position and resume'),
                   ),
+                ),
+              if (arrived && !_ending)
+                OutlinedButton.icon(
+                  onPressed: _repeatGuidance,
+                  icon: const Icon(Icons.volume_up),
+                  label: Text(t('重聽位置', 'Repeat current location')),
                 ),
               if (arrived && _camera.running)
                 OutlinedButton(

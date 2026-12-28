@@ -132,6 +132,24 @@ bool mallHasReturnFrom(MallMap map, String shopId) => map
       ),
     );
 
+enum MallReturnAvailability { ready, closed, incomplete, unrecorded }
+
+/// Only the independently recorded outward graph can qualify a return.
+MallReturnAvailability mallReturnAvailability(MallMap map, String shopId) {
+  if (mallHasReturnFrom(map, shopId)) return MallReturnAvailability.ready;
+  final starts = map.returnStarts(shopId).toList();
+  if (starts.isEmpty) return MallReturnAvailability.unrecorded;
+  for (final start in starts) {
+    for (final exit in map.exits.values) {
+      if (map.routeToExit(start, exit.id, includeBlocked: true)?.isNotEmpty ==
+          true) {
+        return MallReturnAvailability.closed;
+      }
+    }
+  }
+  return MallReturnAvailability.incomplete;
+}
+
 /// A single in-memory linked return selection. The normal exit handoff is
 /// automatic after MallGuidancePage's verified new camera evidence and safe
 /// stop, then the normal outdoor engine acquires its own fresh GPS/heading.

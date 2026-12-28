@@ -253,7 +253,7 @@ Future<void> _useAlternativeAndReturn(
     await j.walk(edge, terminal: edge.id == detourId);
   }
   await h.wait(find.textContaining('已到 書店'));
-  await j.press('離開商場，去下一個地方', 'Leave the mall for another destination');
+  await j.press('開始回程', 'Start return trip');
   await h.wait(find.byType(MallReturnPage));
   // Secure local favourite, not an external network request.
   for (
