@@ -126,7 +126,18 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   int _headingEpoch = 0;
   bool _checkingHeading = false;
   String? _headingMessage;
+  Duration? _headingValidUntil;
   Timer? _headingExpiry;
+  Duration? _directionWaitSince;
+  int _directionWaitPhase = 0;
+
+  String? get _currentHeadingMessage =>
+      _active &&
+          _headingValidUntil != null &&
+          now <= _headingValidUntil! &&
+          _replay?.canCheckFacing(now) == true
+      ? _headingMessage
+      : null;
 
   void _clearHeading() {
     ++_headingEpoch;
@@ -141,6 +152,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     _checkingHeading = false;
     if (_fallbackAnnouncement == _headingMessage) _fallbackAnnouncement = null;
     _headingMessage = null;
+    _headingValidUntil = null;
   }
 
   Future<void> _checkHeading() async {
@@ -164,8 +176,10 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     }
     setState(() {
       _clearHeading();
+      ++_guideCueEpoch;
       _checkingHeading = true;
     });
+    unawaited(_voice.stopOwned(SpeechChannel.navigation));
     final ticket = _headingEpoch, started = wallTime;
     if (_playing != null) await _stopAudio();
     bool current() => mounted && _active && ticket == _headingEpoch;
@@ -219,14 +233,19 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     setState(() {
       _checkingHeading = false;
       _headingMessage = message;
+      _headingValidUntil = now + const Duration(seconds: 4);
     });
     _headingExpiry = Timer(const Duration(seconds: 4), () {
-      if (current()) setState(_clearHeading);
+      if (current()) {
+        ++_guideCueEpoch;
+        unawaited(_voice.stopOwned(SpeechChannel.navigation));
+        _change(_clearHeading, announce: true);
+      }
     });
     await say(
       message,
-      isCurrent: () =>
-          current() && (facing == null || replay.canCheckFacing(now)),
+      priority: NavigationSpeechPriority.status,
+      isCurrent: () => current() && _currentHeadingMessage == message,
     );
   }
 
@@ -1073,6 +1092,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
 
   @override
   void onSpeechSubmitted(String message, {required bool voiceOver}) {
+    if (voiceOver) _voice.protectScreenReaderCue(message);
     final submission = _navigationSubmission;
     _navigationSubmission = null;
     final publication = _routePublication;
@@ -1162,9 +1182,6 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     if (_selectionAnnouncementPending && actual.startsWith(_selectionIntro)) {
       _selectionAnnouncementPending = false;
     }
-    if (MediaQuery.accessibleNavigationOf(context)) {
-      _voice.protectScreenReaderCue(actual);
-    }
     if (context.needsLiveRegion) {
       if (!valid()) return;
       setState(() => _fallbackAnnouncement = actual);
@@ -1215,19 +1232,31 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       );
       return;
     }
-    if (_headingMessage case final message?) {
+    // Recheck evidence before reading even if the UI timer has not fired yet.
+    setState(() {
+      replay.tick(now);
+      _updateDirectionWait(replay);
+      if (_headingMessage != null && _currentHeadingMessage == null) {
+        _clearHeading();
+        ++_guideCueEpoch;
+        unawaited(_voice.stopOwned(SpeechChannel.navigation));
+      }
+    });
+    if (_currentHeadingMessage case final message?) {
+      final headingEpoch = _headingEpoch;
       // Repeat is informational; starting another orientation check is a
       // separate deliberate action.
       unawaited(
         say(
           message,
           priority: request,
-          isCurrent: () => _headingMessage == message,
+          isCurrent: () =>
+              _headingEpoch == headingEpoch &&
+              _currentHeadingMessage == message,
         ),
       );
       return;
     }
-    setState(() => replay.tick(now));
     if (_playing != null) unawaited(_stopAudio());
     final state = replay.state;
     final walking =
@@ -1236,6 +1265,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
         !_sceneBorrowing;
     final turn = walking ? replay.nextTurn : null;
     final next = walking ? replay.nextLandmark : null;
+    final waitPhase = _directionWaitPhase;
     unawaited(
       say(
         _withReplayDetail(
@@ -1252,10 +1282,11 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
         isCurrent: () =>
             identical(replay, _replay) &&
             replay.state == state &&
-            (!walking ||
-                (replay.hasDirectionAt(now) &&
-                    !_sceneBorrowing &&
-                    _headingMessage == null)) &&
+            (state != OutdoorReplayState.following ||
+                replay.hasDirectionAt(now) == walking) &&
+            !_sceneBorrowing &&
+            _currentHeadingMessage == null &&
+            _directionWaitPhase == waitPhase &&
             (turn == null || replay.nextTurn == turn) &&
             (next == null || replay.nextLandmark == next),
       ),
@@ -1304,6 +1335,45 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     ],
   );
 
+  bool _updateDirectionWait(OutdoorReplay replay) {
+    final waiting =
+        _active &&
+        !replay.inGap &&
+        replay.hasRouteMatchAt(now) &&
+        (replay.state == OutdoorReplayState.checkingDirection ||
+            (replay.state == OutdoorReplayState.following &&
+                !replay.hasDirectionAt(now)));
+    final before = _directionWaitPhase;
+    if (!waiting) {
+      _directionWaitSince = null;
+      _directionWaitPhase = 0;
+    } else {
+      _directionWaitSince ??= now;
+      final waited = now - _directionWaitSince!;
+      _directionWaitPhase = waited >= const Duration(seconds: 30)
+          ? 2
+          : waited >= const Duration(seconds: 15)
+          ? 1
+          : 0;
+    }
+    return _directionWaitPhase != before;
+  }
+
+  String _directionWaitStatus() => _directionWaitPhase >= 2
+      ? tr(
+          '暫時未能確認行進方向。請保持原位，可以求助。',
+          'Travel direction is still unconfirmed. Stay where you are and ask for help if needed.',
+        )
+      : _replay?.canCheckFacing(now) == true
+      ? tr(
+          '仍未確認行進方向。請企定，核對起步方向或求助。',
+          'Travel direction is still unconfirmed. Stay still and check the start direction, or ask for help.',
+        )
+      : tr(
+          '仍未確認行進方向。請企定，核對周圍環境或求助。',
+          'Travel direction is still unconfirmed. Stay still and check your surroundings or ask for help.',
+        );
+
   String _status(OutdoorReplayState state) => switch (state) {
     OutdoorReplayState.waiting => tr(
       '等緊精確定位，核對實錄路線。',
@@ -1328,6 +1398,8 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                     '接近下一個已錄路段，仍需核對起步方向，未恢復實錄指引。',
                     'Near the next recorded section. Check its starting direction before recorded guidance resumes.',
                   )
+          : _directionWaitPhase > 0
+          ? _directionWaitStatus()
           : _replay!.hasDepartureBearing
           ? tr(
               '接近起點，行進方向未確認。請企定，手機直立，背面朝前，按「核對起步方向」。',
@@ -1342,7 +1414,9 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       'You may be walking opposite to the selected direction. Stop and check your direction.',
     ),
     OutdoorReplayState.following =>
-      _replay?.hasDirectionAt(now) != true
+      _replay?.hasDirectionAt(now) != true && _directionWaitPhase > 0
+          ? _directionWaitStatus()
+          : _replay?.hasDirectionAt(now) != true
           ? tr(
               '請停低。已核對位置及路段，但行進方向未確認。請保持鏡頭向前，或求助。',
               'Stop. Location and route checked, but travel direction is unverified. Keep the camera facing forward, or ask for help.',
@@ -1495,7 +1569,11 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     final previousTurn = replay.nextTurn;
     final previousIdentity = replay.currentTurnIdentity;
     final previousDirection = replay.hasDirection;
-    setState(action);
+    late bool directionWaitChanged;
+    setState(() {
+      action();
+      directionWaitChanged = _updateDirectionWait(replay);
+    });
     final walking = replay.hasDirectionAt(now);
     final changedDirection = previousDirection != walking;
     if (previous != replay.state ||
@@ -1504,9 +1582,10 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
         previousTurn?.left != replay.nextTurn?.left) {
       ++_guideCueEpoch;
     }
-    if ((_checkingHeading || _headingMessage != null) &&
-        !replay.canCheckFacing(now)) {
-      _clearHeading();
+    if ((_checkingHeading && !replay.canCheckFacing(now)) ||
+        (_headingMessage != null && _currentHeadingMessage == null)) {
+      setState(_clearHeading);
+      ++_guideCueEpoch;
       unawaited(_voice.stopOwned(SpeechChannel.navigation));
       announce = true;
     }
@@ -1553,6 +1632,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
         walking;
     if (retry != null && retry.maneuver != key) _retryReplayTurn = null;
     if (!announce &&
+        !directionWaitChanged &&
         !changedDirection &&
         previous == replay.state &&
         cue == replay.cue &&
@@ -1571,9 +1651,13 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     if (newRetry) _retryReplayTurn = null;
     final selection = _selectionAnnouncementPending ? _selectionIntro : null;
     final describeState =
-        announce || changedDirection || previous != replay.state;
+        announce ||
+        directionWaitChanged ||
+        changedDirection ||
+        previous != replay.state;
     final state = replay.state;
     final language = settings.language;
+    final waitPhase = _directionWaitPhase;
     bool sameTurn() =>
         wantsTurn &&
         identical(_replay, replay) &&
@@ -1584,6 +1668,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
         identical(_replay, replay) &&
         replay.state == state &&
         language == settings.language &&
+        waitPhase == _directionWaitPhase &&
         (state != OutdoorReplayState.following ||
             replay.hasDirectionAt(now) == walking) &&
         (wantsTurn ? sameTurn() : newMarks.every(replay.nearbyMarks.contains));
@@ -1618,7 +1703,10 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
           isCurrent: valid,
           latestText: wantsTurn ? latest : null,
           maneuver: wantsTurn ? key : null,
-          priority: !walking
+          priority:
+              directionWaitChanged && !changedDirection && previous == state
+              ? NavigationSpeechPriority.status
+              : !walking
               ? NavigationSpeechPriority.safety
               : NavigationSpeechPriority.maneuver,
         ),
@@ -2197,7 +2285,8 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     }.contains(state);
     final statusText = _sceneBorrowing
         ? guideSceneHoldMessage(settings.language == AppLanguage.english)
-        : _headingMessage ?? (turn != null ? _turnText(turn) : _status(state));
+        : _currentHeadingMessage ??
+              (turn != null ? _turnText(turn) : _status(state));
     final fallback = _fallbackAnnouncement;
     final liveStatus =
         context.needsLiveRegion &&
@@ -2208,7 +2297,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       icon:
           state == OutdoorReplayState.following &&
               replay.hasDirectionAt(now) &&
-              _headingMessage == null &&
+              _currentHeadingMessage == null &&
               !_sceneBorrowing
           ? Icons.directions_walk
           : Icons.info_outline,
@@ -2378,7 +2467,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       repeat: GuideRepeatAction(
         english: settings.language == AppLanguage.english,
         direction:
-            _headingMessage == null &&
+            _currentHeadingMessage == null &&
             !_sceneBorrowing &&
             state == OutdoorReplayState.following &&
             replay.hasDirectionAt(now),
@@ -2591,7 +2680,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                             : tr('核對起步方向', 'Check start direction'),
                       ),
                     ),
-                    if (_headingMessage case final message?)
+                    if (_currentHeadingMessage case final message?)
                       Text(message).withLiveStatus(context.needsLiveRegion),
                   ],
                   Align(
@@ -2601,7 +2690,8 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                       icon: const Icon(Icons.replay),
                       label: Text(
                         state == OutdoorReplayState.following &&
-                                _headingMessage == null
+                                _currentHeadingMessage == null &&
+                                replay.hasDirectionAt(now)
                             ? tr('重聽下一步', 'Repeat next instruction')
                             : tr('重聽目前狀態', 'Repeat current status'),
                       ),
