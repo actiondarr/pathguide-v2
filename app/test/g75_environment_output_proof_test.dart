@@ -30,8 +30,9 @@ void main() {
             TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
         const channel = MethodChannel('flutter_tts');
         messenger.setMockMethodCallHandler(channel, (call) async {
-          if (call.method == 'getLanguages')
+          if (call.method == 'getLanguages') {
             return ['zh-HK', 'en-US', 'yue-HK'];
+          }
           if (call.method == 'setSharedInstance' && held) {
             if (!waiting.isCompleted) waiting.complete();
             await gate.future;

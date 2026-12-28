@@ -5,7 +5,6 @@ import 'package:pathguide/l10n/app_language.dart';
 import 'package:pathguide/settings/app_settings.dart';
 import 'package:pathguide/ui/app_shell.dart';
 import 'package:pathguide/ui/demo_page.dart';
-import 'package:pathguide/ui/guide_design.dart';
 
 import 'navigation_test.dart' show MemoryStore;
 import 'outdoor_route_page_test.dart' show TestStore;
@@ -28,8 +27,9 @@ void main() {
               const camera = MethodChannel('hk.pathguide/vision');
               const tts = MethodChannel('flutter_tts');
               messenger.setMockMethodCallHandler(camera, (call) async {
-                if (call.method == 'startPreview')
+                if (call.method == 'startPreview') {
                   throw PlatformException(code: 'camera_denied');
+                }
                 if (call.method == 'cameraAuthorizationStatus') return 'denied';
                 return null;
               });

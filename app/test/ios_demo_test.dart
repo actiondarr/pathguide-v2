@@ -2673,6 +2673,106 @@ void main() {
       await close(tester);
     },
   );
+  // Production camera surface with a successful native-frame fixture.
+  // Keep both reader lanes distinct and verify the real pause/resume controls.
+  for (final english in [false, true]) {
+    for (final compact in [false, true]) {
+      for (final large in [false, true]) {
+        for (final reader in [false, true]) {
+          final tag =
+              '${english ? 'en' : 'zh'}-${compact ? 320 : 430}-${large ? 2 : 1}-ax$reader';
+          testWidgets('G75 successful camera recognition controls $tag', (
+            tester,
+          ) async {
+            tester.view.devicePixelRatio = 1;
+            tester.view.physicalSize = compact
+                ? const Size(320, 568)
+                : const Size(430, 932);
+            tester.platformDispatcher.textScaleFactorTestValue = large ? 2 : 1;
+            tester.platformDispatcher.accessibilityFeaturesTestValue =
+                FakeAccessibilityFeatures(
+                  accessibleNavigation: reader,
+                  supportsAnnounce: reader,
+                );
+            addTearDown(tester.view.reset);
+            addTearDown(
+              tester.platformDispatcher.clearTextScaleFactorTestValue,
+            );
+            addTearDown(
+              tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+            );
+            final sem = tester.ensureSemantics();
+            final settings = AppSettings.memory(
+              language: english ? AppLanguage.english : AppLanguage.chinese,
+            );
+            addTearDown(settings.dispose);
+            speechLanguages.add('en-US');
+            try {
+              await start(
+                tester,
+                initialSection: AppSection.explore,
+                settings: settings,
+              );
+              for (var i = 0; i < 150 && visionListeners != 1; i++) {
+                await flushAsync(tester);
+              }
+              expect(visionCalls, contains('startPreview'));
+              expect(visionListeners, 1);
+              expect(find.byType(VisionPreview), findsOneWidget);
+              questionFrame(.5);
+              await tester.pump();
+              await flushAsync(tester);
+              expect(painter(tester).mapped, hasLength(1));
+              final pause = find.byKey(
+                const ValueKey('recognition-start-pause'),
+              );
+              final ask = find.byKey(const ValueKey('ask-recognition'));
+              final more = find.byKey(const ValueKey('vision-settings-button'));
+              for (final f in [pause, ask, more]) {
+                expect(f.hitTestable(), findsOneWidget);
+                expect(
+                  tester.getSize(f).shortestSide,
+                  greaterThanOrEqualTo(48),
+                );
+                expect(
+                  tester
+                      .getSemantics(f)
+                      .getSemanticsData()
+                      .hasAction(ui.SemanticsAction.tap),
+                  isTrue,
+                );
+              }
+              expect(
+                tester.getSemantics(pause).getSemanticsData().label,
+                contains(english ? 'Pause recognition' : '暫停辨識'),
+              );
+              await capture(tester, 'g75-recognition-active-$tag');
+              await tester.tap(pause);
+              await tester.pump(const Duration(milliseconds: 400));
+              await flushAsync(tester);
+              expect(visionListeners, 0);
+              expect(
+                tester.getSemantics(pause).getSemanticsData().label,
+                contains(english ? 'Resume recognition' : '繼續辨識'),
+              );
+              await capture(tester, 'g75-recognition-paused-$tag');
+              await tester.tap(pause);
+              await tester.pump();
+              for (var i = 0; i < 150 && visionListeners != 1; i++) {
+                await flushAsync(tester);
+              }
+              expect(visionListeners, 1);
+              expect(tester.takeException(), isNull);
+            } finally {
+              await close(tester);
+              sem.dispose();
+            }
+          });
+        }
+      }
+    }
+  }
+
   for (final (compact, english) in [
     (false, false),
     (true, false),
