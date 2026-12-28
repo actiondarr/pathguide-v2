@@ -24,12 +24,13 @@ class G60GuidedHost {
     this.compact = false,
     this.smallNormal = false,
     this.routeObserver,
-  });
+    TestVault? vault,
+  }) : vault = vault ?? (TestVault()..key = List.generate(32, (i) => i + 1));
   final NavigatorObserver? routeObserver;
   final String mapName;
   final bool english, compact, smallNormal;
   final WidgetTester t;
-  final vault = TestVault()..key = List.generate(32, (i) => i + 1);
+  final TestVault vault;
   late final settings = AppSettings.memory(
     language: english ? AppLanguage.english : AppLanguage.chinese,
   );

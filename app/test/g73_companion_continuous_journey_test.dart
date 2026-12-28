@@ -53,8 +53,10 @@ Future<void> _enterFromHome(Journey j) async {
 Future<void> _linkGate(Journey j) async {
   final h = j.h;
   const nav = MethodChannel('hk.pathguide/navigation');
+  var fixes = 0;
   h.native.messenger.setMockMethodCallHandler(nav, (call) async {
     if (call.method == 'currentLocation') {
+      fixes++;
       return {
         'coordinate': {'latitude': 22.31, 'longitude': 114.17},
         'accuracy': 3.0,
@@ -68,12 +70,40 @@ Future<void> _linkGate(Journey j) async {
     return null;
   });
   addTearDown(() => h.native.messenger.setMockMethodCallHandler(nav, null));
-  await j.press('更多操作', 'More actions');
-  await j.press('連接戶外入口', 'Link outdoor entrance');
-  await h.wait(find.text('核實入口 萬寧'));
-  await j.press('確認連接', 'Link entrance');
-  await h.wait(find.text('已連接戶外入口。路線未儲存。'));
-  expect((await h.persisted()).snapshot.map!.gates.length, 1);
+  final baseline = await h.persisted();
+  const linked = '已連接戶外入口。路線未儲存。';
+  const expired = '入口定位已過期，未更改入口。請企喺同一入口，再連接戶外入口。';
+  for (var attempt = 0; attempt < 2; attempt++) {
+    final fixesBefore = fixes;
+    await j.press('更多操作', 'More actions');
+    await j.press('連接戶外入口', 'Link outdoor entrance');
+    await h.wait(find.text('核實入口 萬寧'));
+    expect(
+      fixes,
+      greaterThan(fixesBefore),
+      reason: 'A new GPS sample is required',
+    );
+    await j.press('確認連接', 'Link entrance');
+    await h.wait(
+      find.byWidgetPredicate(
+        (w) => w is Text && (w.data == linked || w.data == expired),
+      ),
+    );
+    if (find.text(linked).evaluate().isNotEmpty) break;
+    expect(find.text(expired), findsOneWidget);
+    final unchanged = await h.persisted();
+    expect(unchanged.entry.draftId, baseline.entry.draftId);
+    expect(unchanged.entry.revision, baseline.entry.revision);
+    expect(unchanged.snapshot.map!.gates, isEmpty);
+    // A real companion can reopen the link flow. Only retry after an explicit
+    // expiry; a missing receipt, a bad coordinate or a second expiry fails.
+    expect(attempt, 0, reason: 'The second entrance link must complete');
+  }
+  expect(find.text(linked), findsOneWidget);
+  final saved = await h.persisted();
+  expect(saved.entry.draftId, baseline.entry.draftId);
+  expect(saved.entry.revision, baseline.entry.revision + 1);
+  expect(saved.snapshot.map!.gates.length, 1);
 }
 
 Future<void> _interruptRepair(Journey j) async {

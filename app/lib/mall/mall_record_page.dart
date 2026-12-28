@@ -1744,11 +1744,20 @@ class _MallRecordPageState extends State<MallRecordPage>
       );
       return;
     }
+    // Checking the saved draft may take longer than the GPS fix is valid.
+    // Never attach expired evidence or put its notice on a different recorder.
     if (!await _canApply(scope) ||
         !mounted ||
         !_camera.running ||
-        draft.incomingId != id ||
-        !fix.usable(navigationNow(), const NavigationRules())) {
+        scope != _captureScope ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    if (!fix.usable(navigationNow(), const NavigationRules())) {
+      _notice = t(
+        '入口定位已過期，未更改入口。請企喺同一入口，再連接戶外入口。',
+        'The entrance location expired. The entrance was not changed. Stay at the same entrance and link it again.',
+      );
       return;
     }
     draft.connectGate(
