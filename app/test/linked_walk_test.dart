@@ -603,13 +603,28 @@ void main() {
             expect(spoken.last, contains('左轉'));
             await frame(11, 9);
             await frame(12, 12);
-            expect(spoken.last, contains('West 升降機'));
+            // Four distinct stages: a verified wait point does not claim
+            // boarding; a floor label alone does not authorize an exit turn.
+            expect(spoken.last, contains('West 組升降機等候位置'));
+            expect(spoken.last, contains('升降機去 L7'));
+            expect(spoken.last, isNot(contains('請搭')));
+            await frame(12, 12);
+            expect(spoken.last, contains('請搭 West 升降機去 L7'));
+            expect(spoken.last, contains('步行提示已停'));
             await frame(16, 12, floor: 'L7');
             await frame(13, 12, floor: 'L6');
+            expect(spoken.last, contains('樓層牌同 L7 唔一致'));
+            expect(spoken.last, isNot(contains('右轉')));
+            await frame(
+              13,
+              12,
+              floor: 'L7',
+            ); // Fresh first image after the contradiction.
             expect(spoken.last, isNot(contains('右轉')));
             for (var i = 0; i < 5 && !spoken.last.contains('右轉'); i++) {
               await frame(13, 12, floor: 'L7');
             }
+            expect(spoken.last, contains('已確認 L7 出口'));
             expect(spoken.last, contains('右轉'));
             await frame(14, 15);
             await frame(15, 18);
