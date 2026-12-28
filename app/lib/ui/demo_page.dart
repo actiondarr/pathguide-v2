@@ -483,7 +483,10 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     _environmentSpeaker = EnvironmentSpeaker(
       tts: FeedbackTts(_feedback, _speaker),
       screenReaderActive: () => _screenReader,
-      announce: _announceWithScreenReader,
+      announce: (text) async {
+        await _announceWithScreenReader(text, () => true);
+      },
+      announceChecked: _announceWithScreenReader,
       translate: (text) => appText(text, widget.settings.language),
     );
     _voice = SpeechCoordinator(_environmentSpeaker);
@@ -527,23 +530,30 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _announceWithScreenReader(String text) async {
-    if (!mounted || !_active || _controlsOpen) return;
+  Future<bool> _announceWithScreenReader(
+    String text,
+    bool Function() isCurrent,
+  ) async {
+    if (!isCurrent() || !mounted || !_active || _controlsOpen) return false;
     if (!_requestedRunning &&
         (_statusError == null ||
             text != appText(_readback, widget.settings.language))) {
-      return;
+      return false;
     }
+    if (!isCurrent()) return false;
     if (_voice.owner == SpeechChannel.scene) _scene.playbackEvent('voiceover');
     if (MediaQuery.supportsAnnounceOf(context)) {
+      if (!isCurrent()) return false;
       _feedback.submitted(text, voiceOver: true);
       await context.announceToScreenReader(text);
     } else {
       // Accessible result remains available even when a platform cannot send
-      // explicit announcements. Do not fall back to simultaneous TTS.
+      // explicit announcements. Never fall back to simultaneous TTS.
+      if (!isCurrent()) return false;
       setState(() => _readback = text);
       _feedback.submitted(text, voiceOver: true);
     }
+    return true;
   }
 
   void _applySettings() {

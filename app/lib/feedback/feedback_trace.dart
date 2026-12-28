@@ -133,14 +133,43 @@ class FeedbackTrace {
 }
 
 /// Records submission to TTS. Only the native playback callback records onset.
-class FeedbackTts implements Speaker {
+class FeedbackTts implements CoordinatedSpeaker {
   FeedbackTts(this.trace, this.delegate);
   final FeedbackTrace trace;
   final Speaker delegate;
   @override
-  Future<void> speak(String text) {
+  Future<void> speak(String text) async {
+    await trySpeak(text, isCurrent: () => true);
+  }
+
+  @override
+  Future<bool> trySpeak(
+    String text, {
+    required bool Function() isCurrent,
+  }) async {
+    if (!isCurrent()) return false;
+    final output = delegate;
+    if (output is FlutterTtsSpeaker) {
+      var submitted = false;
+      await output.speakIfCurrent(
+        text,
+        isCurrent: isCurrent,
+        onSubmit: () {
+          submitted = true;
+          trace.submitted(text, voiceOver: false);
+        },
+      );
+      return submitted && isCurrent();
+    }
+    if (output is CoordinatedSpeaker) {
+      final submitted = await output.trySpeak(text, isCurrent: isCurrent);
+      if (submitted) trace.submitted(text, voiceOver: false);
+      return submitted && isCurrent();
+    }
+    if (!isCurrent()) return false;
     trace.submitted(text, voiceOver: false);
-    return delegate.speak(text);
+    await output.speak(text);
+    return isCurrent();
   }
 
   @override
