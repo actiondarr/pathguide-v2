@@ -2972,7 +2972,7 @@ class _NavigationPageState extends State<NavigationPage>
 
   Future<void> _position() async {
     final generation = _outputGeneration;
-    final text = await _nav.currentPosition();
+    final text = await _nav.currentPosition(language: widget.settings.language);
     if (mounted && generation == _outputGeneration && !_blocked) {
       final session = _nav.session;
       final disclosedFix = _nav.fix;
@@ -4028,7 +4028,12 @@ class _NavigationPageState extends State<NavigationPage>
                           for (final (index, step) in route.steps.indexed)
                             if (step.instructions.trim().isNotEmpty)
                               ListTile(
-                                title: Text(step.instructions),
+                                title: Text(
+                                  navigationMapInstruction(
+                                    step.instructions,
+                                    widget.settings.language,
+                                  ),
+                                ),
                                 subtitle: step.notice.isEmpty
                                     ? null
                                     : Text(step.notice),
@@ -4043,7 +4048,10 @@ class _NavigationPageState extends State<NavigationPage>
                                         icon: const Icon(Icons.volume_up),
                                         onPressed: () => _say(
                                           [
-                                            step.instructions,
+                                            navigationMapInstruction(
+                                              step.instructions,
+                                              widget.settings.language,
+                                            ),
                                             if (step.notice.isNotEmpty)
                                               step.notice,
                                           ].join('。'),

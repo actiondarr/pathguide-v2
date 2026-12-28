@@ -1,8 +1,44 @@
 import '../settings/app_settings.dart';
 import 'app_language.dart';
 
+/// Localize only explicitly recognized, single map maneuver phrases.
+/// The road name, opaque instructions and provider notices are not translated
+/// or rewritten. The original route and its completion identity stay intact.
+/// No geometric inference, spoken movement authority or route parsing lives
+/// here; this is only a display/spoken wording template on an existing cue.
+String navigationMapInstruction(String original, AppLanguage language) {
+  if (language != AppLanguage.english) return original;
+  final text = original.trim();
+  const exact = {
+    '左轉': 'Turn left',
+    '右轉': 'Turn right',
+    '轉左': 'Turn left',
+    '轉右': 'Turn right',
+    '直行': 'Continue straight',
+  };
+  final sentence = exact[text.replaceFirst(RegExp(r'。$'), '')];
+  if (sentence != null) return text.endsWith('。') ? '$sentence.' : sentence;
+
+  // Use only the named-onto and along-road templates that we can faithfully
+  // express. Do not mistake an embedded second instruction for a place name.
+  final clause = RegExp(r'^(左轉進入|右轉進入)(.+?)(。?)$').firstMatch(text);
+  final along = RegExp(r'^沿(.+?)前進(。?)$').firstMatch(text);
+  bool singleName(String name) =>
+      name.trim().isNotEmpty &&
+      !RegExp(r'[，,。；;！？!?：:\n\r]|然後|隨即|之後|接着|接著|再轉|再行|繼續|轉左|轉右|左轉|右轉|過馬路')
+          .hasMatch(name);
+  if (clause != null && singleName(clause[2]!)) {
+    final prefix = clause[1] == '左轉進入' ? 'Turn left onto ' : 'Turn right onto ';
+    return '$prefix${clause[2]}${clause[3]!.isEmpty ? '' : '.'}';
+  }
+  if (along != null && singleName(along[1]!)) {
+    return 'Continue along ${along[1]}${along[2]!.isEmpty ? '' : '.'}';
+  }
+  return original;
+}
+
 /// Product-owned dynamic navigation wording is formatted directly from
-/// structured distance values; provider instructions are independently translated.
+/// structured distance values; recognized provider templates are handled separately.
 String navigationNextText(
   String instruction,
   int next,
@@ -70,4 +106,20 @@ String navigationStartText(
     if (level.isNotEmpty) level,
   ].join(', ');
   return label.isEmpty ? '$mode.' : '$mode. Destination: $label.';
+}
+
+String navigationPositionText({
+  required String? address,
+  required int accuracy,
+  required int? remaining,
+  required AppLanguage language,
+}) {
+  final hasAddress = address != null && address.trim().isNotEmpty;
+  if (language == AppLanguage.chinese) {
+    return '${hasAddress ? address : '已取得目前位置'}。定位誤差約 $accuracy 米。'
+        '${remaining == null ? '' : '路線剩餘約 $remaining 米。'}';
+  }
+  return '${hasAddress ? address : 'Current location obtained'}. '
+      'Location accuracy: about $accuracy metres.'
+      '${remaining == null ? '' : ' About $remaining metres remaining.'}';
 }

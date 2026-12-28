@@ -2034,12 +2034,14 @@ class NavigationController extends ChangeNotifier {
     );
   }
 
-  Future<String> currentPosition() async {
+  Future<String> currentPosition({
+    AppLanguage language = AppLanguage.chinese,
+  }) async {
     final generation = _generation;
     final episode = _episode;
     final current = fix;
     if (current == null || !hasCurrentPosition) {
-      return '定位暫時不足，無法確認目前位置。';
+      return appText('定位暫時不足，無法確認目前位置。', language);
     }
     String? address;
     try {
@@ -2055,9 +2057,16 @@ class NavigationController extends ChangeNotifier {
         episode != _episode ||
         !identical(fix, current) ||
         !_usable(current)) {
-      return '定位已變更或導航已暫停，請重新查詢目前位置。';
+      return appText('定位已變更或導航已暫停，請重新查詢目前位置。', language);
     }
-    return '${address == null || address.trim().isEmpty ? '已取得目前位置' : address}。定位誤差約 ${current.accuracy.round()} 米。${progress == null || !hasDirection || !detailedGuidance ? '' : '路線剩餘約 ${progress!.remaining.round()} 米。'}';
+    return navigationPositionText(
+      address: address,
+      accuracy: current.accuracy.round(),
+      remaining: progress == null || !hasDirection || !detailedGuidance
+          ? null
+          : progress!.remaining.round(),
+      language: language,
+    );
   }
 
   Future<void> pause({bool background = false}) async {

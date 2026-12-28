@@ -384,7 +384,13 @@ void main() {
         expect(h.nav.hasDirection, isFalse);
         final all0 = [...h.words, ...h.ax];
         expect(
-          all0.where((s) => s.contains('左轉進入測試路') || s.contains('沿測試街前進')),
+          all0.where(
+            (s) =>
+                s.contains('左轉進入測試路') ||
+                s.contains('沿測試街前進') ||
+                s.contains('Turn left onto 測試路') ||
+                s.contains('Continue along 測試街'),
+          ),
           isEmpty,
         );
         expect(h.card, isNot(contains('沿測試街前進')));
@@ -405,8 +411,11 @@ void main() {
         for (int i = 3; i <= 99; i++) {
           await h.walk(i.toDouble(), 0, heading: 90);
         }
+        // The provider's road name is preserved. Its explicit single turn
+        // wording follows the selected language, including on native output.
+        final turnWords = cfg.english ? 'Turn left onto 測試路' : '左轉進入測試路';
         final turns = (cfg.reader ? h.ax : h.words)
-            .where((s) => s.contains('左轉進入測試路'))
+            .where((s) => s.contains(turnWords))
             .toList();
         debugPrint('G72 true left $label, turns=$turns; card=${h.card}');
         expect(h.card, contains('1'));
