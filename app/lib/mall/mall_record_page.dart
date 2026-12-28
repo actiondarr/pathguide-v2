@@ -106,8 +106,8 @@ class _MallRecordPageState extends State<MallRecordPage>
   bool get _needsTopologyReview =>
       _guidedMode || _smartCompleted || draft.newIntermediateCount > 0;
   String get _destinationPhotoHint => t(
-    '企喺目的地外嘅實際停靠點，保持行近時嘅方向，影入左右兩邊有分別嘅固定景物。',
-    'Stand at the actual stopping point outside the destination. Keep facing the way you approached and include distinctive fixed features on both sides.',
+    '企喺目的地外嘅實際停靠點，保持行近時嘅方向，影入左右兩邊有分別嘅固定景物。如有人遮住通道或地標，等佢行開再拍。',
+    'Stand at the actual stopping point outside the destination. Keep facing the way you approached and include distinctive fixed features on both sides. If people block the view, wait for them to move away before taking the photo.',
   );
   MallRecording get draft => widget.recording;
   AppSettings get settings => widget.settings;
@@ -119,6 +119,7 @@ class _MallRecordPageState extends State<MallRecordPage>
   int _candidateRun = 0;
   bool _collecting = false, _candidateReview = false;
   String? _candidateHint;
+  MallRecordingImageIssue? _candidateIssue;
   final _reviewValid = ValueNotifier(false);
 
   bool _bound(MallCandidateBuffer buffer) =>
@@ -201,6 +202,7 @@ class _MallRecordPageState extends State<MallRecordPage>
             item.capture.analysis.imageSha == sample.capture.analysis.imageSha,
       );
       final kept = buffer.add(sample);
+      _candidateIssue = null;
       _candidateHint = !kept && identicalPhoto
           ? t(
               '畫面同上一張重複，未加多張。',
@@ -208,7 +210,8 @@ class _MallRecordPageState extends State<MallRecordPage>
             )
           : null;
     } else {
-      _candidateHint = _imageHint;
+      _candidateIssue = _camera.recordingImageIssue;
+      _candidateHint = _imageHintFor(_candidateIssue);
     }
     // An invalid new frame is not a candidate. Previously accepted pictures
     // are historical within the same explicitly chosen directed segment;
@@ -225,6 +228,7 @@ class _MallRecordPageState extends State<MallRecordPage>
     _collecting = false;
     _candidateReview = false;
     _candidateHint = null;
+    _candidateIssue = null;
     _candidates?.clear();
     _candidates = null;
     _reviewValid.value = false;
@@ -788,7 +792,20 @@ class _MallRecordPageState extends State<MallRecordPage>
     });
   }
 
-  String? get _imageHint => switch (_camera.recordingImageIssue) {
+  String? get _imageHint => _imageHintFor(_camera.recordingImageIssue);
+  String? _imageHintFor(MallRecordingImageIssue? issue) => switch (issue) {
+    MallRecordingImageIssue.deviation => t(
+      '手機未直放，請直放胸前。',
+      'Phone tilted. Hold it upright.',
+    ),
+    MallRecordingImageIssue.shake => t(
+      '鏡頭晃動，請企定再影。',
+      'Camera moving. Stand still and try again.',
+    ),
+    MallRecordingImageIssue.unavailable => t(
+      '未能核對鏡頭狀態。請企定再試。',
+      'Camera status could not be checked. Stand still and retry.',
+    ),
     MallRecordingImageIssue.dark => t(
       '畫面太暗。請對準光線充足嘅固定位置。',
       'The view is too dark. Aim at a well-lit fixed place.',
@@ -819,6 +836,34 @@ class _MallRecordPageState extends State<MallRecordPage>
     ),
     null => null,
   };
+
+  // A compact action cue remains above the fixed dock. Use the full actual
+  // reason for screen readers; do not announce a generic duplicate every
+  // frame or pretend the existing luma check recognizes blur/occlusion.
+  Widget _candidateQualityCue(MallRecordingImageIssue issue) {
+    final short = switch (issue) {
+      MallRecordingImageIssue.deviation => t('手機直放再影', 'Hold upright.'),
+      MallRecordingImageIssue.shake ||
+      MallRecordingImageIssue.changed ||
+      MallRecordingImageIssue.stale ||
+      MallRecordingImageIssue.unavailable => t('企定再試', 'Stand still.'),
+      MallRecordingImageIssue.dark => t('改善光線', 'Improve light.'),
+      MallRecordingImageIssue.bright => t('避開強光', 'Avoid glare.'),
+      MallRecordingImageIssue.lowDetail => t('對準固定地標', 'Aim at landmark.'),
+      MallRecordingImageIssue.analysis => t('重新拍攝', 'Retake photo.'),
+      MallRecordingImageIssue.noFrame => t('檢查相機', 'Check camera.'),
+    };
+    return Semantics(
+      key: const ValueKey('guided-recording-quality'),
+      liveRegion: true,
+      child: Text(
+        short,
+        semanticsLabel: _imageHintFor(issue),
+        style: Theme.of(context).textTheme.titleMedium,
+      ),
+    );
+  }
+
   Future<MallCapture?> _takePhoto({bool text = false}) async {
     final result = await _camera.photograph(includeText: text);
     if (result == null && mounted && _notice == null) {
@@ -2884,6 +2929,12 @@ class _MallRecordPageState extends State<MallRecordPage>
               ),
               Text(
                 t(
+                  '如果有人遮住通道或固定招牌、柱位，等佢行開再影。',
+                  'If people block the passage, fixed sign or pillar, wait for them to move away before taking the photo.',
+                ),
+              ),
+              Text(
+                t(
                   '第 4 步：確認企位同面向，按記錄起點，再核對名稱。相機開啟唔代表已確認位置。',
                   'Step 4: check your position and facing, tap Record starting point, then confirm its name. Camera ready does not verify your position.',
                 ),
@@ -3027,11 +3078,14 @@ class _MallRecordPageState extends State<MallRecordPage>
             Text(_destinationPhotoHint),
           ] else ...[
             if (_guidedMode && _collecting) ...[
-              _nextStep(
-                '保持手機向前。',
-                'Keep the phone facing forward.',
-                narrowEnglish: 'Phone forward.',
-              ),
+              if (_candidateIssue case final issue?)
+                _candidateQualityCue(issue)
+              else
+                _nextStep(
+                  '保持手機向前。',
+                  'Keep the phone facing forward.',
+                  narrowEnglish: 'Phone forward.',
+                ),
               Text(
                 t(
                   '已選擇${mallDirection(settings, direction)}。請先面向下一段通道；沿路相片只係候選，仍要核對終點。',
@@ -3159,7 +3213,11 @@ class _MallRecordPageState extends State<MallRecordPage>
           ),
         if (cameraStatus != null)
           Semantics(liveRegion: true, child: Text(cameraStatus)),
-        if (_collecting && _candidateHint != null) Text(_candidateHint!),
+        if (_collecting && _candidateHint != null)
+          if (_guidedMode && _candidateIssue != null)
+            ExcludeSemantics(child: Text(_candidateHint!))
+          else
+            Text(_candidateHint!),
         if (!_guidedMode) ...?step?.details,
         if (_camera.running && draft.approaches.isNotEmpty)
           TextButton.icon(
@@ -4152,6 +4210,12 @@ class _MallCandidateReviewDialogState
                               t(
                                 '沿路參照只用嚟核對行程進度；到達前相片記錄點樣接近。分叉、店門、候梯點要另拍實際到達位置。升降機出口另需當地樓層牌及面向。',
                                 'Earlier photos check passage progress only. The before-arrival photo records the approach. Junctions, shop doors and lift waits need separate endpoint photos. A lift exit also needs its actual floor sign and facing.',
+                              ),
+                            ),
+                            Text(
+                              t(
+                                '請親自揀清楚見到同一行進方向通道同固定地標嘅相。唔好揀轉身前或反方向嘅相；如果有人遮擋，等佢行開再拍。',
+                                'Choose clear photos of the passage and fixed landmarks in the same travel direction. Do not choose photos from before turning or the opposite direction. If people block the view, wait and retake.',
                               ),
                             ),
                             Text(

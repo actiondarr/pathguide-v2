@@ -19,6 +19,9 @@ enum MallRecordingImageIssue {
   noFrame,
   analysis,
   changed,
+  deviation,
+  shake,
+  unavailable,
   dark,
   bright,
   lowDetail,
@@ -321,7 +324,21 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
           (frame.observation['rotationDegrees'] != 90 ||
               frame.observation['cameraHealth'] != 'clear' ||
               frame.observation['viewEpoch'] is! int)) {
-        issue(MallRecordingImageIssue.changed);
+        // The acceptance condition stays exactly the same. Explain a real
+        // native health reason when available; never infer blur, obstruction,
+        // location or physical angle from the quality screen.
+        final health = CameraViewIssue.parse(frame.observation['cameraHealth']);
+        issue(switch (health) {
+          CameraViewIssue.deviation => MallRecordingImageIssue.deviation,
+          CameraViewIssue.shake => MallRecordingImageIssue.shake,
+          CameraViewIssue.lowLight => MallRecordingImageIssue.dark,
+          CameraViewIssue.lowDetail => MallRecordingImageIssue.lowDetail,
+          CameraViewIssue.unavailable => MallRecordingImageIssue.unavailable,
+          _ =>
+            frame.observation['rotationDegrees'] != 90
+                ? MallRecordingImageIssue.deviation
+                : MallRecordingImageIssue.changed,
+        });
         return null;
       }
       final age = (frame.observation['ageMs'] as num).toDouble();
