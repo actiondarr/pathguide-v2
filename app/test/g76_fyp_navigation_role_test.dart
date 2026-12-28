@@ -65,7 +65,6 @@ void main() {
         // a new physical app shell against that exact encrypted publication.
         await recorded.recordAndPublish();
         final cases = <String, Future<void> Function(FypNavigationRole)>{
-          'D04': (b) => b.replanCounterexample(),
           'D09': (b) => b.oldForkCounterexample(),
           'D10-adjacent-positive': (b) => b.adjacentAnchorRecovery(),
           'D10': (b) => b.skippedAnchorCounterexample(),
@@ -74,6 +73,7 @@ void main() {
           'D13': (b) => b.similarDoorCounterexample(),
           'D17': (b) => b.backgroundRecovery(),
           'D18': (b) => b.expiredArrivalCounterexample(),
+          'D04': (b) => b.replanCounterexample(),
         };
         for (final episode in cases.entries) {
           final b = FypNavigationRole(recorded);

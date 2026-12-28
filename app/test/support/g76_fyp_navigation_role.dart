@@ -987,6 +987,11 @@ class FypNavigationRole {
     expect(indoor.entranceProofCurrent, isNotNull);
     expect(indoor.entranceProofCurrent!.call(), isTrue);
     expect(locationSubscribed, isFalse);
+    expect(reported.distanceTo(physical), lessThan(.05));
+    expect(physical.distanceTo(gate), lessThanOrEqualTo(12));
+    debugPrintSynchronously(
+      'G76-HANDOFF exact-sealed map=${indoor.saved.map.id} revision=${indoor.saved.revision} shop=${indoor.shopId} entry=${indoor.startId} remainingPhysicalMetres=${physical.distanceTo(gate)}',
+    );
     autoHandoffEntered = true;
     await checkpoint('D05-auto-entry-check-selected-store-retained');
   }
@@ -1189,7 +1194,11 @@ class FypNavigationRole {
     await t.pump(const Duration(milliseconds: 30));
   }
 
-  Future<void> walkSegment(int index, {bool terminal = false}) async {
+  Future<void> walkSegment(
+    int index, {
+    bool terminal = false,
+    bool exerciseObjectAtTurn = true,
+  }) async {
     final edge = path.walkingSegments[index];
     for (final ref in edge.intermediateViewIds) {
       await observe(ref, advance: 3, still: false);
@@ -1231,28 +1240,33 @@ class FypNavigationRole {
         expect(cue, contains(name));
         expect(cue, isNot(contains('準備')));
         expect(pendingStop(cue), isFalse);
-        final beforeSpeech = speech.length, beforeAx = axAnnouncements.length;
-        await injectObject(classId: 6);
-        expect(
-          instruction(indoor: true),
-          cue,
-          reason: 'D16 object output must not replace current turn',
-        );
-        debugPrintSynchronously(
-          'G76-TURN-RECOGNITION ${speech.skip(beforeSpeech).where((c) => c.method == "speak").map((c) => c.arguments).join(" | ")} | ${axAnnouncements.skip(beforeAx).join(" | ")}',
-        );
-        expect(find.text('物件辨識運作中'), findsOneWidget);
-        expect(
-          [
-            ...speech
-                .skip(beforeSpeech)
-                .where((c) => c.method == 'speak')
-                .map((c) => c.arguments.toString()),
-            ...axAnnouncements.skip(beforeAx),
-          ].any((m) => m.contains('行人') || m.contains('垃圾桶')),
-          isFalse,
-          reason: 'Normal object speech must yield to a current critical turn',
-        );
+        // Independent route-safety episodes do not inject unrelated object
+        // events. D16 remains mandatory in the uninterrupted role.
+        if (exerciseObjectAtTurn) {
+          final beforeSpeech = speech.length, beforeAx = axAnnouncements.length;
+          await injectObject(classId: 6);
+          expect(
+            instruction(indoor: true),
+            cue,
+            reason: 'D16 object output must not replace current turn',
+          );
+          debugPrintSynchronously(
+            'G76-TURN-RECOGNITION ${speech.skip(beforeSpeech).where((c) => c.method == "speak").map((c) => c.arguments).join(" | ")} | ${axAnnouncements.skip(beforeAx).join(" | ")}',
+          );
+          expect(find.text('物件辨識運作中'), findsOneWidget);
+          expect(
+            [
+              ...speech
+                  .skip(beforeSpeech)
+                  .where((c) => c.method == 'speak')
+                  .map((c) => c.arguments.toString()),
+              ...axAnnouncements.skip(beforeAx),
+            ].any((m) => m.contains('行人') || m.contains('垃圾桶')),
+            isFalse,
+            reason:
+                'Normal object speech must yield to a current critical turn',
+          );
+        }
         await checkpoint('D08-actual-turn-$index-$name');
       } else {
         // A stationary role is allowed to wait, but never manufactures
@@ -1316,10 +1330,15 @@ class FypNavigationRole {
 
   Future<void> replayHeld(String id) async {
     final speechBefore = speech.length, axBefore = axAnnouncements.length;
+    final beforeAudible = audible.length;
     final replay = find.bySemanticsLabel('重聽目前狀態');
     if (replay.evaluate().isNotEmpty) {
       await activate(replay);
-      await t.pump(const Duration(milliseconds: 100));
+      await pumpUntil(
+        () => audible.length > beforeAudible,
+        budget: const Duration(seconds: 3),
+        reason: 'Actual accessibility announcement or TTS must repeat the current hold',
+      );
     }
     final actual = [
       ...speech
@@ -1345,7 +1364,7 @@ class FypNavigationRole {
   Future<void> reachFirstJunction() async {
     await enterThroughRecordedStart();
     for (var i = 0; i < 3; i++) {
-      await walkSegment(i);
+      await walkSegment(i, exerciseObjectAtTurn: false);
     }
     expect(instruction(indoor: true), contains('右轉'));
   }
@@ -1391,7 +1410,7 @@ class FypNavigationRole {
     expect(action(cue), 'straight');
     await requireAudibleMovement(indoor: true);
     await checkpoint('D10-adjacent-two-stationary-views-recovered');
-    await walkSegment(1);
+    await walkSegment(1, exerciseObjectAtTurn: false);
     await checkpoint('D10-adjacent-resumed-correct-segment');
   }
 
@@ -1412,7 +1431,7 @@ class FypNavigationRole {
 
   Future<void> occlusionAndWrongFloor() async {
     await enterThroughRecordedStart();
-    await walkSegment(0);
+    await walkSegment(0, exerciseObjectAtTurn: false);
     final anchor = path.walkingSegments[0].endViewId;
     final before = steps;
     viewEpoch++;
@@ -1435,7 +1454,7 @@ class FypNavigationRole {
 
   Future<void> wrongFloorCounterexample() async {
     await enterThroughRecordedStart();
-    await walkSegment(0);
+    await walkSegment(0, exerciseObjectAtTurn: false);
     final anchor = path.walkingSegments[0].endViewId;
     final before = steps;
     // Use actual wall time, not a fabricated fresh sample or extended TTL.
@@ -1454,7 +1473,7 @@ class FypNavigationRole {
 
   Future<void> backgroundRecovery() async {
     await enterThroughRecordedStart();
-    await walkSegment(0);
+    await walkSegment(0, exerciseObjectAtTurn: false);
     final anchor = path.walkingSegments[0].endViewId;
     final before = steps;
     final beforeStops = native.calls.where((c) => c == 'stop').length;
@@ -1497,7 +1516,7 @@ class FypNavigationRole {
   Future<void> similarDoorCounterexample() async {
     await enterThroughRecordedStart();
     for (var i = 0; i < path.walkingSegments.length - 1; i++) {
-      await walkSegment(i);
+      await walkSegment(i, exerciseObjectAtTurn: false);
     }
     final edge = path.walkingSegments.last;
     await observe(edge.approachViewId, advance: 3, still: false);
@@ -1520,6 +1539,7 @@ class FypNavigationRole {
       await walkSegment(
         index,
         terminal: index == path.walkingSegments.length - 1,
+        exerciseObjectAtTurn: false,
       );
     }
     final terminalProof = cameraReceipts.last;
