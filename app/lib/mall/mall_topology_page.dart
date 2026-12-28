@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../settings/app_settings.dart';
 import '../route_memory/route_repair_analysis.dart';
 import 'mall_map.dart';
+import 'mall_health_review.dart';
 import 'mall_destination_review.dart';
 import 'mall_repair_review.dart';
 import 'mall_widgets.dart';
@@ -26,6 +27,7 @@ class MallTopologyPage extends StatelessWidget {
     this.version,
     this.revision,
     this.snapshotInvalidated,
+    this.onTrial,
   }) : assert(unsaved || !canSave);
 
   final MallMap map;
@@ -35,6 +37,7 @@ class MallTopologyPage extends StatelessWidget {
   final int? historicalVersion, version, revision;
   final Set<String>? verifiedViewIds;
   final Stream<void>? snapshotInvalidated;
+  final Future<void> Function()? onTrial;
   final Future<void> Function(RouteRepairItem)? onRepairTarget;
 
   /// The recording owner may offer a save request from an unsaved, fully
@@ -278,6 +281,8 @@ class MallTopologyPage extends StatelessWidget {
               version: version,
               revision: revision,
               invalidations: snapshotInvalidated,
+              unsaved: unsaved,
+              onTrial: onTrial,
             ),
           if (historicalVersion != null)
             Semantics(
@@ -369,12 +374,16 @@ class _CurrentReview extends StatelessWidget {
     required this.version,
     required this.revision,
     required this.invalidations,
+    required this.unsaved,
+    required this.onTrial,
   });
   final MallMap map;
   final AppSettings settings;
   final Set<String>? verifiedViewIds;
   final int? version, revision;
   final Stream<void>? invalidations;
+  final bool unsaved;
+  final Future<void> Function()? onTrial;
   @override
   Widget build(BuildContext context) => StreamBuilder<bool>(
     stream: invalidations?.map((_) => true),
@@ -386,12 +395,24 @@ class _CurrentReview extends StatelessWidget {
               'Map changed. Reopen the map to review the latest recording.',
             ),
           )
-        : MallDestinationReviewPanel(
-            map: map,
-            settings: settings,
-            version: version,
-            revision: revision,
-            verifiedViewIds: verifiedViewIds,
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              MallDestinationReviewPanel(
+                map: map,
+                settings: settings,
+                version: version,
+                revision: revision,
+                verifiedViewIds: verifiedViewIds,
+              ),
+              MallHealthReviewPanel(
+                map: map,
+                settings: settings,
+                verifiedViewIds: verifiedViewIds,
+                unsaved: unsaved,
+                onTrial: onTrial,
+              ),
+            ],
           ),
   );
 }

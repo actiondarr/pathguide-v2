@@ -358,8 +358,8 @@ class _MallPointDialogState extends State<MallPointDialog> {
               Text(t('核對樓層：$level。', 'Check the floor: $level.')),
               Text(switch (widget.kind) {
                 MallPointKind.start => t(
-                  '對照現場嘅入口或起點名稱，再核對相片嘅面向。資料唔啱請取消。',
-                  'Check the entrance or starting point name against the place, then check the facing shown in the photo. Cancel if they do not match.',
+                  '核對相片係商場入口定室內起點、現場名稱同面向。入口如需戶外接駁，稍後另核實定位。資料唔啱請取消。',
+                  'Check whether the photo is a mall entrance or indoor start, its actual name and facing. Verify an outdoor entrance link separately. Cancel if anything differs.',
                 ),
                 MallPointKind.waypoint when widget.guidedOrigin != null => t(
                   '你啱啱係咪由「${widget.guidedOrigin}」行到呢個分叉或地標？保持行近時嘅面向，核對位置名稱。',

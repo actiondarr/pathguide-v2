@@ -350,6 +350,29 @@ class _RouteManagementPageState extends State<RouteManagementPage> {
       children: [
         GuideManagementEntry(
           title: t(zh, en),
+          subtitle: switch (index) {
+            0 => t(
+              '第一次記錄一條戶外或商場路線。',
+              'Record an outdoor or mall route for the first time.',
+            ),
+            1 => t(
+              '由已錄商場加入新店或其他目的地。',
+              'Add a shop or destination to a recorded mall.',
+            ),
+            2 => t('接續已保存嘅未完成錄製。', 'Continue an unfinished saved recording.'),
+            3 => t(
+              '處理封路、搬舖或者缺少嘅路段。',
+              'Update closed passages, moved shops or missing recordings.',
+            ),
+            4 => t(
+              '核對去程同回程，準備實地試行。',
+              'Check outbound and return routes before a field walk.',
+            ),
+            _ => t(
+              '管理樓層、升降機、草稿同已錄路網。',
+              'Manage floors, lifts, drafts and saved routes.',
+            ),
+          },
           icon: icon,
           onPressed: () {
             if (choices.length == 1) {

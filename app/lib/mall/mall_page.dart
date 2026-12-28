@@ -363,6 +363,31 @@ class _MallPageState extends State<MallPage> {
             ),
           ),
         ),
+        OutlinedButton(
+          onPressed: _opening
+              ? null
+              : () async {
+                  setState(() => _opening = true);
+                  try {
+                    final saved = await store.read(entry);
+                    if (!mounted) return;
+                    await _trialRecorded(context, store, saved);
+                  } catch (_) {
+                    if (mounted) {
+                      _notice = t(
+                        '未能核實路網，請重開。',
+                        'Could not verify the map. Reopen it.',
+                      );
+                    }
+                  } finally {
+                    if (mounted) {
+                      setState(() => _opening = false);
+                      _refreshLibrary();
+                    }
+                  }
+                },
+          child: Text(t('試行已錄路線', 'Walk-test a recorded route')),
+        ),
         if (_journalOpener != null)
           TextButton(
             onPressed: _opening
@@ -1093,6 +1118,58 @@ class _MallPageState extends State<MallPage> {
     }
   }
 
+  Future<void> _trialRecorded(
+    BuildContext requestContext,
+    MallStore store,
+    MallSavedMap expected,
+  ) async {
+    bool active() =>
+        mounted &&
+        requestContext.mounted &&
+        ModalRoute.of(requestContext)?.isCurrent == true;
+    if (!requestContext.mounted || !active()) return;
+    try {
+      final current = await store.readCurrent(expected.map.id);
+      if (!requestContext.mounted || !active()) return;
+      if (current.version != expected.version ||
+          current.revision != expected.revision ||
+          !await store.isCurrent(current)) {
+        throw const RouteStoreFailure(RouteProblem.conflict);
+      }
+      if (!requestContext.mounted || !active()) return;
+      await Navigator.of(requestContext).push<MallPlan>(
+        MaterialPageRoute(
+          builder: (_) => _MallSearchPage(
+            planning: false,
+            familiar: false,
+            management: false,
+            settings: widget.settings,
+            takeRecognitionPreference: _takeRecognitionPreference,
+            store: store,
+            initial: current,
+            previewBuilder: widget.previewBuilder,
+            openJournal: _journalOpener,
+          ),
+        ),
+      );
+      // Merely opening or completing a navigation screen is not evidence of
+      // an independent real-world walk. No field-tested flag is written.
+    } catch (_) {
+      if (requestContext.mounted && active()) {
+        ScaffoldMessenger.of(requestContext).showSnackBar(
+          SnackBar(
+            content: Text(
+              t(
+                '路網已變更或未能核實。未有開始試行，請重新開啟檢查。',
+                'The map changed or could not be verified. No trial started. Reopen the review.',
+              ),
+            ),
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _previewTopology(
     MallStore store,
     RouteLibraryEntry entry,
@@ -1114,10 +1191,10 @@ class _MallPageState extends State<MallPage> {
             version: saved.version,
             revision: saved.revision,
             snapshotInvalidated: store.invalidations(saved),
-            onRepairTarget:
-                widget.management &&
-                    !widget.planning &&
-                    widget.companionTask != MallCompanionTask.check
+            onTrial: widget.management && !widget.planning
+                ? () => _trialRecorded(previewContext, store, saved)
+                : null,
+            onRepairTarget: widget.management && !widget.planning
                 ? (item) async {
                     final updated = await _recordTargeted(
                       previewContext,
@@ -2098,6 +2175,13 @@ class _MallSetupDialogState extends State<_MallSetupDialog> {
               ),
             ],
             if (_floorId == null) _label(_floor, t('樓層名稱', 'Floor name')),
+            if (widget.guided)
+              Text(
+                t(
+                  '先填商場同樓層。開啟相機後，會引導你核對入口或室內起點，再確認起點名稱。',
+                  'Enter the mall and floor first. When the camera opens, check the entrance or indoor start, then confirm its name.',
+                ),
+              ),
             Text(
               t(
                 '請對照現場樓層牌。揀名稱唔代表已定位。',
