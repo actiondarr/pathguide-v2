@@ -72,6 +72,10 @@ class _Harness {
   AppLanguage get lang =>
       cfg.english ? AppLanguage.english : AppLanguage.chinese;
   String get card => t.widget<GuideStatus>(find.byType(GuideStatus)).message;
+  String get fullCard {
+    final status = t.widget<GuideStatus>(find.byType(GuideStatus));
+    return status.semanticMessage ?? status.message;
+  }
 
   Future<void> open({
     bool methodChannelVoice = false,
@@ -514,9 +518,24 @@ void main() {
           final facingText = t.getRect(find.text(h.card));
           final actualStatus = t.widget<GuideStatus>(find.byType(GuideStatus));
           final fullStatus = english
-              ? 'Stop. Position matched. Walking direction is not verified.'
-              : '請停低。已核對位置。未能確認行走方向。';
+              ? 'Position matched. Walking direction is not verified. If accompanied, ask your companion to check the surroundings first and lead you only if safe. The app has not authorized a direction. If alone, stand still and use Help if needed.'
+              : '已核對位置。未能確認行走方向。 如果有同行者，請同行者先核對現場安全，安全先由佢帶你行。App未提供任何行走方向。 冇同行者請企定，需要時按求助。';
           expect(actualStatus.semanticMessage, fullStatus);
+          expect(
+            actualStatus.message,
+            contains(english ? 'If alone, stay still.' : '冇同行者請企定。'),
+          );
+          expect(find.text(fullStatus), findsOneWidget);
+          expect(
+            actualStatus.icon,
+            isNot(
+              anyOf(
+                Icons.turn_left_rounded,
+                Icons.turn_right_rounded,
+                Icons.arrow_upward_rounded,
+              ),
+            ),
+          );
           expect(h.nav.hasDirection, isFalse);
           expect(h.ax.where((words) => words == fullStatus), hasLength(1));
           await tap(repeatStatus);
@@ -699,7 +718,8 @@ void _g74Cases() {
                 );
               }
             }
-            expect(h.card, contains('請保持原位，需要時按求助'));
+            expect(h.fullCard, contains('請保持原位，需要時按求助'));
+            expect(find.text(h.fullCard), findsOneWidget);
             expect(
               out().where((w) => w.contains('請保持原位，需要時按求助')),
               hasLength(1),
@@ -713,7 +733,8 @@ void _g74Cases() {
             } else {
               await t.pumpAndSettle();
             }
-            expect(h.card, contains('鏡頭已對準路線'));
+            expect(h.fullCard, contains('鏡頭已對準路線'));
+            expect(find.text(h.fullCard), findsOneWidget);
             if (scenario == 'stale-optical') {
               // No new GPS or camera messages. At exactly one second optically
               // valid; one microsecond later screen and accessible cue revoke it.
@@ -724,7 +745,8 @@ void _g74Cases() {
               await t.pump(const Duration(microseconds: 1));
               await t.pumpAndSettle();
               expect(h.nav.currentCameraAlignment, isNull);
-              expect(h.card, isNot(contains('鏡頭已對準路線')));
+              expect(h.fullCard, isNot(contains('鏡頭已對準路線')));
+              expect(find.textContaining('鏡頭已對準路線'), findsNothing);
               expect(h.nav.hasDirection, isFalse);
             } else if (scenario == 'wrong-request') {
               final oldRequest = service.id;
@@ -742,7 +764,8 @@ void _g74Cases() {
               );
               await t.pumpAndSettle();
               expect(h.nav.currentCameraAlignment, isNull);
-              expect(h.card, isNot(contains('與路線相反')));
+              expect(h.fullCard, isNot(contains('與路線相反')));
+              expect(find.textContaining('與路線相反'), findsNothing);
               expect(out().where((w) => w.contains('與路線相反')), isEmpty);
             } else if (scenario == 'feedback') {
               service.aim(90);
@@ -755,14 +778,17 @@ void _g74Cases() {
                 (reader ? h.words : h.ax).where((w) => w.contains('與路線相反')),
                 isEmpty,
               );
-              expect(h.card, contains('與路線相反'));
+              expect(h.fullCard, contains('與路線相反'));
+              expect(find.text(h.fullCard), findsOneWidget);
             } else {
               await tapFacing();
               expect(h.nav.currentCameraAlignment, isNull);
-              expect(h.card, isNot(contains('鏡頭已對準路線')));
+              expect(h.fullCard, isNot(contains('鏡頭已對準路線')));
+              expect(find.textContaining('鏡頭已對準路線'), findsNothing);
               service.now += const Duration(milliseconds: 2100);
               await t.pump(const Duration(milliseconds: 2100));
-              expect(h.card, isNot(contains('鏡頭已對準路線')));
+              expect(h.fullCard, isNot(contains('鏡頭已對準路線')));
+              expect(find.textContaining('鏡頭已對準路線'), findsNothing);
             }
           }
           expect(h.nav.hasDirection, isFalse);

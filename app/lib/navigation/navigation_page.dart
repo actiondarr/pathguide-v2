@@ -2073,8 +2073,7 @@ class _NavigationPageState extends State<NavigationPage>
       return guideSceneHoldMessage(language == AppLanguage.english);
     }
     if (view.phase == NavigationUserPhase.confirmingDirection) {
-      return (language == AppLanguage.english ? 'Stop. ' : '請停低。') +
-          _nav.facingHoldTextFor(language);
+      return _nav.facingHoldTextFor(language, companionOption: true);
     }
     if (view.phase == NavigationUserPhase.nearbyUnverified) {
       return _entrancePrompt();
@@ -3225,16 +3224,14 @@ class _NavigationPageState extends State<NavigationPage>
     // The stop warning must fit above the fixed camera actions without
     // scrolling. Keep the matched-position and optical details immediately
     // beneath it, and retain the same full spoken/accessible instruction.
-    final compactFacing =
-        narrowLargeText &&
-        view.phase == NavigationUserPhase.confirmingDirection;
+    final compactFacing = view.phase == NavigationUserPhase.confirmingDirection;
     // At 320pt and 2x type the complete ordinary-arrival paragraph exceeds
     // the fixed controls. Keep the entire safety fact in the main card and
     // preserve its full speech/AX label plus the visible secondary action.
     final compactMapArrival =
         narrowLargeText && nearby && _currentArrival == null && _target == null;
     final visibleInstruction = compactFacing
-        ? _text('請停低。行走方向未確認。', 'Stop. Walking direction unknown.')
+        ? _text('方向未確認。冇同行者請企定。', 'Direction unknown. If alone, stay still.')
         : compactMapArrival
         ? _text('接近地圖目的地。入口未核對。', 'Near map destination. Entrance not checked.')
         : guiding &&
@@ -3332,7 +3329,10 @@ class _NavigationPageState extends State<NavigationPage>
             // Do not create a second accessibility announcement.
             ExcludeSemantics(
               child: Text(
-                nav.facingHoldTextFor(widget.settings.language),
+                nav.facingHoldTextFor(
+                  widget.settings.language,
+                  companionOption: true,
+                ),
                 textAlign: TextAlign.center,
               ),
             ),

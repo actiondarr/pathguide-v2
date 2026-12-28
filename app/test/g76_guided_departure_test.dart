@@ -135,7 +135,7 @@ void main() {
             reason: 'A stationary participant must actually hear a clear, conditional external companion route to verify movement, not be forced to secretly provide course evidence.',
           );
           // A participant WITHOUT a companion stays stationary. No app walking/turn cue yet.
-          expect(card.semanticMessage ?? card.message, contains(alone));
+          expect(card.semanticMessage ?? card.message, contains('冇同行者請保持原位'));
           expect([
             Icons.turn_left_rounded,
             Icons.turn_right_rounded,

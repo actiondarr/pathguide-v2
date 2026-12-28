@@ -390,7 +390,10 @@ class NavigationController extends ChangeNotifier {
         : null;
   }
 
-  String facingHoldTextFor(AppLanguage language) {
+  String facingHoldTextFor(
+    AppLanguage language, {
+    bool companionOption = false,
+  }) {
     // No sensor can establish body orientation merely from the phone.
     final en = language == AppLanguage.english;
     final direction = switch (currentCameraAlignment) {
@@ -415,6 +418,33 @@ class NavigationController extends ChangeNotifier {
             ? 'Position matched. Walking direction is not verified.'
             : '已核對位置。未能確認行走方向。',
     };
+    // This is an alternative for an on-site companion, not a direction or
+    // permission to walk. The controller continues to require its original
+    // independent course samples and route evidence. No companion state is
+    // stored, and the page can expose this option only while matching is live.
+    if (companionOption &&
+        hasRouteMatch &&
+        !hasDirection &&
+        !isNearDestination) {
+      final assisted = en
+          ? 'If accompanied, ask your companion to check the surroundings first and lead you only if safe. The app has not authorized a direction.'
+          : '如果有同行者，請同行者先核對現場安全，安全先由佢帶你行。App未提供任何行走方向。';
+      final alone = _facingWaitStage >= 2
+          ? (en
+                ? 'If alone, stay where you are and use Help if needed.'
+                : '冇同行者請保持原位，需要時按求助。')
+          : (en
+                ? 'If alone, stand still and use Help if needed.'
+                : '冇同行者請企定，需要時按求助。');
+      final retrying =
+          _facingWaitStage == 1 &&
+          currentCameraAlignment == null &&
+          location is NavigationCameraFacingService;
+      final detail = retrying
+          ? (en ? ' Checking the camera direction again.' : '正在再試核對鏡頭朝向。')
+          : '';
+      return '$direction $assisted $alone$detail';
+    }
     if (_facingWaitStage >= 2) {
       return en
           ? '$direction Stay where you are. Use Help if needed.'
