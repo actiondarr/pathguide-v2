@@ -658,7 +658,12 @@ void main() {
         }
       });
       const locationWire = MethodChannel('hk.pathguide/navigation/location');
-      messenger.setMockMethodCallHandler(locationWire, (_) async => null);
+      var locationSubscribed = false;
+      messenger.setMockMethodCallHandler(locationWire, (call) async {
+        if (call.method == 'listen') locationSubscribed = true;
+        if (call.method == 'cancel') locationSubscribed = false;
+        return null;
+      });
       addTearDown(() => messenger.setMockMethodCallHandler(locationWire, null));
       const facingWire = MethodChannel('hk.pathguide/navigation/facing');
       // No optical alignment observations are injected by this role. The
@@ -679,6 +684,7 @@ void main() {
         double? measuredCourse,
         bool Function()? stillWalking,
       }) async {
+        if (stillWalking?.call() == false) return false;
         final meters = gps.point(latestX, latestY).distanceTo(gps.point(x, y));
         final interval = Duration(
           milliseconds: (meters / 2.5 * 1000).ceil() + 50,
@@ -722,11 +728,29 @@ void main() {
         return true;
       }
 
-      String card() => t
-          .widget<GuideStatus>(
-            find.byWidgetPredicate((w) => w is GuideStatus && w.navigationCard),
-          )
-          .message;
+      String card() {
+        final card = find.byWidgetPredicate(
+          (w) => w is GuideStatus && w.navigationCard,
+        );
+        expect(
+          card,
+          findsOneWidget,
+          reason:
+              'Guidance card required here. Visible text: '
+              '${find.byType(Text).evaluate().map((e) => (e.widget as Text).data).whereType<String>().take(20).join(" | ")}',
+        );
+        return t.widget<GuideStatus>(card).message;
+      }
+
+      // A terminal comparison may legitimately remove the guidance card.
+      // Failure details must not themselves require a particular screen.
+      String visibleStatus() => find
+          .byType(Text)
+          .evaluate()
+          .map((e) => (e.widget as Text).data)
+          .whereType<String>()
+          .take(25)
+          .join(' | ');
       // Feed only at the native observation boundary. Map evidence and progression are real.
       (int, int, bool, List<String>)? next;
       var observedText = <String>[];
@@ -860,7 +884,7 @@ void main() {
           compared,
           greaterThan(prior),
           reason:
-              'actual reference matcher did not receive frame $frame/$steps; attempts=$sampleAttempts, analyzed=${analyzed - priorAnalyses}, sceneId=$sequence, ui=${find.byType(GuideStatus).evaluate().map((e) => (e.widget as GuideStatus).message).join(" | ")}',
+              'actual reference matcher did not receive frame $frame/$steps; attempts=$sampleAttempts, analyzed=${analyzed - priorAnalyses}, sceneId=$sequence, ui=${visibleStatus()}',
         );
         expect(next, isNull);
         expect(sequence, greaterThan(priorSequence));
@@ -884,7 +908,7 @@ void main() {
               routeNative.calls.where((c) => c == 'stop').length > priorStops,
           isTrue,
           reason:
-              'landmark comparison did not finish/release camera for $frame/$steps: ${card()}',
+              'landmark comparison did not finish/release camera for $frame/$steps: ${visibleStatus()}',
         );
         debugPrintSynchronously(
           'SCENE-ACK ref=$frame/$steps attempts=$sampleAttempts seq=$sequence compares=${compared - prior}',
@@ -1274,19 +1298,43 @@ void main() {
           await gpsFix(x.toDouble(), detourNorth, measuredCourse: 90);
         }
         for (var y = detourNorth - 4; y > 0; y -= 4) {
-          await gpsFix(140, y.toDouble(), measuredCourse: 180);
+          if (!await gpsFix(
+            140,
+            y.toDouble(),
+            measuredCourse: 180,
+            stillWalking: () => locationSubscribed,
+          )) {
+            break;
+          }
         }
-        if (latestY != 0) await gpsFix(140, 0, measuredCourse: 180);
+        if (latestY != 0) {
+          await gpsFix(
+            140,
+            0,
+            measuredCourse: 180,
+            stillWalking: () => locationSubscribed,
+          );
+        }
       } else {
         for (var x = 80; x <= 140; x += 4) {
           await gpsFix(x.toDouble(), 30, measuredCourse: 90);
         }
         for (var y = 28; y >= 0; y -= 4) {
-          await gpsFix(140, y.toDouble(), measuredCourse: 180);
+          if (!await gpsFix(
+            140,
+            y.toDouble(),
+            measuredCourse: 180,
+            stillWalking: () => locationSubscribed,
+          )) {
+            break;
+          }
         }
       }
-      await gpsFix(140, 0);
-      await gpsFix(140, 0);
+      // The app relinquishes its outdoor GPS subscriber on an indoor
+      // handoff. Do not keep sending outdoor locations into a closed stream,
+      // or age the frozen gate proof while pretending to walk outside.
+      await gpsFix(140, 0, stillWalking: () => locationSubscribed);
+      await gpsFix(140, 0, stillWalking: () => locationSubscribed);
       await wait(find.byType(MallGuidancePage));
       expect(
         find.byKey(const ValueKey('continue-recorded-mall')),
@@ -1315,6 +1363,17 @@ void main() {
       expect(find.text('辨識畫面已過期'), findsNothing);
       final owner = sharedModel!;
       expect(owner['session'], routeNative.current!['session']);
+      await see(13, 0, text: ['L7']); // wrong floor, NOT the entry image
+      expect(card(), isNot(contains('沿已錄通道直行')));
+      final beforeEntrance = sequence;
+      await see(1, 0);
+      expect(comparedSequence, greaterThan(beforeEntrance));
+      expect(card(), isNot(contains('沿已錄通道直行')));
+      await see(1, 0);
+      expect(comparedSequence, greaterThanOrEqualTo(beforeEntrance + 2));
+      expect(card(), contains('直行'));
+      // Freeze the outdoor proof only until the entrance really matches twice.
+      // Do not spend its lifetime on an unrelated object-recognition check.
       // No object events at all during the real three-second product timer.
       // Route-landmark captures use another channel and cannot renew it.
       await t.pump(const Duration(seconds: 3));
@@ -1322,22 +1381,6 @@ void main() {
       expect(find.text('辨識畫面已過期'), findsOneWidget);
       expect(find.text('等候最新辨識畫面'), findsNothing);
       expect(find.text('物件辨識運作中'), findsNothing);
-      await see(13, 0, text: ['L7']); // wrong floor, NOT the entry image
-      expect(card(), isNot(contains('沿已錄通道直行')));
-      // Prove a temporarily stale native observation cannot silently count
-      // as the first positive entrance image under load.
-      dropNextCapture = true;
-      sendExpiredPhoto = true;
-      final beforeEntrance = sequence;
-      await see(1, 0);
-      expect(staleAttempts, 1);
-      expect(sequence, greaterThan(beforeEntrance));
-      expect(sampleAttempts, greaterThanOrEqualTo(3));
-      expect(sendExpiredPhoto, isFalse);
-      expect(card(), isNot(contains('沿已錄通道直行')));
-      await see(1, 0);
-      expect(sequence, greaterThanOrEqualTo(beforeEntrance + 2));
-      expect(card(), contains('直行'));
       // Native inference is a fixture, but the actual recorded-camera session,
       // object-owner token, evidence time, UI and subscriber all remain real.
       expect(find.text('辨識畫面已過期'), findsOneWidget);
@@ -1432,8 +1475,20 @@ void main() {
       expect(returnPage.exitId, outwardExit.id);
       await see(15, 0); // shop arrival view is NOT its recorded return view
       expect(card(), isNot(contains('喺呢度左轉')));
+      // The return start requires two new images of the outward view.
+      // A native stale status and a delivered but expired JPEG are neither.
+      final beforeReturn = sequence;
+      dropNextCapture = true;
+      sendExpiredPhoto = true;
       await see(30, 0);
+      expect(staleAttempts, 1);
+      expect(sendExpiredPhoto, isFalse);
+      expect(sampleAttempts, greaterThanOrEqualTo(3));
+      expect(comparedSequence, greaterThan(beforeReturn));
+      expect(card(), isNot(contains('喺呢度左轉')));
+      final firstReturn = comparedSequence!;
       await see(30, 0);
+      expect(comparedSequence, greaterThan(firstReturn));
       await shot('21-Cafe-return-direction-distinct-view');
       await see(31, 3, still: false);
       await see(32, 6, still: false);
