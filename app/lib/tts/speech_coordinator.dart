@@ -42,6 +42,19 @@ class SpeechCoordinator {
   Completer<void> _ownerChanged = Completer<void>();
   SpeechChannel? get owner => _owner;
   bool Function()? _activeNavigationProof;
+  bool Function()? _publicationProof;
+
+  /// Capture synchronously at the output adapter's entry, before any await.
+  /// This is the exact producer receipt being dispatched now, not permission
+  /// to fetch a later owner's receipt. Null means no current dispatch.
+  /// The captured receipt irrevocably expires on source withdrawal,
+  /// supersession, stop, suspend or completion. It is separate from the
+  /// longer reader reservation, which is not audible playback confirmation.
+  bool Function()? get currentPublicationProof {
+    final proof = _publicationProof;
+    return proof != null && proof() ? proof : null;
+  }
+
   bool Function()? _readerProof;
   NavigationSpeechPriority? _readerPriority;
   Duration _quietUntil = Duration.zero;
@@ -167,6 +180,7 @@ class SpeechCoordinator {
       return Future<void>.value();
     }
     ++_generation;
+    _publicationProof = null;
     if (channel == null || channel == SpeechChannel.navigation) {
       _readerProof = null;
       _readerPriority = null;
@@ -198,6 +212,7 @@ class SpeechCoordinator {
       return;
     }
     final generation = ++_generation;
+    _publicationProof = null;
     _owner = channel;
     _activeNavigationProof = channel == SpeechChannel.navigation
         ? isCurrent
@@ -206,33 +221,51 @@ class SpeechCoordinator {
         ? navigationPriority
         : null;
     _changed();
-    bool stillCurrent() =>
-        !_suspended && generation == _generation && (isCurrent?.call() ?? true);
+    var revoked = false;
+    bool stillCurrent() {
+      if (_suspended ||
+          generation != _generation ||
+          isCurrent?.call() == false) {
+        revoked = true;
+      }
+      return !revoked;
+    }
 
-    Future<void>? utterance;
+    Future<bool>? utterance;
     try {
       await _operations.run(() async {
         if (!stillCurrent()) return;
         await output.stop();
         if (!stillCurrent()) return;
         // Release the command lock while speech plays, allowing preemption.
+        _publicationProof = stillCurrent;
         onSceneEvent?.call(SceneSpeechEvent.submitted);
-        utterance = output.speak(text);
-        unawaited(utterance!.catchError((Object _) {}));
+        if (!stillCurrent()) return;
+        final sink = output;
+        // A coordinated adapter takes the exact receipt as an explicit
+        // argument. A legacy adapter may capture currentPublicationProof.
+        utterance = sink is CoordinatedSpeaker
+            ? sink.trySpeak(text, isCurrent: stillCurrent)
+            : sink.speak(text).then((_) => true);
+        unawaited(utterance!.catchError((Object _) => false));
       });
-      await utterance;
+      final accepted = await utterance;
       onSceneEvent?.call(
         utterance == null
             ? SceneSpeechEvent.cancelled
-            : generation == _generation
+            : generation != _generation
+            ? SceneSpeechEvent.interrupted
+            : accepted == true
             ? SceneSpeechEvent.finished
-            : SceneSpeechEvent.interrupted,
+            : SceneSpeechEvent.cancelled,
       );
     } catch (_) {
       onSceneEvent?.call(SceneSpeechEvent.failed);
       rethrow;
     } finally {
+      revoked = true;
       if (generation == _generation) {
+        _publicationProof = null;
         _owner = null;
         _navigationPriority = null;
         _activeNavigationProof = null;
