@@ -14,9 +14,13 @@ import 'support/g15_capture.dart';
 
 void main() {
   for (final language in AppLanguage.values) {
-    for (final compact in [false, true]) {
+    for (final (compact, large, reader) in [
+      for (final compact in [false, true])
+        for (final large in [false, true])
+          for (final reader in [false, true]) (compact, large, reader),
+    ]) {
       testWidgets(
-        'N2 actual map goal field and category ($language/$compact)',
+        'N2 actual map goal field and category ($language/$compact/$large/$reader)',
         (t) async {
           final en = language == AppLanguage.english;
           String l(String zh, String english) => en ? english : zh;
@@ -26,7 +30,13 @@ void main() {
               ? const Size(320, 568)
               : const Size(430, 932);
           addTearDown(t.view.reset);
-          t.platformDispatcher.textScaleFactorTestValue = compact ? 2 : 1;
+          t.platformDispatcher.textScaleFactorTestValue = large ? 2 : 1;
+          t.platformDispatcher.accessibilityFeaturesTestValue =
+              FakeAccessibilityFeatures(
+                accessibleNavigation: reader,
+                supportsAnnounce: reader,
+              );
+          addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
           addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
           final semantics = t.ensureSemantics();
           final services = Services();
@@ -99,7 +109,10 @@ void main() {
                 node.label.contains(expectedLabel),
           );
           expect(fieldNode, findsOneWidget);
-          await captureG15(t, 'g59-n2-input-${language.name}-$compact');
+          await captureG15(
+            t,
+            'g59-n2-input-${language.name}-$compact-$large-$reader',
+          );
           t.semantics.tap(fieldNode);
           await t.pumpAndSettle();
           expect(t.widget<EditableText>(editor).focusNode.hasFocus, isTrue);
@@ -129,7 +142,10 @@ void main() {
           expect(services.calculations, 0);
           final result = find.text(place().name);
           await visible(result);
-          await captureG15(t, 'g59-n2-map-category-${language.name}-$compact');
+          await captureG15(
+            t,
+            'g59-n2-map-category-${language.name}-$compact-$large-$reader',
+          );
           await t.tap(result);
           await t.pumpAndSettle();
           expect(nav.state, NavigationState.preview);
