@@ -521,7 +521,9 @@ class FypNavigationRole {
     '直行',
     '繼續行',
     '繼續前進',
-    '向前',
+    '向前行',
+    '沿行人路向前',
+    '沿通道向前',
     '前行',
     '喺呢度左轉',
     '喺呢度右轉',
@@ -541,10 +543,16 @@ class FypNavigationRole {
     if (pendingStop(message)) return 'hold';
     final left = message.contains('左轉'), right = message.contains('右轉');
     if (left || right) {
+      final distance = RegExp(r'(?:約|大約)\s*(\d+)\s*米後').firstMatch(message);
+      final remaining = distance == null
+          ? null
+          : int.tryParse(distance.group(1)!);
+      // A nonzero next-turn distance is only preparation. An explicit
+      // zero metre current turn without "prepare" is a turn at this position.
       final preparing =
           message.contains('準備') ||
           message.contains('前面') ||
-          RegExp(r'(約|大約).*米後').hasMatch(message);
+          (remaining != null && remaining > 0);
       return '${preparing ? "prepare-" : ""}${left ? "left" : "right"}';
     }
     if (walkingText(message)) return 'straight';
@@ -848,6 +856,10 @@ class FypNavigationRole {
     reported = pos;
     currentAccuracy = accuracy;
     lastGpsTimestamp = DateTime.now();
+    debugPrintSynchronously(
+      'G76-GPS-EVIDENCE at=${lastGpsTimestamp!.toIso8601String()} raw=${reported.toMap()} physical=${physical.toMap()} physicalMove=$physicalMove measuredCourse=$course accuracy=$accuracy',
+    );
+
     final sinceOutput = audible.length;
     ServicesBinding.instance.channelBuffers.push(
       locationWire.name,
