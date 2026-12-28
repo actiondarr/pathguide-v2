@@ -1581,6 +1581,9 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
         previousIdentity != replay.currentTurnIdentity ||
         previousTurn?.left != replay.nextTurn?.left) {
       ++_guideCueEpoch;
+      // Retired accessibility content must not reappear on the paused or
+      // completed presentation while a fresh status is waiting to submit.
+      _fallbackAnnouncement = null;
     }
     if ((_checkingHeading && !replay.canCheckFacing(now)) ||
         (_headingMessage != null && _currentHeadingMessage == null)) {
