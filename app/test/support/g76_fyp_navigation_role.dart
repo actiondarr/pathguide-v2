@@ -1294,6 +1294,31 @@ class FypNavigationRole {
         budget: const Duration(seconds: 2),
         reason: 'Eligible new P0 is not prohibited by the routine-turn gate',
       );
+      // Independent of walking/render duration between C and E, prove the
+      // original same-region five-second cooldown using an immediate fresh
+      // repeated observation after this actual submitted P0. The fixture's
+      // native TTS has already posted its onStart/onComplete events.
+      final submitted = audible
+          .skip(before)
+          .lastWhere((v) => alertSpeech(v.text, label.nameZh));
+      await t.pump(const Duration(milliseconds: 80));
+      final repeatedBefore = audible.length;
+      await injectObject(classId: label.id);
+      expect(
+        DateTime.now().difference(submitted.at),
+        lessThan(const Duration(seconds: 5)),
+      );
+      expect(find.textContaining('畫面左邊，${label.nameZh}'), findsWidgets);
+      expect(
+        audible
+            .skip(repeatedBefore)
+            .any((v) => alertSpeech(v.text, label.nameZh)),
+        isFalse,
+        reason: 'Fresh repeated P0 in same region must respect actual cooldown',
+      );
+      debugPrintSynchronously(
+        'G76-D16-P0-LOCAL-COOLDOWN ${label.id} elapsedMs=${DateTime.now().difference(submitted.at).inMilliseconds}',
+      );
     }
     expect(instruction(indoor: true), cue);
     expect(audible.skip(before).any((v) => routineDoorSpeech(v.text)), isFalse);
