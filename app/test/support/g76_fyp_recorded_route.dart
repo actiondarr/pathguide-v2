@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:pathguide/mall/mall_destination.dart';
 import 'package:pathguide/mall/mall_map.dart';
 import 'package:pathguide/mall/mall_record_page.dart';
@@ -296,6 +298,8 @@ class FypRouteRole {
   /// This is the ONLY way this test creates the graph: every saved view,
   /// link and directed segment comes through actual recording controls.
   Future<void> recordAndPublish() async {
+    FlutterSecureStorage.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({});
     await host.setup();
     outdoor = (await t.runAsync(
       () async => OutdoorRouteStore(
@@ -352,12 +356,27 @@ class FypRouteRole {
       await t.pump(const Duration(milliseconds: 16));
     }
     expect(find.byType(MallRecordPage), findsNothing);
+    const savedMessage = '路線已儲存。建議由另一位組員試行一次。請有人陪同。';
     await host.wait(
       find.byWidgetPredicate(
-        (w) => w is Text && (w.data == mallName || w.data == '未完成錄路'),
+        (w) =>
+            w is Text &&
+            (w.data == mallName || w.data == '未完成錄路' || w.data == savedMessage),
       ),
     );
-    publicationVisibleReceipt = find.text(mallName).evaluate().isNotEmpty;
+    // Wait for the actual asynchronous publication receipt rather than
+    // conflating an intermediate load or a blank draft list with success.
+    final receipt = find.byKey(const ValueKey('mall-after-publication'));
+    for (var i = 0; i < 160 && receipt.evaluate().isEmpty; i++) {
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+      );
+      await t.pump(const Duration(milliseconds: 16));
+    }
+    publicationVisibleReceipt =
+        receipt.evaluate().isNotEmpty &&
+        (find.text(savedMessage).evaluate().isNotEmpty ||
+            find.bySemanticsLabel(savedMessage).evaluate().isNotEmpty);
     debugPrintSynchronously(
       'G76-A-PUBLICATION-VISIBLE confirmed=$publicationVisibleReceipt text='
       '${find.byType(Text).evaluate().map((e) => (e.widget as Text).data).whereType<String>().join(" | ")}',
