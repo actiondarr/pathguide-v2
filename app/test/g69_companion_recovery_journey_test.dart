@@ -36,6 +36,7 @@ Future<void> runCompanionJourney(WidgetTester t,{
   Future<void> Function(Journey, String, String, String)? onLiftPaired,
   Future<void> Function(Journey)? onDraftReview,
   Future<void> Function(Journey)? onRepairReview,
+  Future<void> Function(Journey)? onAfterRole,
   bool directLift = false,
   Future<void> Function(Journey)? onRepairStarted,
   Future<void> Function(Journey)? onAlternativeCaptured,
@@ -365,6 +366,7 @@ Future<void> runCompanionJourney(WidgetTester t,{
           isNot(contains(oldBookLeg.id)),
         );
         await j.navigate(openFromHome:openFromHome);
+        await onAfterRole?.call(j);
         expect(h.cloud, isEmpty);
         expect(t.takeException(), isNull);
         debugPrintSynchronously(
