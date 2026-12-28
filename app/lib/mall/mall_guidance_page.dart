@@ -122,6 +122,17 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   MallInitialLocalizer? _initialLocator;
   String? _autoNotice, _replanNotice;
   bool _choosingAnchor = false, _choosingDestination = false;
+  Route<dynamic>? _choiceRoute, _optionsRoute;
+
+  void _dismissSharedChoices() {
+    if (_saved.shareOrigin?.isCloud != true) return;
+    final routes = [_optionsRoute, _choiceRoute];
+    _optionsRoute = _choiceRoute = null;
+    for (final route in routes) {
+      if (route != null && route.isActive) route.navigator?.removeRoute(route);
+    }
+  }
+
   late final _feedback = FeedbackTrace(settings, 'indoorNavigation');
   bool _entered = false, _invalidRoute = false, _entryProofExpired = false;
   bool get _entranceProofCurrent =>
@@ -137,7 +148,9 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   bool _startAnnounced = false;
   int _shareCheckTicket = 0;
   bool _shareReady = false;
-  String? _shareVerifiedUser;
+  String? _shareVerifiedUser, _shareCheckingUser;
+  Duration? _shareVerifiedAt, _shareExpires;
+  Duration? _shareCheckAt, _shareCheckExpires;
   Timer? _shareRenew, _shareDeadline, _shareTimeout;
   StreamSubscription<MallSnapshotAccess>? _shareSignals;
   Completer<bool>? _firstSignal;
@@ -152,6 +165,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     _clearShareTimers();
     _shareReady = false;
     _shareVerifiedUser = null;
+    _shareVerifiedAt = _shareExpires = null;
+    _clearShareAttempt();
     final pending = _firstSignal;
     _firstSignal = null;
     if (pending != null && !pending.isCompleted) pending.complete(false);
@@ -179,41 +194,90 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     unawaited(_stopForChangedMap());
   }
 
+  // Timers schedule work but are NOT the authority. A native future can
+  // complete before an already-due Timer callback is dispatched. The same
+  // monotonic clock used by pose evidence fences that late receipt at every
+  // real output/action boundary, even during a stalled event loop.
+  bool _inShareWindow(Duration? start, Duration? end) {
+    final now = _camera.now;
+    return start != null && end != null && now >= start && now < end;
+  }
+
+  void _beginShareAttempt(String user, Duration limit) {
+    _shareCheckingUser = user;
+    _shareCheckAt = _camera.now;
+    _shareCheckExpires = _shareCheckAt! + limit;
+  }
+
+  void _clearShareAttempt() {
+    _shareCheckingUser = null;
+    _shareCheckAt = _shareCheckExpires = null;
+  }
+
+  bool get _shareAttemptCurrent =>
+      _shareCheckingUser != null &&
+      _shareCheckingUser == widget.store.cloudUserId &&
+      _inShareWindow(_shareCheckAt, _shareCheckExpires);
+
+  bool get _shareSessionOK =>
+      _saved.shareOrigin?.isCloud != true ||
+      (_shareReady &&
+          _shareVerifiedUser != null &&
+          _shareVerifiedUser == widget.store.cloudUserId &&
+          _inShareWindow(_shareVerifiedAt, _shareExpires) &&
+          (_shareCheckExpires == null || _shareAttemptCurrent));
+
+  bool get _shareNeedsStop =>
+      _saved.shareOrigin?.isCloud == true &&
+      !_invalidRoute &&
+      ((_shareReady && !_shareSessionOK) ||
+          (_shareCheckExpires != null && !_shareAttemptCurrent));
+
+  // An ordinary pending first verification is not a failed session, but an
+  // expired/revoked receipt immediately stops it.
+  bool _guardSharedAction() {
+    if (_shareSessionOK) return true;
+    if (_shareNeedsStop) _loseShare();
+    return false;
+  }
+
   void _armShareLease(int ticket) {
     _clearShareTimers();
-    // One independent check a minute during a continuously active session,
-    // no background poll or per-frame network access. Allow only a bounded
-    // overlap; an old answer cannot re-open a paused or replaced session.
+    _clearShareAttempt();
+    _shareVerifiedAt = _camera.now;
+    _shareExpires = _shareVerifiedAt! + const Duration(seconds: 75);
+    // Independent remote check once a minute while the foreground trip is
+    // live. No late renewal can borrow the old grant or replace its end time.
     _shareRenew = Timer(const Duration(minutes: 1), () async {
-      if (!mounted ||
-          !_foreground ||
-          _ending ||
-          _invalidRoute ||
-          ticket != _shareCheckTicket) {
-        return;
-      }
+      bool active() =>
+          mounted &&
+          !_disposed &&
+          _foreground &&
+          !_ending &&
+          !_invalidRoute &&
+          ticket == _shareCheckTicket;
+      if (!active() || !_guardSharedAction()) return;
+      final user = _shareVerifiedUser!;
+      _beginShareAttempt(user, const Duration(seconds: 10));
+      bool current() => active() && _shareSessionOK && _shareAttemptCurrent;
       try {
         _shareTimeout = Timer(const Duration(seconds: 10), () {
-          if (ticket == _shareCheckTicket) _loseShare();
+          if (active()) _loseShare();
         });
-        await widget.store.recheckSharedTrip(
-          _saved,
-          stillCurrent: () => ticket == _shareCheckTicket,
-        );
-        if (!mounted ||
-            ticket != _shareCheckTicket ||
-            !_foreground ||
-            _ending ||
-            _invalidRoute) {
-          return;
-        }
-        if (_shareVerifiedUser != widget.store.cloudUserId) {
-          _loseShare();
+        await widget.store.recheckSharedTrip(_saved, stillCurrent: current);
+        if (!current()) {
+          if (active()) _loseShare();
           return;
         }
         _armShareLease(ticket);
-      } catch (_) {
-        if (ticket == _shareCheckTicket) _loseShare();
+      } catch (e) {
+        if (active()) {
+          _loseShare(
+            e is MallSharedAccessFailure
+                ? e.access
+                : MallSnapshotAccess.unverified,
+          );
+        }
       }
     });
     _shareDeadline = Timer(const Duration(seconds: 75), () {
@@ -222,11 +286,6 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   }
 
   String? _shareStop;
-  bool get _shareSessionOK =>
-      _saved.shareOrigin?.isCloud != true ||
-      (_shareReady &&
-          _shareVerifiedUser != null &&
-          _shareVerifiedUser == widget.store.cloudUserId);
   String? _pendingStartSpeech;
   MallCue? _justEnteredWith, _justLeftLiftWith;
   String? _justLeftLiftFloor;
@@ -527,7 +586,9 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   AppSettings get settings => widget.settings;
   bool get _outward => _navigation.isOutward;
   MallExit? get _exit => _saved.map.exits[_navigation.exitId];
-  String get _destinationName => _outward
+  String get _destinationName => !_shareSessionOK
+      ? t('共享路網', 'Shared map')
+      : _outward
       ? t(
           '出口：${_saved.map.exitName(_navigation.exitId!)!}',
           'Exit: ${_saved.map.exitName(_navigation.exitId!)!}',
@@ -643,7 +704,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     if (mounted) setState(() {});
     final ticket = _shareCheckTicket;
     final user = widget.store.cloudUserId;
-    bool current() =>
+    bool active() =>
         mounted &&
         !_disposed &&
         ticket == _shareCheckTicket &&
@@ -653,9 +714,11 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       _loseShare();
       return false;
     }
+    _beginShareAttempt(user, const Duration(seconds: 12));
+    bool current() => active() && !_ending && _shareAttemptCurrent;
     final ready = _firstSignal = Completer<bool>();
     void failed([Object? error]) {
-      if (current()) _loseShare();
+      if (active()) _loseShare();
     }
 
     try {
@@ -663,12 +726,22 @@ class _MallGuidancePageState extends State<MallGuidancePage>
           .watchSharedTrip(_saved)
           .listen(
             (access) {
-              if (!current()) return;
+              if (!active()) return;
               if (access != MallSnapshotAccess.allowed ||
                   widget.store.cloudUserId != user) {
-                _loseShare(access);
+                _loseShare(
+                  access == MallSnapshotAccess.allowed
+                      ? MallSnapshotAccess.unverified
+                      : access,
+                );
               } else if (!ready.isCompleted) {
-                ready.complete(true);
+                if (!current()) {
+                  if (!_ending) _loseShare();
+                } else {
+                  ready.complete(true);
+                }
+              } else if (_shareNeedsStop) {
+                _loseShare();
               }
             },
             onDone: failed,
@@ -683,9 +756,12 @@ class _MallGuidancePageState extends State<MallGuidancePage>
             .recheckSharedTrip(_saved, stillCurrent: current)
             .then((_) => true),
       ], eagerError: true);
-      if (!current() || _ending || !verified.every((v) => v)) return false;
+      if (!current() || !verified.every((v) => v)) {
+        if (active() && !_ending) _loseShare();
+        return false;
+      }
     } catch (e) {
-      if (current()) {
+      if (active() && !_ending) {
         _loseShare(
           e is MallSharedAccessFailure
               ? e.access
@@ -707,17 +783,24 @@ class _MallGuidancePageState extends State<MallGuidancePage>
 
   Future<void> _start() async {
     if (_exitTransferring || _invalidRoute || _ending) return;
+    if (_shareNeedsStop) {
+      _loseShare();
+      return;
+    }
+    if (_shareAttemptCurrent && !_shareReady) return;
     if (_saved.shareOrigin?.isCloud == true && !await _recheckSharedTrip()) {
       return;
     }
-    if (!await _verifyEntryProof()) return;
+    if (!await _verifyEntryProof() || !_guardSharedAction()) return;
     _exitNotice = null;
     await _camera.start(_saved.map.id, _saved.version, walking: true);
     if (!mounted ||
         _ending ||
         _invalidRoute ||
         !_shareSessionOK ||
-        !await _verifyEntryProof()) {
+        !await _verifyEntryProof() ||
+        !_shareSessionOK) {
+      if (_shareNeedsStop) _loseShare();
       return;
     }
     if (!_camera.running) {
@@ -733,6 +816,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   }
 
   void _seekPosition({bool restartCamera = false}) {
+    if (!_guardSharedAction()) return;
     ++_poseEpoch;
     _initialLocator?.reset();
     _autoNotice = null;
@@ -787,6 +871,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     _foreground = state == AppLifecycleState.resumed;
     if (!_foreground) {
       _cancelShareCheck();
+      _dismissSharedChoices();
       ++_poseEpoch;
       invalidateSpeech();
       _initialLocator?.reset();
@@ -834,7 +919,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   };
 
   Future<void> _poll() async {
-    if (_shareReady && _shareVerifiedUser != widget.store.cloudUserId) {
+    if (_shareNeedsStop) {
       _loseShare();
       return;
     }
@@ -1045,7 +1130,11 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     if (!mounted || _invalidRoute || _ending || !await _verifyEntryProof()) {
       return false;
     }
-    if (current) return true;
+    if (current && _shareSessionOK) return true;
+    if (_shareNeedsStop) {
+      _loseShare();
+      return false;
+    }
     await _stopForChangedMap();
     return false;
   }
@@ -1068,6 +1157,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     invalidateSpeech();
     _invalidRoute = true;
     _cancelShareCheck();
+    _dismissSharedChoices();
     _mapStopNeedsSpeech = true;
     if (_ending) {
       _arrivalCompletion = false;
@@ -1091,8 +1181,9 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     required String title,
     required String explanation,
     required List<(String, String)> choices,
-  }) => Navigator.of(context).push<String>(
-    MaterialPageRoute<String>(
+  }) async {
+    if (!_guardSharedAction()) return null;
+    final route = MaterialPageRoute<String>(
       fullscreenDialog: true,
       builder: (page) => Scaffold(
         body: SafeArea(
@@ -1114,7 +1205,9 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                     for (final (id, label) in choices)
                       ListTile(
                         title: Text(label),
-                        onTap: () => Navigator.pop(page, id),
+                        onTap: () {
+                          if (_guardSharedAction()) Navigator.pop(page, id);
+                        },
                       ),
                   ],
                 ),
@@ -1133,11 +1226,18 @@ class _MallGuidancePageState extends State<MallGuidancePage>
           ),
         ),
       ),
-    ),
-  );
+    );
+    _choiceRoute = route;
+    try {
+      return await Navigator.of(context).push<String>(route);
+    } finally {
+      if (identical(_choiceRoute, route)) _choiceRoute = null;
+    }
+  }
 
   Future<void> _chooseKnownAnchor() async {
-    if (!_autoSeeking ||
+    if (!_guardSharedAction() ||
+        !_autoSeeking ||
         _choosingAnchor ||
         _ending ||
         _invalidRoute ||
@@ -1151,6 +1251,10 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     setState(() => _choosingAnchor = true);
     await _voice.stop();
     if (!mounted) return;
+    if (!_guardSharedAction()) {
+      setState(() => _choosingAnchor = false);
+      return;
+    }
     final anchors = _saved.map.startingApproaches
         .where((anchor) => _saved.map.itinerary(anchor, destination) != null)
         .toList(growable: false);
@@ -1169,7 +1273,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     final current = await _mapStillCurrent();
     if (!mounted) return;
     setState(() => _choosingAnchor = false);
-    if (!current || _invalidRoute) {
+    if (!current || _invalidRoute || !_guardSharedAction()) {
       await _stopForChangedMap();
       return;
     }
@@ -1188,6 +1292,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   }
 
   bool get _canReplan =>
+      _shareSessionOK &&
+      _foreground &&
       !_outward &&
       widget.onEntranceVerified == null &&
       !_autoSeeking &&
@@ -1199,13 +1305,21 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       !_choosingAnchor;
 
   Future<void> _changeDestination() async {
-    if (!_canReplan || _navigation.pendingShopId != null) return;
+    if (!_guardSharedAction() ||
+        !_canReplan ||
+        _navigation.pendingShopId != null) {
+      return;
+    }
     final old = _navigation.shopId!;
     setState(() => _choosingDestination = true);
     _navigation.cameraPaused();
     _refresh(force: true);
     await _voice.stop();
     if (!mounted) return;
+    if (!_guardSharedAction()) {
+      setState(() => _choosingDestination = false);
+      return;
+    }
     final chosen = await _chooseRecordedLocation(
       title: t('更改目的地', 'Change destination'),
       explanation: t(
@@ -1225,7 +1339,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     final current = await _mapStillCurrent();
     if (!mounted) return;
     setState(() => _choosingDestination = false);
-    if (!current || _invalidRoute) {
+    if (!current || _invalidRoute || !_guardSharedAction()) {
       await _stopForChangedMap();
       return;
     }
@@ -1325,7 +1439,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
           _camera.now - capturedAt <= MallNavigation.maximumFrameAge;
       bool consumed = false;
       bool claimTransfer() {
-        if (consumed || !proofCurrent()) return false;
+        if (!_guardSharedAction() || consumed || !proofCurrent()) return false;
         consumed = true;
         return true;
       }
@@ -1376,6 +1490,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
 
   Future<void> _repeatGuidance() async {
     if (_ending) return;
+    if (!_invalidRoute && !_guardSharedAction()) return;
     const request = NavigationSpeechPriority.request;
     if (_stationaryScene && !_invalidRoute) {
       await say(
@@ -1885,7 +2000,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   }
 
   void _block(String id) {
-    if (_ending ||
+    if (!_guardSharedAction() ||
+        _ending ||
         _invalidRoute ||
         _navigation.checkingLift ||
         _navigation.currentAnchorId == null ||
@@ -1903,7 +2019,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   }
 
   Future<void> _readDuringTrip() async {
-    if (_reading || _ending) return;
+    if (!_guardSharedAction() || _reading || _ending) return;
     _reading = true;
     try {
       await openReadingDuringGuidance(
@@ -1972,6 +2088,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       _navigation.committedCueCurrentAt(expected, _camera.now);
 
   Future<void> _planReturnFromArrival() async {
+    if (!_guardSharedAction()) return;
     final departureShop = _navigation.shopId;
     final arrival = _displayCue;
     if (_outward ||
@@ -1986,7 +2103,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     setState(() => _planningReturn = true);
     try {
       await Future.wait([_voice.stop(), _vision.setRunning(false)]);
-      if (_ending ||
+      if (!_guardSharedAction() ||
+          _ending ||
           !_shopArrivalCurrent(arrival) ||
           !await _verifyPublishedMap() ||
           !_shopArrivalCurrent(arrival)) {
@@ -2004,7 +2122,12 @@ class _MallGuidancePageState extends State<MallGuidancePage>
           ModalRoute.of(context)?.isCurrent != true) {
         return;
       }
-      if (!await _verifyPublishedMap() || !mounted || !_foreground) return;
+      if (!await _verifyPublishedMap() ||
+          !mounted ||
+          !_foreground ||
+          !_guardSharedAction()) {
+        return;
+      }
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
           builder: (_) => MallReturnPage(
@@ -2031,6 +2154,11 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   Future<void> _end() async {
     if (_ending || _planningReturn) return;
     final arrival = _displayCue;
+    if (!_invalidRoute &&
+        arrival.kind == MallCueKind.arrived &&
+        !_guardSharedAction()) {
+      return;
+    }
     final finishing =
         _shareSessionOK &&
         !_invalidRoute &&
@@ -2059,7 +2187,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       setState(() => _ending = false);
       return;
     }
-    if (_arrivalCompletion && !await _mapStillCurrent()) {
+    if (_arrivalCompletion && (!await _mapStillCurrent() || !_shareSessionOK)) {
       if (!mounted) return;
       _arrivalCompletion = false;
       setState(() => _ending = false);
@@ -2083,7 +2211,9 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     required String? cameraStatus,
   }) {
     final feed = _camera.sceneFeed();
-    final floor = _saved.map.floors[_destinationFloor]?.label;
+    final floor = _shareSessionOK
+        ? _saved.map.floors[_destinationFloor]?.label
+        : null;
     final direction = _shareSessionOK ? _displayCue.direction : null;
     final fullMessage = _message(_displayCue);
     final largeText = MediaQuery.textScalerOf(context).scale(16) >= 24;
@@ -2193,7 +2323,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
               ),
             ),
           if (cameraStatus != null) Text(cameraStatus),
-          if (_guideAnswer case final answer? when answer.isCurrent())
+          if (_guideAnswer case final answer?
+              when _shareSessionOK && answer.isCurrent())
             Semantics(liveRegion: true, child: Text(answer.text)),
         ],
       ),
@@ -2248,6 +2379,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       repeat: GuideRepeatAction(
         english: settings.language == AppLanguage.english,
         direction:
+            _shareSessionOK &&
             !_invalidRoute &&
             !_stationaryScene &&
             _camera.running &&
@@ -2262,7 +2394,10 @@ class _MallGuidancePageState extends State<MallGuidancePage>
               MallCueKind.rerouted,
               MallCueKind.lift,
             }.contains(_displayCue.kind),
-        arrival: !_invalidRoute && _displayCue.kind == MallCueKind.arrived,
+        arrival:
+            _shareSessionOK &&
+            !_invalidRoute &&
+            _displayCue.kind == MallCueKind.arrived,
         onPressed: _ending ? null : _repeatGuidance,
       ),
       pause: GuideRoundAction(
@@ -2291,112 +2426,128 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         label: t('更多操作', 'More actions'),
         tone: GuideTone.guideMore,
         boldLabel: true,
-        onPressed: _showGuideOptions,
+        onPressed: _shareSessionOK ? _showGuideOptions : null,
       ),
     );
   }
 
   Future<void> _showGuideOptions() async {
+    if (!_guardSharedAction()) return;
     final report = _saved.map.segments[_navigation.passageToReport];
+    Route<dynamic>? currentSheet;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (sheetContext) => SafeArea(
-        top: false,
-        child: ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.all(16),
-          children: [
-            GuideRecognitionSettingsAction(
-              asMenuItem: true,
-              settings: settings,
-              sceneConfigured:
-                  Theme.of(context).platform == TargetPlatform.iOS &&
-                  const bool.fromEnvironment('SCENE_DESCRIPTION_ENABLED'),
-              tripRecognition: () => _recognize,
-              onTripRecognitionChanged: _syncVision,
-            ),
-            ListenableBuilder(
-              listenable: settings,
-              builder: (_, _) => WalkingRecognitionControls(
-                session: _vision,
+      builder: (sheetContext) {
+        currentSheet = _optionsRoute = ModalRoute.of(sheetContext);
+        return SafeArea(
+          top: false,
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.all(16),
+            children: [
+              GuideRecognitionSettingsAction(
+                asMenuItem: true,
                 settings: settings,
-                enabled: _recognize,
-                onChanged: (_) => _syncVision(),
+                sceneConfigured:
+                    Theme.of(context).platform == TargetPlatform.iOS &&
+                    const bool.fromEnvironment('SCENE_DESCRIPTION_ENABLED'),
+                tripRecognition: () => _recognize,
+                onTripRecognitionChanged: _syncVision,
               ),
-            ),
-            NavigationDetailControl(settings: settings),
-            if (_autoSeeking)
-              OutlinedButton(
-                onPressed: () {
-                  Navigator.pop(sheetContext);
-                  unawaited(_chooseKnownAnchor());
-                },
-                child: Text(t('選擇我身處嘅位置', 'Choose my known location')),
-              ),
-            if (_canReplan && _navigation.pendingShopId == null)
-              OutlinedButton(
-                onPressed: () {
-                  Navigator.pop(sheetContext);
-                  unawaited(_changeDestination());
-                },
-                child: Text(t('更改目的地', 'Change destination')),
-              ),
-            if (_navigation.pendingShopId != null)
-              OutlinedButton(
-                onPressed: () {
-                  Navigator.pop(sheetContext);
-                  _navigation.cancelReplan(now: _camera.now);
-                  _refresh(force: true);
-                },
-                child: Text(
-                  t('取消更改，保留原目的地', 'Cancel change, keep original destination'),
+              ListenableBuilder(
+                listenable: settings,
+                builder: (_, _) => WalkingRecognitionControls(
+                  session: _vision,
+                  settings: settings,
+                  enabled: _recognize,
+                  onChanged: (_) => _syncVision(),
                 ),
               ),
-            OutlinedButton(
-              onPressed: () {
-                Navigator.pop(sheetContext);
-                _seekPosition();
-                _refresh(force: true);
-              },
-              child: Text(t('重新確認位置', 'Recheck my location')),
-            ),
-            if (_navigation.lastConfirmed case final last?)
-              OutlinedButton(
-                onPressed: () => say(
-                  t(
-                    '最近確認位置係 ${last.name}。',
-                    'Last confirmed position was ${last.name}.',
+              NavigationDetailControl(settings: settings),
+              if (_autoSeeking)
+                OutlinedButton(
+                  onPressed: () {
+                    Navigator.pop(sheetContext);
+                    unawaited(_chooseKnownAnchor());
+                  },
+                  child: Text(t('選擇我身處嘅位置', 'Choose my known location')),
+                ),
+              if (_canReplan && _navigation.pendingShopId == null)
+                OutlinedButton(
+                  onPressed: () {
+                    Navigator.pop(sheetContext);
+                    unawaited(_changeDestination());
+                  },
+                  child: Text(t('更改目的地', 'Change destination')),
+                ),
+              if (_navigation.pendingShopId != null)
+                OutlinedButton(
+                  onPressed: () {
+                    if (!_guardSharedAction()) return;
+                    Navigator.pop(sheetContext);
+                    _navigation.cancelReplan(now: _camera.now);
+                    _refresh(force: true);
+                  },
+                  child: Text(
+                    t(
+                      '取消更改，保留原目的地',
+                      'Cancel change, keep original destination',
+                    ),
                   ),
                 ),
-                child: Text(t('重聽上次確認位置', 'Repeat last confirmed position')),
+              OutlinedButton(
+                onPressed: () {
+                  if (!_guardSharedAction()) return;
+                  Navigator.pop(sheetContext);
+                  _seekPosition();
+                  _refresh(force: true);
+                },
+                child: Text(t('重新確認位置', 'Recheck my location')),
               ),
-            if (settings.feedbackEnabled)
-              CaptureFeedbackButton(trace: _feedback),
-            if (report != null)
+              if (_navigation.lastConfirmed case final last?)
+                OutlinedButton(
+                  onPressed: () {
+                    if (!_guardSharedAction()) return;
+                    unawaited(
+                      say(
+                        t(
+                          '最近確認位置係 ${last.name}。',
+                          'Last confirmed position was ${last.name}.',
+                        ),
+                      ),
+                    );
+                  },
+                  child: Text(t('重聽上次確認位置', 'Repeat last confirmed position')),
+                ),
+              if (settings.feedbackEnabled)
+                CaptureFeedbackButton(trace: _feedback),
+              if (report != null)
+                OutlinedButton(
+                  onPressed: () {
+                    Navigator.pop(sheetContext);
+                    _block(report.id);
+                  },
+                  child: Text(t('避開路段，只限今次', 'Avoid passage for this trip')),
+                ),
               OutlinedButton(
                 onPressed: () {
                   Navigator.pop(sheetContext);
-                  _block(report.id);
+                  unawaited(_readDuringTrip());
                 },
-                child: Text(t('避開路段，只限今次', 'Avoid passage for this trip')),
+                child: Text(t('開啟AI智能助手', 'Open AI Assistant')),
               ),
-            OutlinedButton(
-              onPressed: () {
-                Navigator.pop(sheetContext);
-                unawaited(_readDuringTrip());
-              },
-              child: Text(t('開啟AI智能助手', 'Open AI Assistant')),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(sheetContext),
-              child: Text(t('關閉', 'Close')),
-            ),
-          ],
-        ),
-      ),
+              TextButton(
+                onPressed: () => Navigator.pop(sheetContext),
+                child: Text(t('關閉', 'Close')),
+              ),
+            ],
+          ),
+        );
+      },
     );
+    if (identical(_optionsRoute, currentSheet)) _optionsRoute = null;
   }
 
   @override
@@ -2413,6 +2564,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     final outwardReady =
         _shareSessionOK && _outward && _displayCue.kind == MallCueKind.arrived;
     final recoverWithCamera =
+        _shareSessionOK &&
         _camera.running &&
         !_invalidRoute &&
         !_ending &&
@@ -2422,7 +2574,12 @@ class _MallGuidancePageState extends State<MallGuidancePage>
           MallCueKind.alignmentHelp,
           MallCueKind.passageClosed,
         }.contains(_displayCue.kind);
+    final pendingFirstShare =
+        _saved.shareOrigin?.isCloud == true &&
+        !_shareReady &&
+        _shareAttemptCurrent;
     final recoverWithoutCamera =
+        !pendingFirstShare &&
         !_camera.running &&
         !_ending &&
         !_exitTransferring &&
@@ -2561,6 +2718,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                   onPressed: _ending
                       ? null
                       : () {
+                          if (!_guardSharedAction()) return;
                           _navigation.recheckEntrance(_camera.now);
                           _refresh();
                         },
@@ -2579,7 +2737,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                     child: Text(t('問目前畫面', 'Ask about the view')),
                   ),
                 ),
-                if (_guideAnswer case final answer? when answer.isCurrent())
+                if (_guideAnswer case final answer?
+                    when _shareSessionOK && answer.isCurrent())
                   Semantics(liveRegion: true, child: Text(answer.text)),
                 if (_camera.sceneFeed() case final feed?)
                   GuideSceneAction(
@@ -2619,7 +2778,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                 ],
                 if (!arrived)
                   OutlinedButton(
-                    onPressed: _showGuideOptions,
+                    onPressed: _shareSessionOK ? _showGuideOptions : null,
                     child: Text(t('更多操作', 'More actions')),
                   ),
                 if (_camera.running)
