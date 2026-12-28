@@ -1320,6 +1320,11 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     if (_pendingStatusAnnouncement != null) {
       unawaited(_announcePendingStatus());
     }
+    _announcer.observeFrame(
+      frame.automaticDetections,
+      observedAtMs: frame.observedAtMs,
+      observedClassIds: frame.observedClassIds,
+    );
     _announcer.enabled =
         _speakEnabled &&
         _scene.allowsObjectSpeech &&

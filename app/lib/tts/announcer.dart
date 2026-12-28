@@ -5,6 +5,8 @@ import '../vision/coco_policy.dart';
 import '../vision/labels.dart';
 import '../vision/frame_region.dart';
 import '../vision/result_summary.dart';
+import '../vision/recognition_question.dart';
+import '../vision/vision_source.dart' show FrameFreshness;
 
 /// Default speech confidence threshold, independently adjustable from drawing.
 /// 0.70 is a legacy default from the old bin model. It has not been calibrated
@@ -91,6 +93,82 @@ class Announcer {
   final DateTime Function() _clock;
 
   final _lastByRegion = <(int, FrameRegion), DateTime>{};
+  // A routine label can describe an unchanged image footprint, not an
+  // object's identity or its distance. Never suppress P0 safety reminders.
+  final _visibleRoutine = <(int, FrameRegion), _RoutineView>{};
+  final _spokenRoutine = <(int, FrameRegion), _RoutineWitness>{};
+  int? _lastObservedAt;
+
+  /// Called for every accepted, healthy observation, even while object speech
+  /// is suppressed or another utterance is playing. Only a freshly observed
+  /// class may supply absence evidence (dual models alternate their samples).
+  /// Missing/legacy timestamps cannot establish continuous view evidence.
+  void observeFrame(
+    List<Detection> detections, {
+    required int? observedAtMs,
+    required Set<int>? observedClassIds,
+  }) {
+    if (observedAtMs == null) {
+      _clearRoutineEvidence();
+      return;
+    }
+    if (_lastObservedAt != null && observedAtMs <= _lastObservedAt!) return;
+    _lastObservedAt = observedAtMs;
+    final limit = FrameFreshness.lifetime.inMilliseconds;
+    _visibleRoutine.removeWhere((_, v) => observedAtMs - v.at >= limit);
+    _spokenRoutine.removeWhere((_, v) => observedAtMs - v.lastAt >= limit);
+    bool sampled(int id) =>
+        observedClassIds == null || observedClassIds.contains(id);
+    final seen = <(int, FrameRegion), List<Detection>>{};
+    for (final d in recognitionEvidence(
+      detections
+          .where(
+            (d) =>
+                sampled(d.id) &&
+                labelOf(d.id)?.priority != 'P0' &&
+                CocoPolicy.allowsAutomatic(d, minScore: minSpeakScore),
+          )
+          .toList(),
+      minSpeakScore,
+    )) {
+      final key = (d.id, FrameRegion.of(d));
+      if (key.$2 == FrameRegion.unknown) continue;
+      (seen[key] ??= []).add(d);
+    }
+    _visibleRoutine.removeWhere((key, _) => sampled(key.$1));
+    for (final entry in seen.entries) {
+      _visibleRoutine[entry.key] = _RoutineView(
+        List.unmodifiable(entry.value),
+        observedAtMs,
+      );
+    }
+    for (final entry in _spokenRoutine.entries.toList()) {
+      if (!sampled(entry.key.$1)) continue;
+      final witness = entry.value;
+      witness.lastAt = observedAtMs;
+      if (seen.containsKey(entry.key)) {
+        witness.missing = 0;
+      } else if (++witness.missing >= 2) {
+        // Two independent observations without qualified evidence permit
+        // reevaluation. This does not assert that a physical object vanished.
+        _spokenRoutine.remove(entry.key);
+      }
+    }
+  }
+
+  void _clearRoutineEvidence() {
+    _visibleRoutine.clear();
+    _spokenRoutine.clear();
+    _lastObservedAt = null;
+  }
+
+  bool _unchangedRoutine((int, FrameRegion) key) {
+    final current = _visibleRoutine[key], prior = _spokenRoutine[key];
+    return current != null &&
+        prior != null &&
+        sameRecognitionView(prior.reference, current.boxes);
+  }
+
   DateTime? _lastAny;
 
   /// 已播报历史（保留最近 50 条），供 UI 展示。
@@ -121,6 +199,7 @@ class Announcer {
   Future<void> cancel() {
     enabled = false;
     ++_speechGeneration;
+    _clearRoutineEvidence();
     return _speaker.stop();
   }
 
@@ -153,7 +232,10 @@ class Announcer {
             '跳過：分數 ${score.toStringAsFixed(2)} 無效或低於播報門檻 ${minSpeakScore.toStringAsFixed(2)}',
           ),
         )..removeWhere((c) {
-          final reason = _rejectReason(_speechKey(c), now, force);
+          final key = _speechKey(c);
+          final reason =
+              _rejectReason(key, now, force) ??
+              (!force && _unchangedRoutine(key) ? '畫面未有明顯變化' : null);
           if (reason == null) return false;
           _record(c.label, c.score, '-', now, '跳過：$reason');
           return true;
@@ -198,8 +280,21 @@ class Announcer {
         .map((c) => '${c.region.zh}${announceTextFor(c.label)}')
         .join('、');
     final generation = _speechGeneration;
-    _lastSpeech = _speak(text, validFor == null ? null : now.add(validFor))
-        .then((delivered) {
+    final routine = {
+      for (final c in selected)
+        if (_visibleRoutine[_speechKey(c)] != null)
+          _speechKey(c): _visibleRoutine[_speechKey(c)]!,
+    };
+    bool currentRoutine() => routine.entries.every((e) {
+      final latest = _visibleRoutine[e.key];
+      return latest != null && sameRecognitionView(e.value.boxes, latest.boxes);
+    });
+    _lastSpeech =
+        _speak(
+          text,
+          validFor == null ? null : now.add(validFor),
+          currentRoutine,
+        ).then((delivered) {
           if (generation != _speechGeneration) return;
           final at = _clock();
           for (final c in selected) {
@@ -207,6 +302,16 @@ class Announcer {
               _lastByRegion[_speechKey(c)] = at;
               _lastByRegion[(c.label.id, FrameRegion.unknown)] = at;
               _lastAny = at;
+              final reference = routine[_speechKey(c)];
+              final latest = _visibleRoutine[_speechKey(c)];
+              if (reference != null &&
+                  latest != null &&
+                  sameRecognitionView(reference.boxes, latest.boxes)) {
+                _spokenRoutine[_speechKey(c)] = _RoutineWitness(
+                  reference.boxes,
+                  latest.at,
+                );
+              }
             }
             _record(
               c.label,
@@ -275,12 +380,17 @@ class Announcer {
     if (history.length > 50) history.removeAt(0);
   }
 
-  Future<bool> _speak(String text, DateTime? expires) async {
+  Future<bool> _speak(
+    String text,
+    DateTime? expires,
+    bool Function() sameView,
+  ) async {
     if (!enabled) return false;
     final generation = _speechGeneration;
     bool current() =>
         enabled &&
         generation == _speechGeneration &&
+        sameView() &&
         (expires == null || _clock().isBefore(expires));
     _speaking = true;
     try {
@@ -303,10 +413,24 @@ class Announcer {
   void reset() {
     ++_speechGeneration;
     _lastByRegion.clear();
+    _clearRoutineEvidence();
     _lastAny = null;
     history.clear();
     _lastSpeech = null;
   }
+}
+
+class _RoutineView {
+  const _RoutineView(this.boxes, this.at);
+  final List<Detection> boxes;
+  final int at;
+}
+
+class _RoutineWitness {
+  _RoutineWitness(this.reference, this.lastAt);
+  final List<Detection> reference;
+  int lastAt;
+  int missing = 0;
 }
 
 /// Category only, independent of camera orientation.

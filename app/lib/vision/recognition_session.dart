@@ -187,6 +187,11 @@ class RecognitionSession extends ChangeNotifier {
                   ? '暫未辨識到支援的物件。可繼續觀察或停止；不代表前方暢通。'
                   : '辨識中';
               _armFreshness(generation, remaining);
+              announcer.observeFrame(
+                value.automaticDetections,
+                observedAtMs: value.observedAtMs,
+                observedClassIds: value.observedClassIds,
+              );
               announcer.enabled = speakObjects?.call() ?? true;
               if (announcer.enabled) {
                 announcer.onFrame(
