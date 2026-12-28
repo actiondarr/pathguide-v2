@@ -369,26 +369,37 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     unawaited(say(message, priority: priority));
   }
 
-  Future<void> _output(String text) async {
-    if (!mounted || !speechAllowed) return;
-    final publication = _voice.owner == SpeechChannel.navigation
-        ? _routePublication
-        : null;
+  Future<bool> _output(
+    String text, {
+    required bool Function() producerCurrent,
+  }) async {
+    // Capture the immutable producer/owner receipt before any asynchronous
+    // native audio setup. A late object, scene or AI response must not borrow
+    // authority from the current navigation or a newer producer.
+    final producerProof = _voice.currentPublicationProof;
+    if (producerProof == null || !mounted || !speechAllowed) return false;
+    final navigationOutput = _voice.owner == SpeechChannel.navigation;
+    final publication = navigationOutput ? _routePublication : null;
     final epoch = _poseEpoch;
     final invalid = _invalidRoute;
     bool valid() =>
         mounted &&
         speechAllowed &&
+        producerProof() &&
+        producerCurrent() &&
         epoch == _poseEpoch &&
         invalid == _invalidRoute &&
         (!_invalidRoute || text == _invalidMessage) &&
-        (publication == null ||
-            (_voice.owner == SpeechChannel.navigation &&
+        (!navigationOutput ||
+            (publication != null &&
+                _voice.owner == SpeechChannel.navigation &&
                 publication.text == text &&
                 publication.valid()));
-    if (!valid()) return;
+    if (!valid()) return false;
     _usingTts = !MediaQuery.accessibleNavigationOf(context);
-    await super.say(text, isCurrent: valid);
+    // Shared RouteSpeech rechecks this combined receipt at the actual
+    // native TTS/VoiceOver boundary and reports whether it submitted.
+    return speakBoundRouteMessage(text, isCurrent: valid);
   }
 
   late final Map<String, Uint8List> _references;
@@ -2439,15 +2450,22 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   }
 }
 
-class _IndoorOutput implements Speaker {
+class _IndoorOutput implements CoordinatedSpeaker {
   _IndoorOutput(this.page);
   final _MallGuidancePageState page;
   @override
-  Future<void> speak(String text) => page._output(
-    page._pendingStartSpeech == text
-        ? text
-        : appText(text, page.settings.language),
-  );
+  Future<void> speak(String text) async {
+    await trySpeak(text, isCurrent: () => true);
+  }
+
+  @override
+  Future<bool> trySpeak(String text, {required bool Function() isCurrent}) =>
+      page._output(
+        page._pendingStartSpeech == text
+            ? text
+            : appText(text, page.settings.language),
+        producerCurrent: isCurrent,
+      );
   @override
   Future<void> stop() => page._stopOutput();
   @override

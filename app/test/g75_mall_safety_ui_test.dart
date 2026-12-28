@@ -15,12 +15,16 @@ import 'package:pathguide/mall/mall_recording.dart';
 import 'package:pathguide/mall/mall_store.dart';
 import 'package:pathguide/settings/app_settings.dart';
 import 'package:pathguide/ui/guide_design.dart';
+import 'package:pathguide/vision/camera_health.dart';
+import 'package:pathguide/vision/detection.dart';
+import 'package:pathguide/vision/vision_source.dart';
 
 import 'captured_route_store_test.dart' show TestVault;
 import 'g110_indoor_return_test.dart' show ReturnFixture;
 import 'mall_lift_test.dart' show recordLift;
 import 'mall_page_test.dart' show analyzeReply, photoReply, waitFor;
 import 'route_camera_fixture.dart';
+import 'recognition_session_test.dart' as vision;
 import 'support/g15_capture.dart';
 import 'support/mall_fixture.dart';
 
@@ -78,12 +82,19 @@ class _IndoorUi {
         );
   }
 
-  Future<void> ready({bool lifts = false, bool reader = true}) async {
+  Future<void> ready({
+    bool lifts = false,
+    bool reader = true,
+    vision.Camera? detector,
+  }) async {
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     settings = AppSettings.memory(
       language: english ? AppLanguage.english : AppLanguage.chinese,
     );
-    await settings.setNavigationRecognition(false);
+    await settings.setNavigationRecognition(detector != null);
+    if (detector != null) {
+      await settings.setObjectSpeech(true);
+    }
     addTearDown(settings.dispose);
     final temp = (await t.runAsync(
       () => Directory.systemTemp.createTemp('g75-mall-evidence-'),
@@ -252,6 +263,7 @@ class _IndoorUi {
                       shopId: shop.id,
                       previewBuilder: (_) =>
                           Image.memory(grid, fit: BoxFit.cover),
+                      visionFactory: detector == null ? null : (_) => detector,
                       onFinished: () => completed++,
                     ),
                   ),
@@ -486,6 +498,79 @@ class _IndoorUi {
 }
 
 void main() {
+  for (final expired in [false, true]) {
+    for (final switchReader in [false, true]) {
+      testWidgets(
+        'G75 actual indoor object publication after delayed native preparation expired=$expired reader=$switchReader',
+        (t) async {
+          final detector = vision.Camera()
+            ..ready.complete(
+              const VisionSourceStatus(ok: true, message: 'ready'),
+            );
+          addTearDown(detector.events.close);
+          final h = _IndoorUi(t, english: false, compact: false);
+          await h.ready(reader: false, detector: detector);
+          try {
+            await h.toFork();
+            await h.until(() => h.tts.any((s) => s.contains('喺呢度右轉')));
+            // Freeze the old object producer during real native audio
+            // preparation. Its age advances on the wall clock independently
+            // of the widget timer. The current route itself remains live.
+            await t.pump();
+            h.tts.clear();
+            h.ax.clear();
+            h.delayReplay = true;
+            detector.events.add(
+              VisionFrame(
+                detections: const [
+                  Detection(id: 7, score: .97, cx: .5, cy: .5, w: .1, h: .1),
+                ],
+                inferenceMs: 1,
+                frameWidth: 640,
+                frameHeight: 480,
+                cameraHealth: CameraViewIssue.clear,
+                observedAtMs: DateTime.now().millisecondsSinceEpoch - 2000,
+              ),
+            );
+            await h.until(() => h.audioGate != null);
+            expect(h.turn, isTrue);
+            if (switchReader) {
+              h.useReader(true);
+              await t.pump();
+            }
+            if (expired) {
+              await t.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 1200)),
+              );
+            }
+            h.audioGate!.complete();
+            // Drain only immediate native work. Do not advance the widget
+            // timer to the freshness callback: the producer receipt alone
+            // must refuse a wall-clock-expired submission.
+            for (var n = 0; n < 35; n++) {
+              await t.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 2)),
+              );
+              await t.pump();
+            }
+            expect(
+              h.turn,
+              isTrue,
+              reason: 'route pose is unchanged in this probe',
+            );
+            final native = h.tts.where((s) => s.contains('垃圾桶')).toList();
+            final reader = h.ax.where((s) => s.contains('垃圾桶')).toList();
+            expect(native, hasLength(!expired && !switchReader ? 1 : 0));
+            expect(reader, hasLength(!expired && switchReader ? 1 : 0));
+          } finally {
+            await h.close();
+          }
+        },
+        variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      );
+    }
+  }
+
   for (final english in [false, true]) {
     for (final config in [
       (false, false),
