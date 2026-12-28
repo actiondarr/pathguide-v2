@@ -26,7 +26,27 @@ class _ControlJourney extends Journey {
   Future<void> press(String zh, String en) async {
     if (!reader) return super.press(zh, en);
     final controlHit = await control(zh, en);
-    final node = t.getSemantics(controlHit.finder);
+    var node = t.getSemantics(controlHit.finder);
+    if (!node.getSemanticsData().hasAction(ui.SemanticsAction.tap)) {
+      // Some widgets (notably the regular-size companion entry) deliberately
+      // exclude the visual child from semantics. Use its actual, independently
+      // labelled outer node; never deliver a pointer tap as accessibility.
+      final label = l(zh, en);
+      final named = find.semantics.byPredicate((candidate) {
+        final data = candidate.getSemanticsData();
+        return data.hasAction(ui.SemanticsAction.tap) &&
+            (data.label == label ||
+                data.label.split('\n').contains(label) ||
+                data.tooltip == label);
+      });
+      expect(
+        named,
+        findsOneWidget,
+        reason: 'Exactly one actual accessible action for $label',
+      );
+      node = named.evaluate().single;
+      debugPrint('G75_AX_OUTER_SEMANTICS $label');
+    }
     final data = node.getSemanticsData();
     expect(data.hasAction(ui.SemanticsAction.tap), isTrue, reason: l(zh, en));
     expect(
