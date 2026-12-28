@@ -994,6 +994,14 @@ class MallNavigation {
   // Repeated independent stationary observations may maintain an already
   // verified passage location, not manufacture motion or a new turn.
   bool _freshStationaryPassage(MallObservation frame, int? baseline) {
+    // An absent counter is not a measured unchanged counter. Revoke this
+    // walking cue; a returning value alone cannot revive the old decision.
+    // Existing evidence rules can recover the same passage from two aligned
+    // fresh still observations. This does not change the shop-door gate.
+    if (baseline == null || frame.walkingSteps == null) {
+      _losePosition();
+      return false;
+    }
     final sample = frame.stationarySample;
     if (sample == null ||
         !sample.isFinite ||

@@ -51,7 +51,7 @@ class _ActualIndoorHost {
   _Frame? next;
   late _Frame current;
   int sequence = 0, compared = 0, captured = 0;
-  bool failComparison = false;
+  bool failComparison = false, omitCounter = false;
   Completer<void>? delayedComparison;
   final grid = File('test/fixtures/route_camera/synthetic-detail-grid.jpg')
       .readAsBytesSync();
@@ -160,6 +160,7 @@ class _ActualIndoorHost {
           steps: frame.steps,
         );
         final header = reply['header'] as Map;
+        if (omitCounter) header.remove('walkingSteps');
         if (frame.stationary) {
           header['stationaryHostSeconds'] = 100.0 + sequence - .05;
         } else {
@@ -494,6 +495,34 @@ void main() {
         expect(h.fullStatus, contains('樓層'));
         expect(h.fullStatus, isNot(contains('繼續行')));
         expect(h.directional, isFalse);
+      } finally {
+        await h.close();
+      }
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
+  testWidgets(
+    'G76 missing walking count stops the real guidance page until a fresh pair',
+    (t) async {
+      final h = _ActualIndoorHost(t);
+      await h.setup();
+      try {
+        await h.open();
+        await h.frame(3);
+        await h.frame(3);
+        await h.frame(5, steps: 3, stationary: false);
+        expect(h.fullStatus, contains('繼續行'));
+        h.omitCounter = true;
+        await h.frame(5, steps: 3);
+        expect(h.fullStatus, contains('方向提示已暫停'));
+        expect(h.fullStatus, contains('請企定'));
+        expect(h.fullStatus, isNot(contains('繼續行')));
+        h.omitCounter = false;
+        await h.frame(5, steps: 3);
+        expect(h.fullStatus, isNot(contains('繼續行')));
+        await h.frame(5, steps: 3);
+        expect(h.fullStatus, contains('繼續行'));
       } finally {
         await h.close();
       }
