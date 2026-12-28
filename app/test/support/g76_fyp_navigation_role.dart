@@ -14,6 +14,7 @@ import 'package:pathguide/navigation/navigation_page.dart';
 import 'package:pathguide/settings/app_settings.dart';
 import 'package:pathguide/ui/guide_design.dart';
 import 'package:pathguide/vision/pilot_frame_capabilities.dart';
+import 'package:pathguide/vision/labels.dart';
 import 'package:pathguide/vision/platform_vision.dart'
     show dualModelTrialEnabled;
 
@@ -74,6 +75,10 @@ class FypNavigationRole {
   final samePositionHolds = <String>[];
   final permittedMoves = <String>[];
   late AppSettings settings;
+  bool voiceOverEnabled = false;
+  int? firstSuppressedRoutineOutputFloor;
+  bool checkedFreshRoutineAfterTurn = false;
+  int? lastObjectObservationMs;
   late Directory models;
   late final MallItinerary path = recording.saved.map.itinerary(
     recording.start.id,
@@ -191,6 +196,7 @@ class FypNavigationRole {
   }
 
   Future<void> setup({bool voiceOver = false}) async {
+    voiceOverEnabled = voiceOver;
     settings = AppSettings.memory();
     addTearDown(settings.dispose);
     await settings.setNavigationRecognition(true);
@@ -1167,6 +1173,14 @@ class FypNavigationRole {
     );
     final owner = sharedObject!;
     expect(owner['session'], native.current!['session']);
+    while (lastObjectObservationMs != null &&
+        DateTime.now().millisecondsSinceEpoch <= lastObjectObservationMs!) {
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 2)),
+      );
+    }
+    final capturedMs = DateTime.now().millisecondsSinceEpoch - ageMs;
+    if (ageMs == 0) lastObjectObservationMs = capturedMs;
     ServicesBinding.instance.channelBuffers.push(
       RouteNativeFixture.events.name,
       const StandardMethodCodec().encodeSuccessEnvelope({
@@ -1175,7 +1189,7 @@ class FypNavigationRole {
         'objectId': owner['objectId'],
         'sequence': ++objectSeq,
         'rotationDegrees': 90,
-        'observedAtMs': DateTime.now().millisecondsSinceEpoch - ageMs,
+        'observedAtMs': capturedMs,
         'frameWidth': 1280,
         'frameHeight': 720,
         'inferenceMs': 0.0,
@@ -1194,6 +1208,98 @@ class FypNavigationRole {
     await t.pump(const Duration(milliseconds: 30));
   }
 
+  bool routineDoorSpeech(String text) =>
+      RegExp(r'畫面(?:左邊|中間|右邊)，門(?:$|[、。])').hasMatch(text);
+  bool urgentPedestrianSpeech(String text) =>
+      RegExp(r'畫面(?:左邊|中間|右邊)，行人(?:$|[、。])').hasMatch(text);
+
+  Future<void> suppressRoutineAtTurn(String stage) async {
+    final label = kLabels.singleWhere((l) => l.id == 18);
+    expect(label.priority, 'P1');
+    expect(label.announced, isTrue);
+    expect(PilotFrameCapabilities.mixed10, contains(label.id));
+    final cue = instruction(indoor: true), before = audible.length;
+    await injectObject(classId: label.id);
+    expect(find.text('物件辨識運作中'), findsOneWidget);
+    expect(find.textContaining('畫面左邊，門'), findsWidgets);
+    expect(instruction(indoor: true), cue);
+    expect(
+      audible.skip(before).any((v) => routineDoorSpeech(v.text)),
+      isFalse,
+      reason: 'An observed P1 routine must not speak over prepare/turn',
+    );
+    firstSuppressedRoutineOutputFloor ??= before;
+    debugPrintSynchronously(
+      'G76-D16-P1-SUPPRESSED $stage exact label=${label.id}/${label.nameZh}/${label.priority} visible=true cue=$cue',
+    );
+  }
+
+  Future<void> preserveUrgentAndReplayCurrentTurn(String turn) async {
+    final label = kLabels.singleWhere((l) => l.id == 6);
+    expect(label.priority, 'P0');
+    expect(label.announced, isTrue);
+    expect(PilotFrameCapabilities.mixed10, contains(label.id));
+    final cue = instruction(indoor: true), before = audible.length;
+    await injectObject(classId: label.id);
+    expect(find.text('物件辨識運作中'), findsOneWidget);
+    expect(find.textContaining('畫面左邊，行人'), findsWidgets);
+    if (!voiceOverEnabled) {
+      await pumpUntil(
+        () => audible.skip(before).any((v) => urgentPedestrianSpeech(v.text)),
+        budget: const Duration(seconds: 2),
+        reason: 'Eligible P0 is not prohibited by the routine-turn gate',
+      );
+    }
+    expect(instruction(indoor: true), cue);
+    expect(audible.skip(before).any((v) => routineDoorSpeech(v.text)), isFalse);
+    debugPrintSynchronously(
+      'G76-D16-P0-PRESERVED ${label.id}/${label.nameZh}/${label.priority} audible=${audible.skip(before).map((v) => v.text).join(" | ")}',
+    );
+    final beforeReplay = audible.length;
+    await activate(find.bySemanticsLabel('重聽下一步'));
+    await pumpUntil(
+      () => audible.skip(beforeReplay).any((v) => action(v.text) == turn),
+      budget: const Duration(seconds: 3),
+      reason: 'Critical current turn must still be available as actual replay',
+    );
+    expect(instruction(indoor: true), cue);
+    debugPrintSynchronously(
+      'G76-D16-CURRENT-TURN-REPLAY ${audible.skip(beforeReplay).map((v) => v.text).join(" | ")}',
+    );
+  }
+
+  Future<void> freshRoutineAfterTurn() async {
+    final beforeSuppression = firstSuppressedRoutineOutputFloor;
+    if (beforeSuppression == null || checkedFreshRoutineAfterTurn) return;
+    final cue = instruction(indoor: true);
+    if (action(cue) != 'straight') return;
+    expect(
+      audible.skip(beforeSuppression).any((v) => routineDoorSpeech(v.text)),
+      isFalse,
+      reason: 'Suppressed pre-turn P1 cannot be delivered late after direction changes',
+    );
+    final before = audible.length;
+    await injectObject(classId: 18);
+    expect(find.text('物件辨識運作中'), findsOneWidget);
+    expect(find.textContaining('畫面左邊，門'), findsWidgets);
+    // VO may reserve the screen reader cue; in either case the P1 visual and
+    // critical accessible direction remain available. Default TTS must
+    // submit a genuinely new routine after the legal turn.
+    if (!voiceOverEnabled) {
+      await pumpUntil(
+        () => audible.skip(before).any((v) => routineDoorSpeech(v.text)),
+        budget: const Duration(seconds: 2),
+        reason: 'Fresh eligible P1 speech resumes only after verified turn completion',
+      );
+    }
+    expect(instruction(indoor: true), cue);
+    checkedFreshRoutineAfterTurn = true;
+    debugPrintSynchronously(
+      'G76-D16-FRESH-P1-AFTER-TURN audible=${audible.skip(before).map((v) => v.text).join(" | ")}',
+    );
+    await checkpoint('D16-new-routine-after-confirmed-turn');
+  }
+
   Future<void> walkSegment(
     int index, {
     bool terminal = false,
@@ -1205,6 +1311,7 @@ class FypNavigationRole {
       expect(find.text('完成導航'), findsNothing);
     }
     await observe(edge.approachViewId, advance: 3, still: false);
+    if (exerciseObjectAtTurn) await freshRoutineAfterTurn();
     if (index + 1 < path.walkingSegments.length) {
       final turn = recording.saved.map.turn(
         edge.id,
@@ -1217,6 +1324,7 @@ class FypNavigationRole {
           instruction(indoor: true),
           anyOf(contains('準備'), contains('就到'), contains('前面')),
         );
+        if (exerciseObjectAtTurn) await suppressRoutineAtTurn('prepare-$index');
         await checkpoint('D08-prepare-$index-$name');
       }
     }
@@ -1243,28 +1351,9 @@ class FypNavigationRole {
         // Independent route-safety episodes do not inject unrelated object
         // events. D16 remains mandatory in the uninterrupted role.
         if (exerciseObjectAtTurn) {
-          final beforeSpeech = speech.length, beforeAx = axAnnouncements.length;
-          await injectObject(classId: 6);
-          expect(
-            instruction(indoor: true),
-            cue,
-            reason: 'D16 object output must not replace current turn',
-          );
-          debugPrintSynchronously(
-            'G76-TURN-RECOGNITION ${speech.skip(beforeSpeech).where((c) => c.method == "speak").map((c) => c.arguments).join(" | ")} | ${axAnnouncements.skip(beforeAx).join(" | ")}',
-          );
-          expect(find.text('物件辨識運作中'), findsOneWidget);
-          expect(
-            [
-              ...speech
-                  .skip(beforeSpeech)
-                  .where((c) => c.method == 'speak')
-                  .map((c) => c.arguments.toString()),
-              ...axAnnouncements.skip(beforeAx),
-            ].any((m) => m.contains('行人') || m.contains('垃圾桶')),
-            isFalse,
-            reason:
-                'Normal object speech must yield to a current critical turn',
+          await suppressRoutineAtTurn('turn-$index');
+          await preserveUrgentAndReplayCurrentTurn(
+            nextTurn == MallDirection.left ? 'left' : 'right',
           );
         }
         await checkpoint('D08-actual-turn-$index-$name');
@@ -1309,6 +1398,7 @@ class FypNavigationRole {
         terminal: index == path.walkingSegments.length - 1,
       );
     }
+    expect(checkedFreshRoutineAfterTurn, isTrue);
     expect(providerDestinations.every((id) => id == targetId), isTrue);
     await checkpoint(
       autoHandoffEntered
