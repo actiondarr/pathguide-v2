@@ -68,6 +68,8 @@ void main() {
       final w = Walk(graph())..firstLift();
       w.confirm('vExitA', 6, text: 'L1');
       final nav = w.nav;
+      // The actual destination picker pauses camera guidance first.
+      nav.cameraPaused();
       expect(
         nav.beginReplan(nav.effectiveMap, destinationId: 'shop1', now: w.now),
         isTrue,
@@ -140,6 +142,33 @@ void main() {
       },
     );
   }
+
+  test(
+    'G75 explicit terminal recheck requests floor OCR for both witnesses',
+    () {
+      final f = MallFork();
+      final r = Replay(f)..toFork();
+      final nav = r.navigation;
+      r.see(f.book.approachViewId, 8);
+      r.see(f.book.endViewId, 12, stationarySample: 1, aligned: true);
+      r.see(f.book.endViewId, 12, stationarySample: 2, aligned: true);
+      nav.seekPosition(now: r.now);
+      expect(nav.requiresFloorText, isTrue);
+      r.see(
+        f.book.endViewId,
+        12,
+        stationarySample: 3,
+        aligned: true,
+        text: ['L9'],
+      );
+      expect(nav.cue.side, isNull);
+      expect(nav.requiresFloorText, isTrue);
+      r.see(f.book.endViewId, 12, stationarySample: 4, aligned: true);
+      expect(nav.cue.side, isNull);
+      r.see(f.book.endViewId, 12, stationarySample: 5, aligned: true);
+      expect(nav.cue.side, MallSide.right);
+    },
+  );
 
   test('G75 planned approach keeps positive guidance during genuine wait without inventing movement', () {
     final f = MallFork();

@@ -139,6 +139,9 @@ class MallNavigation {
       (_incomingId == null && (verifyEntrance || isOutward)) ||
       (_approach != null && _terminal(_approach!.edge.id)) ||
       _pendingDoor != null ||
+      // An explicit recheck clears _atDoor and the approach. Still request
+      // fresh floor OCR for both votes at an already-recorded terminal anchor.
+      (_incomingId != null && _terminal(_incomingId!)) ||
       _atDoor;
   MallMap get effectiveMap => _map;
   MallItinerary? get itinerary => _itinerary(_incomingId ?? startId);
@@ -1151,7 +1154,7 @@ class MallNavigation {
     final anchor = _incomingId;
     if (_ended ||
         isOutward ||
-        checkingLift ||
+        _riding != null ||
         anchor == null ||
         !_sameGraph(latest) ||
         !latest.shops.containsKey(destinationId) ||
@@ -1166,7 +1169,7 @@ class MallNavigation {
   }
 
   bool cancelReplan({required Duration now}) {
-    if (_ended || isOutward || checkingLift || _incomingId == null) {
+    if (_ended || isOutward || _riding != null || _incomingId == null) {
       return false;
     }
     _pendingShopId = null;
