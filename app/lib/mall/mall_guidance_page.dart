@@ -2170,6 +2170,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
           builder: (_) => MallReturnPage(
+            parentAccountScope: _borrowedAccount ?? _tripCloudAccount,
             settings: settings,
             store: widget.store,
             saved: _saved,

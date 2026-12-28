@@ -2826,6 +2826,7 @@ class _MallSearchPageState extends State<_MallSearchPage> {
     final saved = await Navigator.of(context).push<MallSavedMap>(
       MaterialPageRoute(
         builder: (_) => MallGuidancePage(
+          parentAccountScope: widget.accountScope,
           recognize: recognize,
           settings: widget.settings,
           store: widget.store,

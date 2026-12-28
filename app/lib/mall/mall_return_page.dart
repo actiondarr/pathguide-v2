@@ -493,6 +493,8 @@ class _MallReturnPageState extends State<MallReturnPage>
           builder: (_) => !(launchAllowed ??= _current(epoch))
               ? _unavailable()
               : MallGuidancePage(
+                  parentAccountScope:
+                      widget.parentAccountScope ?? _accountScope,
                   settings: widget.settings,
                   store: widget.store,
                   saved: saved,
