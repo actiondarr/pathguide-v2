@@ -1039,6 +1039,7 @@ class FypNavigationRole {
     bool expired = false,
     bool compare = true,
     bool ocrNegative = false,
+    bool requireSettledCompare = false,
   }) async {
     final before = steps;
     if (advance > 0) {
@@ -1102,6 +1103,13 @@ class FypNavigationRole {
           () => Future<void>.delayed(const Duration(milliseconds: 5)),
         );
         await t.pump(const Duration(milliseconds: 16));
+      }
+      if (requireSettledCompare) {
+        expect(
+          requested,
+          greaterThan(comparedCaptureRequest!),
+          reason: 'The previous compare+store+publication must finish and start the next actual capture',
+        );
       }
     } else if (ocrNegative) {
       await pumpUntil(
@@ -1581,8 +1589,18 @@ class FypNavigationRole {
     // that is not yet the completed map/pose publication. This is a normal
     // successful compare with contradictory OCR. Await the actual capture +
     // compare + next poll as in all positive scenes, not a timer guess.
-    await observe(anchor, words: const ['L9']);
+    await observe(
+      anchor,
+      words: const ['L9'],
+      ocrNegative: true,
+      requireSettledCompare: true,
+    );
     expect(ocrReceipts.skip(priorOcr), contains(const ['L9']));
+    expect(
+      instruction(indoor: true),
+      contains('樓層資料唔一致，正在重新確認'),
+      reason: 'This must be a specific fresh floor contradiction, not generic expiry',
+    );
     await replayHeld('D12-actually-read-wrong-floor-stops');
     expect(steps, before);
   }
