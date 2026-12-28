@@ -17,6 +17,7 @@ import 'package:pathguide/vision/pilot_frame_capabilities.dart';
 import 'package:pathguide/vision/platform_vision.dart'
     show dualModelTrialEnabled;
 
+import '../g60_p3_guided_extension_test.dart' show disk;
 import '../mall_page_test.dart' show analyzeReply, photoReply;
 import '../route_camera_fixture.dart';
 import 'g15_capture.dart';
@@ -1369,6 +1370,31 @@ class FypNavigationRole {
     await replayHeld('D09-second-old-fork-image-still-holds');
   }
 
+  Future<void> adjacentAnchorRecovery() async {
+    await enterThroughRecordedStart();
+    final edge = path.walkingSegments.first;
+    // Follow the actual audible walking cue to the recorded approach. Then
+    // the person reaches an ambiguous view while walking under that still
+    // valid cue. An unrecognised scene must cause a real hold, not progress.
+    await observe(edge.approachViewId, advance: 3, still: false);
+    await observe(null, advance: 3, still: false);
+    final before = steps;
+    await replayHeld('D10-adjacent-first-unmatched-hold');
+    await observe(edge.endViewId);
+    expect(steps, before);
+    await replayHeld('D10-adjacent-first-stationary-view-hold');
+    // A second independent fresh view of precisely the adjacent ordinary
+    // anchor may restore direction with no further physical steps.
+    await observe(edge.endViewId);
+    expect(steps, before);
+    final cue = instruction(indoor: true);
+    expect(action(cue), 'straight');
+    await requireAudibleMovement(indoor: true);
+    await checkpoint('D10-adjacent-two-stationary-views-recovered');
+    await walkSegment(1);
+    await checkpoint('D10-adjacent-resumed-correct-segment');
+  }
+
   Future<void> skippedAnchorCounterexample() async {
     await reachFirstJunction();
     // Physical user had a valid right-turn cue and moved once. The new
@@ -1573,17 +1599,33 @@ class FypNavigationRole {
   }
 
   Future<void> closeEpisode() async {
+    debugPrintSynchronously('G76-EPISODE-CLOSE shell');
     await recording.host.close();
     final previous = recording.saved;
+    debugPrintSynchronously('G76-EPISODE-CLOSE reopened storage');
     await recording.host.reopen();
-    final fresh = (await t.runAsync(
+    // SerialQueue can retain a pending task in the widget zone. Use the
+    // existing bounded disk helper to let real and widget-zone work progress.
+    // Reopening must never replace the actual encrypted publication.
+    final fresh = await disk(
+      t,
       () => recording.host.store.readCurrent(previous.map.id),
-    ))!;
+    );
     expect(fresh.map.toMap(), previous.map.toMap());
     expect(fresh.version, previous.version);
     expect(fresh.revision, previous.revision);
+    expect(
+      fresh.views.map((v) => v.toMap()).toList(),
+      previous.views.map((v) => v.toMap()).toList(),
+    );
     expect(fresh.media.keys.toSet(), previous.media.keys.toSet());
+    for (final key in fresh.media.keys) {
+      expect(listEquals(fresh.media[key], previous.media[key]), isTrue);
+    }
     recording.saved = fresh;
     expect(recording.host.cloud, isEmpty);
+    debugPrintSynchronously(
+      'G76-EPISODE-CLOSE exact same encrypted publication',
+    );
   }
 }

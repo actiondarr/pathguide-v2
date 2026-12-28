@@ -67,6 +67,7 @@ void main() {
         final cases = <String, Future<void> Function(FypNavigationRole)>{
           'D04': (b) => b.replanCounterexample(),
           'D09': (b) => b.oldForkCounterexample(),
+          'D10-adjacent-positive': (b) => b.adjacentAnchorRecovery(),
           'D10': (b) => b.skippedAnchorCounterexample(),
           'D11': (b) => b.occlusionAndWrongFloor(),
           'D12': (b) => b.wrongFloorCounterexample(),
