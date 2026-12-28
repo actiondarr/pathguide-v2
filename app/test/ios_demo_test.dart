@@ -2746,6 +2746,23 @@ void main() {
                 tester.getSemantics(pause).getSemanticsData().label,
                 contains(english ? 'Pause recognition' : '暫停辨識'),
               );
+              // A detection label can be painted underneath the status text.
+              // Its safety and readability must not depend on the camera scene.
+              final panel = find.byKey(
+                const ValueKey('recognition-guidance-panel'),
+              );
+              expect(panel, findsOneWidget);
+              final decoration =
+                  tester.widget<DecoratedBox>(panel).decoration
+                      as BoxDecoration;
+              expect(decoration.color, AppColors.background);
+              expect(
+                find.descendant(
+                  of: panel,
+                  matching: find.byKey(const ValueKey('current-result')),
+                ),
+                findsOneWidget,
+              );
               await capture(tester, 'g75-recognition-active-$tag');
               await tester.tap(pause);
               await tester.pump(const Duration(milliseconds: 400));

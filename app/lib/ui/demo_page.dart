@@ -1519,15 +1519,33 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
               icon: Icons.visibility,
               announce: !_sourceReady && _statusError == null,
             ),
-            Semantics(
-              liveRegion:
-                  _screenReader &&
-                  _speakEnabled &&
-                  !_controlsOpen &&
-                  !MediaQuery.supportsAnnounceOf(context),
-              child: AppText(
-                _answer ?? _readback,
-                key: const ValueKey('current-result'),
+            // The detector can paint a box label anywhere in the preview.
+            // Keep the current result legible against that moving image.
+            DecoratedBox(
+              key: const ValueKey('recognition-guidance-panel'),
+              decoration: BoxDecoration(
+                color: AppColors.background,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: SizedBox(
+                width: double.infinity,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 2,
+                  ),
+                  child: Semantics(
+                    liveRegion:
+                        _screenReader &&
+                        _speakEnabled &&
+                        !_controlsOpen &&
+                        !MediaQuery.supportsAnnounceOf(context),
+                    child: AppText(
+                      _answer ?? _readback,
+                      key: const ValueKey('current-result'),
+                    ),
+                  ),
+                ),
               ),
             ),
             if (_ttsError != null) AppText(_ttsError!),
