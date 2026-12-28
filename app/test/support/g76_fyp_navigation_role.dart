@@ -195,7 +195,12 @@ class FypNavigationRole {
     await settings.setObjectSpeech(true);
     models = Directory('${recording.host.root.path}/model-fixture')
       ..createSync(recursive: true);
-    final exactAssets = <String, ByteData>{};
+    final exactAssets = <String, ByteData>{
+      for (final ext in ['json', 'tflite'])
+        'assets/models/detector.$ext': ByteData.sublistView(
+          File('assets/models/detector.$ext').readAsBytesSync(),
+        ),
+    };
     for (final name
         in dualModelTrialEnabled
             ? ['yolo26s-pathguide', 'yolo26n-coco']
@@ -763,11 +768,12 @@ class FypNavigationRole {
     if (!indoor && has('講出目的地')) {
       await label('講出目的地');
     } else {
-      final input = find.byType(TextField).first;
+      final inputs = find.byType(TextField);
       await pumpUntil(
-        () => input.evaluate().isNotEmpty,
+        () => inputs.evaluate().isNotEmpty,
         reason: 'Actual search field',
       );
+      final input = inputs.first;
       // A synthetic accessibility keyboard enters the query; no direct
       // search method is called and no destination is preseeded.
       await t.enterText(input, FypRouteRole.destination);

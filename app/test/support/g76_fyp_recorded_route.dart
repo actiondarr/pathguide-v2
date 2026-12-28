@@ -367,12 +367,24 @@ class FypRouteRole {
     // Wait for the actual asynchronous publication receipt rather than
     // conflating an intermediate load or a blank draft list with success.
     final receipt = find.byKey(const ValueKey('mall-after-publication'));
-    for (var i = 0; i < 160 && receipt.evaluate().isEmpty; i++) {
+    for (
+      var i = 0;
+      i < 1500 &&
+          (receipt.evaluate().isEmpty ||
+              find.byType(LinearProgressIndicator).evaluate().isNotEmpty);
+      i++
+    ) {
+      if (i % 250 == 0) {
+        debugPrintSynchronously(
+          'G76-PUBLICATION-WAIT $i circular=${find.byType(CircularProgressIndicator).evaluate().length} linear=${find.byType(LinearProgressIndicator).evaluate().length} text=${find.byType(Text).evaluate().map((e) => (e.widget as Text).data).whereType<String>().join(" | ")}',
+        );
+      }
       await t.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        () => Future<void>.delayed(const Duration(milliseconds: 2)),
       );
       await t.pump(const Duration(milliseconds: 16));
     }
+    await t.pump(const Duration(milliseconds: 350));
     publicationVisibleReceipt =
         receipt.evaluate().isNotEmpty &&
         (find.text(savedMessage).evaluate().isNotEmpty ||
