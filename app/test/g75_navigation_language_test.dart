@@ -11,6 +11,8 @@ import 'package:pathguide/navigation/route_progress.dart';
 import 'package:pathguide/navigation/navigation_controller.dart';
 import 'package:pathguide/navigation/navigation_models.dart';
 import 'package:pathguide/navigation/navigation_page.dart';
+import 'package:pathguide/navigation/navigation_services.dart'
+    show NavigationTokenizedAcquisition;
 import 'package:pathguide/settings/app_settings.dart';
 import 'package:pathguide/ui/guide_design.dart';
 
@@ -34,6 +36,14 @@ class _RouteService extends gps.Services {
     calculations++;
     return routePending?.future ?? path;
   }
+}
+
+// Dedicated fixture explicitly models the proven token-isolated iPhone
+// listener contract. The underlying broadcast listener detaches on cancel
+// even while its old completion remains pending.
+class _TokenOwnedRouteService extends _RouteService
+    implements NavigationTokenizedAcquisition {
+  _TokenOwnedRouteService(super.path);
 }
 
 WalkingRoute _realLeft() => WalkingRoute(
@@ -377,6 +387,130 @@ void main() {
       }
     },
   );
+
+  for (final english in [false, true]) {
+    for (final (reader, announce) in [
+      (false, true),
+      (true, true),
+      (true, false),
+    ]) {
+      testWidgets(
+        'G75 reliably mismatched course has distinct recalculation cue en=$english reader=$reader announce=$announce',
+        (t) async {
+          final h = _Harness(t, _TokenOwnedRouteService(gps.route()), (
+            english: english,
+            compact: false,
+            large: false,
+            reader: reader,
+            announce: announce,
+          ));
+          final plan = Completer<WalkingRoute>();
+          try {
+            await h.open(methodChannelVoice: true);
+            // This exact sustained mismatch is the original G68 recovery
+            // fixture: a planning observation never permits movement.
+            expect(h.nav.hasDirection, isFalse);
+            final calls = h.service.calculations;
+            h.service.routePending = plan;
+            for (var i = 1; i <= 64 && h.service.calculations == calls; i++) {
+              await h.fix(0, 22, 13, 1);
+              if (i % 5 == 0) {
+                debugPrint(
+                  'G75 controlled mismatch $i state=${h.nav.state} hold=${h.nav.holdReason} calls=${h.service.calculations} message=${h.nav.message}',
+                );
+              }
+            }
+            expect(h.service.calculations, calls + 1);
+            expect(h.nav.hasDirection, isFalse);
+            expect(
+              h.card,
+              contains(
+                english
+                    ? 'GPS consistently does not match the old route'
+                    : '定位持續未對上原路線',
+              ),
+            );
+            expect(h.card, contains(english ? 'Recalculating' : '重新計算'));
+            final delivered = reader ? h.ax : h.words;
+            if (!reader || announce) {
+              expect(
+                delivered.where(
+                  (w) => w.contains(
+                    english
+                        ? 'GPS consistently does not match the old route'
+                        : '定位持續未對上原路線',
+                  ),
+                ),
+                hasLength(1),
+              );
+            } else {
+              expect(h.ax, isEmpty);
+              expect(h.words, isEmpty);
+              expect(
+                t.widget<GuideStatus>(find.byType(GuideStatus)).semanticMessage,
+                contains(
+                  english
+                      ? 'GPS consistently does not match the old route'
+                      : '定位持續未對上原路線',
+                ),
+              );
+            }
+            if (reader) expect(h.words, isEmpty);
+            h.service.nextFix = LocationFix(
+              coordinate: gps.point(0, 22),
+              accuracy: 3,
+              receivedAt: h.service.now,
+              sampledAt: _epoch.add(h.service.now),
+            );
+            final replanned = WalkingRoute(
+              provider: MapProvider.apple,
+              id: 'g75-replanned',
+              polyline: [gps.point(0, 22), gps.point(100, 22), gps.point(200)],
+              steps: [
+                RouteStep(
+                  instructions: '沿新路前進',
+                  polyline: [gps.point(0, 22), gps.point(100, 22)],
+                ),
+                RouteStep(
+                  instructions: '右轉',
+                  polyline: [gps.point(100, 22), gps.point(200)],
+                ),
+              ],
+              distance: 203,
+              duration: 190,
+            );
+            plan.complete(replanned);
+            await t.pumpAndSettle();
+            expect(h.nav.session?.route.id, 'g75-replanned');
+            expect(h.nav.hasDirection, isFalse);
+            expect(h.card, contains(english ? 'New route ready' : '新路線已準備好'));
+            await captureG15(
+              t,
+              'g75-replan-ready-${english ? "en" : "zh"}-$reader-$announce',
+            );
+            await h.fix(0, 22, 3);
+            await h.fix(0, 22, 3);
+            expect(h.nav.hasRouteMatch, isTrue);
+            expect(h.nav.hasDirection, isFalse);
+            await h.walk(1, 22, heading: 90);
+            expect(h.nav.hasDirection, isFalse);
+            await h.walk(2, 22, heading: 90);
+            expect(h.nav.hasDirection, isTrue);
+            expect(h.card, contains(english ? 'Continue along 新路' : '沿新路前進'));
+            expect(h.service.calculations, calls + 1);
+            await captureG15(
+              t,
+              'g75-replan-new-guidance-${english ? "en" : "zh"}-$reader-$announce',
+            );
+          } finally {
+            if (!plan.isCompleted) plan.complete(h.service.path);
+            await h.close();
+          }
+        },
+        variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      );
+    }
+  }
 
   for (final english in [false, true]) {
     for (final form in ['430', '430x2', '320', '320x2']) {

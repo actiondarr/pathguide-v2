@@ -315,6 +315,7 @@ class NativeNavigationServices
 class _OrdinaryAppleNavigationServices extends NativeNavigationServices
     implements
         NavigationRecoveryLocationService,
+        NavigationTokenizedAcquisition,
         NavigationCameraFacingService {
   _OrdinaryAppleNavigationServices(MethodChannel channel)
     : super._(MapProvider.apple, channel, false);

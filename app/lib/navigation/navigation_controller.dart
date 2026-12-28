@@ -277,6 +277,15 @@ class NavigationController extends ChangeNotifier {
           holdReason == NavigationHoldReason.firstMatch ||
           holdReason == NavigationHoldReason.unavailable);
   bool _authorized = false, _replanUsed = false, _streamEnded = false;
+  int _replanAttemptId = 0;
+  int get replanAttemptId => _replanAttemptId;
+
+  bool get recalculatingAfterMismatch =>
+      _replanUsed &&
+      (state == NavigationState.rerouting ||
+          state == NavigationState.locating ||
+          state == NavigationState.calculating);
+
   bool _manualRefreshUsed = false, _manualReplanCreditUsed = false;
   // While beginning a task, retain the reviewed route and one GPS
   // subscription. A planning observation may unblock route calculation;
@@ -1152,6 +1161,12 @@ class NavigationController extends ChangeNotifier {
       fix = current;
       state = NavigationState.calculating;
       message = '正在計算步行路線。';
+      // The old stop/replan receipt may have expired while the prior GPS
+      // owner stopped. Issue a current receipt for this actual calculation.
+      // The view deduplicates submitted wording within the same attempt.
+      if (replanOrigin != null) {
+        _say('定位持續未對上原路線，正在重新計算路線。');
+      }
       _changed();
       final candidates = await _candidateRoutes(
         current.coordinate,
@@ -1979,6 +1994,7 @@ class NavigationController extends ChangeNotifier {
       return;
     }
     _replanUsed = true;
+    _replanAttemptId++;
     _lastRecalculation = clock();
     _newGate(resetRecovery: false);
     final generation = ++_generation;
@@ -2126,9 +2142,22 @@ class NavigationController extends ChangeNotifier {
     _staleTimer = null;
     final subscription = _subscription;
     _subscription = null;
-    // Releasing hardware must not wait for an EventChannel cancellation ack.
+    // Detach the old listener first. Only a provider that guarantees
+    // synchronous detachment and native token-isolated cancellation may
+    // release an old cancellation acknowledgement asynchronously. Its real
+    // hardware stop and wake-lock release are still awaited. Unknown or
+    // shared-channel providers keep the strict original cancellation wait.
+    final cancellation = subscription?.cancel();
+    final tokenized = location is NavigationTokenizedAcquisition;
+    if (tokenized && cancellation != null) {
+      unawaited(
+        cancellation.catchError((Object _) {
+          // A late transport acknowledgement cannot revive this generation.
+        }),
+      );
+    }
     await Future.wait([
-      if (subscription != null) subscription.cancel(),
+      if (!tokenized && cancellation != null) cancellation,
       location.stop(),
       location.keepAwake(false),
     ]);

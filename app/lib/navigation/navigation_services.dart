@@ -39,6 +39,13 @@ abstract interface class NavigationRecoveryLocationService {
   Future<void> setRecoveryMode(bool enabled, {bool refresh = false});
 }
 
+/// Ordinary Apple stream ownership contract: cancel synchronously detaches
+/// the Dart consumer and event handler/owner. A late native cancellation is
+/// scoped to the old token and cannot stop or consume the next acquisition.
+/// Hardware stop and wake-lock release still require their separate awaits.
+/// Non-tokenized providers must not advertise this marker.
+abstract interface class NavigationTokenizedAcquisition {}
+
 /// Bounded optical rear-camera observation. Null or stream termination
 /// withdraws the sample. It is not a walking direction or a second camera.
 abstract interface class NavigationCameraFacingService {

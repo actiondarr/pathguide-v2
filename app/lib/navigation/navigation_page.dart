@@ -276,6 +276,8 @@ class _NavigationPageState extends State<NavigationPage>
   int _backendGeneration = 0;
   Place? _announcedTrip;
   String? _pendingStartSpeech;
+  ({int attempt, AppLanguage language})? _submittedReplanCause;
+
   String? _liveStartPrefix;
   int? _liveStartReceipt;
   bool Function()? _liveStartProof;
@@ -1509,7 +1511,12 @@ class _NavigationPageState extends State<NavigationPage>
             _submittedTurnIdentities.contains(automaticTurn.identity);
         // A cached speaker request cannot use the current permission to speak
         // words derived from an older position, step or mall catalogue.
-        if (!alreadySubmitted) {
+        final alreadySubmittedReplan =
+            checkingPosition &&
+            _nav.recalculatingAfterMismatch &&
+            _submittedReplanCause ==
+                (attempt: _nav.replanAttemptId, language: lang);
+        if (!alreadySubmitted && !alreadySubmittedReplan) {
           unawaited(
             _say(
               arrival ? _entrancePrompt() : translated,
@@ -1719,6 +1726,13 @@ class _NavigationPageState extends State<NavigationPage>
   }) async {
     if (!mounted || _blocked || !publicationCurrent()) return;
     final outputLanguage = widget.settings.language;
+    final replanCause =
+        _voiceOutput.owner == SpeechChannel.navigation &&
+            _nav.recalculatingAfterMismatch &&
+            text.contains(_statusMessage(_presentation))
+        ? (attempt: _nav.replanAttemptId, language: outputLanguage)
+        : null;
+
     final generation = _backendGeneration;
     final navigationCurrent = _voiceOutput.owner == SpeechChannel.navigation
         ? _navigationOutputCurrent
@@ -1750,6 +1764,7 @@ class _NavigationPageState extends State<NavigationPage>
     void submitted(bool voiceOver, String actualText) {
       didSubmit = true;
       onReceipt(true);
+      if (replanCause != null) _submittedReplanCause = replanCause;
       automaticTurn?.submitted();
       if (automaticTurn != null && automaticTurn.sent) {
         _submittedTurnIdentities.add(automaticTurn.identity);
@@ -1821,7 +1836,12 @@ class _NavigationPageState extends State<NavigationPage>
         }
       }
     } catch (error) {
-      if (error is TtsSubmissionRejected) onReceipt(false);
+      if (error is TtsSubmissionRejected) {
+        onReceipt(false);
+        if (replanCause != null && _submittedReplanCause == replanCause) {
+          _submittedReplanCause = null;
+        }
+      }
       if (automaticTurn != null &&
           identical(_pendingAutomaticTurn, automaticTurn)) {
         automaticTurn.end(_TurnOutputState.failed);
@@ -2058,6 +2078,12 @@ class _NavigationPageState extends State<NavigationPage>
     }
     if (view.phase == NavigationUserPhase.nearbyUnverified) {
       return _entrancePrompt();
+    }
+    if (_nav.recalculatingAfterMismatch) {
+      return _text(
+        '請停低。定位持續未對上原路線。正在重新計算路線。',
+        'Stop. GPS consistently does not match the old route. Recalculating.',
+      );
     }
     if (_nav.checkingReplannedRoute &&
         !_nav.recoveryTimedOut &&
