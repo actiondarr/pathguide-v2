@@ -513,7 +513,7 @@ class IndoorSafetyUi {
 }
 
 // Reuse the same encrypted-store, camera and submission fixtures across builds.
-final mallSafetyUiFixture = _IndoorUi.new;
+final mallSafetyUiFixture = IndoorSafetyUi.new;
 
 void main() {
   for (final expired in [false, true]) {
