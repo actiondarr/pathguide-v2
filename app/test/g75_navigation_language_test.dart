@@ -478,8 +478,9 @@ void main() {
                 } finally {
                   sem.dispose();
                 }
-                if (snapshot != null)
+                if (snapshot != null) {
                   await captureG15(t, 'g76-postturn-$evidenceTag-$snapshot');
+                }
               }
 
               final resumed = english ? 'New section confirmed' : '已確認新路段';
