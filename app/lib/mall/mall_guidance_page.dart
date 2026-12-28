@@ -587,6 +587,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   @override
   late final FlutterTtsSpeaker routeSpeaker;
   late MallCue _displayCue;
+  MallRecoveryStep _displayRecoveryStep = MallRecoveryStep.initial;
   late Timer _timer;
   bool _helpOpen = false;
   Future<bool>? _helpStop;
@@ -646,6 +647,10 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     };
     if (_autoSeeking) _initialLocator = MallInitialLocalizer(_saved.map);
     final doorViews = {
+      for (final edge in _saved.map.segments.values) ...[
+        edge.approachViewId,
+        ...edge.intermediateViewIds,
+      ],
       for (final anchor in {
         ..._saved.map.starts.keys,
         ..._saved.map.segments.keys,
@@ -1629,7 +1634,11 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     final next = _navigation.cue;
     if (next != _justEnteredWith) _justEnteredWith = null;
     if (next != _justLeftLiftWith) _justLeftLiftWith = null;
-    if (!mounted || (!force && next == _displayCue)) return;
+    final wait = _navigation.recoveryStepAt(_camera.now);
+    if (!mounted ||
+        (!force && next == _displayCue && wait == _displayRecoveryStep)) {
+      return;
+    }
     _feedback.context = {
       'state': next.kind.name,
       'camera': _diagnosticCameraState,
@@ -1640,7 +1649,10 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     ++_guideCueEpoch;
     final oldCue = _displayCue;
     final oldDirection = oldCue.direction;
-    setState(() => _displayCue = next);
+    setState(() {
+      _displayCue = next;
+      _displayRecoveryStep = wait;
+    });
     final withdrawn =
         (oldCue.kind == MallCueKind.arrived ||
             oldCue.kind == MallCueKind.following ||
@@ -1708,6 +1720,29 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   // action first, so an entrance announcement or landmark name cannot push a
   // stop or turn below the fold. These are presentation-only projections of
   // the same current cue; they cannot grant or extend a navigation lease.
+  String? _recoveryAdvice(MallCue cue) {
+    if (cue.kind != MallCueKind.lost &&
+        cue.kind != MallCueKind.seeking &&
+        cue.hold != MallHoldReason.rechecking) {
+      return null;
+    }
+    return switch (_displayRecoveryStep) {
+      MallRecoveryStep.initial => null,
+      MallRecoveryStep.clearCamera => t(
+        '請停低。保持鏡頭向前，確認鏡頭冇遮擋。',
+        'Stop. Keep the camera facing forward and uncover the lens.',
+      ),
+      MallRecoveryStep.retry => t(
+        '請停低。未能確認位置，可以按「重新確認位置」。',
+        'Stop. Position unconfirmed. You can tap “Recheck my location”.',
+      ),
+      MallRecoveryStep.askCompanion => t(
+        '請停低。暫時未能恢復導航，請同行者協助。',
+        'Stop. Guidance could not resume. Ask a companion for help.',
+      ),
+    };
+  }
+
   String? _compactPrimary(MallCue cue) {
     if (_invalidRoute) {
       return _shareStop != null
@@ -1737,6 +1772,20 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     }
     if (_stationaryScene) {
       return t('方向已停。請保持原位。', 'Directions paused. Stay still.');
+    }
+    if (_recoveryAdvice(cue) != null) {
+      return switch (_displayRecoveryStep) {
+        MallRecoveryStep.clearCamera => t(
+          '請停低。檢查鏡頭。',
+          'Stop. Check the camera.',
+        ),
+        MallRecoveryStep.retry => t('請停低。重新確認位置。', 'Stop. Recheck position.'),
+        MallRecoveryStep.askCompanion => t(
+          '請停低。請同行者協助。',
+          'Stop. Ask for help.',
+        ),
+        MallRecoveryStep.initial => null,
+      };
     }
     if (cue.hold == MallHoldReason.rechecking) {
       return t('請停低。保持鏡頭向前。', 'Stop. Face the camera forward.');
@@ -1824,6 +1873,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       return guideSceneHoldMessage(settings.language == AppLanguage.english);
     }
     final point = cue.landmark;
+    if (_recoveryAdvice(cue) case final advice?) return advice;
     if (cue.hold == MallHoldReason.rechecking) {
       return t(
         '方向提示已暫停。請企定，保持鏡頭向前，等候重新辨認。',

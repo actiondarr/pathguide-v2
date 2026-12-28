@@ -931,6 +931,10 @@ void main() {
             await h.frame(1);
             expect(entered, 0);
             await h.frame(1);
+            expect(entered, 0, reason: 'Two unsigned images cannot clear a known floor conflict.');
+            await h.frame(1, words: ['G/F']);
+            expect(entered, 0, reason: 'A floor sign alone is not a position and facing pair.');
+            await h.frame(1);
             expect(entered, 1);
             expect(
               h.fullStatus,

@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/l10n/app_language.dart';
 import 'package:pathguide/mall/mall_guidance_page.dart';
+import 'package:pathguide/mall/mall_camera.dart';
 import 'package:pathguide/mall/mall_map.dart';
 import 'package:pathguide/mall/mall_page.dart';
 import 'package:pathguide/mall/mall_recording.dart';
@@ -251,6 +252,7 @@ class _ActualIndoorHost {
   Future<void> openLinked(
     VoidCallback onVerified, {
     bool realLayout = false,
+    MallCamera? camera,
   }) async {
     final theme = await g15CaptureTheme(t, measureRealLayout: realLayout);
     t.view.physicalSize = compact ? const Size(320, 568) : const Size(430, 932);
@@ -271,6 +273,7 @@ class _ActualIndoorHost {
           startId: f.start.id,
           shopId: chosenShop.id,
           onEntranceVerified: onVerified,
+          sharedCamera: camera,
           previewBuilder: (_) => Image.memory(grid, fit: BoxFit.cover),
         ),
       ),
@@ -461,7 +464,87 @@ class _ActualIndoorHost {
   }
 }
 
+class _ShiftClockCamera extends MallCamera {
+  Duration advance = Duration.zero;
+  @override
+  Duration get now => super.now + advance;
+}
+
 void main() {
+  for (final enCompact in [false, true]) {
+    testWidgets(
+      'G76 real linked page: a stationary listener gets bounded help, repeat and a working retry enCompact=$enCompact',
+      (t) async {
+        final h = _ActualIndoorHost(t, english: enCompact, compact: enCompact);
+        await h.setup(linked: true);
+        final cam = _ShiftClockCamera();
+        var entered = 0;
+        try {
+          await h.openLinked(() => entered++, camera: cam, realLayout: true);
+          await h.frame(1);
+          await h.frame(1);
+          expect(entered, 1);
+          await h.frame(2, stationary: false, steps: 3);
+          await h.frame(3, steps: 6);
+          await h.frame(5, stationary: false, steps: 9);
+          await h.frame(5, steps: 9, words: ['L9']);
+          expect(h.fullStatus, contains(h.label('請停低', 'Stop')));
+          final cameraStarts = h.leases;
+          final readings = <String>[];
+          h.native.messenger.setMockDecodedMessageHandler(
+            SystemChannels.accessibility,
+            (event) async {
+              if (event is Map && event['type'] == 'announce') {
+                readings.add(event['data']['message'] as String);
+              }
+              return null;
+            },
+          );
+          addTearDown(
+            () => h.native.messenger.setMockDecodedMessageHandler(
+              SystemChannels.accessibility,
+              null,
+            ),
+          );
+          for (final point in [
+            (8, h.label('鏡頭冇遮擋', 'uncover the lens')),
+            (16, h.label('重新確認位置', 'Recheck my location')),
+            (31, h.label('請同行者協助', 'Ask a companion')),
+          ]) {
+            cam.advance = Duration(seconds: point.$1);
+            await t.pump(const Duration(milliseconds: 841));
+            await t.pump();
+            expect(h.fullStatus, contains(point.$2));
+            expect(h.directional, isFalse);
+            await h.requirePrimaryVisible(h.label('停低', 'Stop'));
+            await h.captureGuide('g76-recovery-still-${point.$1}-$enCompact');
+            readings.clear();
+            await h.tapRound(h.label('重聽目前狀態', 'Repeat current status'));
+            for (var n = 0; n < 100 && readings.isEmpty; n++) {
+              await t.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 4)),
+              );
+              await t.pump(const Duration(milliseconds: 15));
+            }
+            expect(readings.last, contains(point.$2));
+            expect(readings.last, isNot(contains('繼續行')));
+          }
+          expect(
+            h.leases,
+            cameraStarts,
+            reason: 'Waiting never restarts the camera.',
+          );
+          await h.tapRound(h.label('重新確認位置', 'Recheck my location'));
+          await t.pump(const Duration(milliseconds: 801));
+          expect(h.directional, isFalse);
+          expect(h.fullStatus, isNot(contains('喺呢度右轉')));
+        } finally {
+          await h.close();
+        }
+      },
+      variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+    );
+  }
   for (final ref in [5, 3]) {
     testWidgets('probe $ref', (t) async {
       final h = _ActualIndoorHost(t, english: false, compact: false);
@@ -515,6 +598,45 @@ void main() {
         expect(readings.last, isNot(contains('繼續行')));
         expect(readings.last, isNot(contains('右轉')));
         await h.captureGuide('g76-independent-stop-$ref');
+        // Exercise the actual fallback speech channel, not just the screen
+        // reader mock. Only the stop can be published after the handover.
+        final spoken = <String>[];
+        const channel = MethodChannel('flutter_tts');
+        h.native.messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'getLanguages') return ['zh-HK', 'en-US'];
+          if (call.method == 'speak') {
+            spoken.add(call.arguments as String);
+            scheduleMicrotask(
+              () => h.native.messenger.handlePlatformMessage(
+                channel.name,
+                const StandardMethodCodec().encodeMethodCall(
+                  const MethodCall('speak.onComplete'),
+                ),
+                (_) {},
+              ),
+            );
+          }
+          return 1;
+        });
+        addTearDown(
+          () => h.native.messenger.setMockMethodCallHandler(channel, null),
+        );
+        t.platformDispatcher.accessibilityFeaturesTestValue =
+            const FakeAccessibilityFeatures(accessibleNavigation: false);
+        await t.pump();
+        await h.tapRound('重聽目前狀態');
+        for (var i = 0; i < 100 && spoken.isEmpty; i++) {
+          await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)),
+          );
+          await t.pump(const Duration(milliseconds: 10));
+        }
+        expect(spoken, isNotEmpty);
+        expect(spoken.last, contains('請停低'));
+        expect(
+          spoken.any((s) => s.contains('右轉') || s.contains('繼續行')),
+          isFalse,
+        );
       } finally {
         await h.close();
       }

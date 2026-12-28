@@ -25,6 +25,17 @@ enum MallCueKind {
   ended,
 }
 
+// These change only the explanation. They never authorize a position or action.
+enum MallRecoveryStep { initial, clearCamera, retry, askCompanion }
+
+enum MallRecoveryCandidate {
+  lastAnchor,
+  currentPassage,
+  nextAnchor,
+  adjacent,
+  sameFloor,
+}
+
 enum MallHoldReason {
   floorConflict,
   similarViews,
@@ -123,6 +134,27 @@ class MallNavigation {
   // recheck must not erase a known floor conflict or a confirmed departure.
   bool _needsFloorSign = false;
   String? _departedAnchor;
+  ({String anchor, String edge, String view, int? mid, int steps, Duration at})?
+  _recentPassage;
+  MallObservation? _passageWitness;
+  MallRecoveryCandidate? _seenRecoveryCandidate;
+  MallRecoveryCandidate? get recoveryCandidate => _seenRecoveryCandidate;
+  Duration _observedNow = Duration.zero;
+  Duration? _waitingSince;
+  MallRecoveryStep recoveryStepAt(Duration now) {
+    final since = _waitingSince;
+    if (since == null || now < since) return MallRecoveryStep.initial;
+    final waited = now - since;
+    if (waited >= const Duration(seconds: 30)) {
+      return MallRecoveryStep.askCompanion;
+    }
+    if (waited >= const Duration(seconds: 15)) return MallRecoveryStep.retry;
+    if (waited >= const Duration(seconds: 7)) {
+      return MallRecoveryStep.clearCamera;
+    }
+    return MallRecoveryStep.initial;
+  }
+
   bool _revisiting = false;
   ({Duration time, int? steps})? _revisitIncoming;
   String? _pendingShopId;
@@ -305,6 +337,17 @@ class MallNavigation {
         hold == null) {
       hold = MallHoldReason.rechecking;
     }
+    final needsHelp =
+        _incomingId != null &&
+        (kind == MallCueKind.lost ||
+            kind == MallCueKind.seeking ||
+            (kind == MallCueKind.checking &&
+                hold == MallHoldReason.rechecking));
+    if (needsHelp) {
+      _waitingSince ??= _observedNow;
+    } else {
+      _waitingSince = null;
+    }
     _cue = (
       kind: kind,
       hold: hold,
@@ -316,6 +359,7 @@ class MallNavigation {
 
   void tick(Duration now) {
     if (_ended) return;
+    if (now > _observedNow) _observedNow = now;
     if (cue.hold == MallHoldReason.verifiedOtherFloor &&
         !committedCueCurrentAt(cue, now)) {
       _otherFloorFirstAt = null;
@@ -435,6 +479,27 @@ class MallNavigation {
     if (_activeLift case final ride?) {
       _observeExit(ride, frame, now);
       return;
+    }
+    if (_requiresAnchor && _incomingId != null) {
+      _seenRecoveryCandidate = _classifyRecovery(globalMatch, ambiguous);
+      if (_resumeObservedPassage(frame, globalMatch, ambiguous, now)) return;
+      // A returned fork again needs proof of incoming direction, even if
+      // the first sighting followed a contradictory sign or blank frame.
+      if (_departedAnchor == _incomingId &&
+          globalMatch == _map.anchorView(_incomingId!) &&
+          !_revisiting &&
+          _confirmedLanding == null &&
+          _pendingShopId == null) {
+        _revisiting = true;
+        _stationaryRecheck = true;
+        _set(
+          MallCueKind.lost,
+          landmark: lastConfirmed?.name,
+          hold: _needsFloorSign
+              ? MallHoldReason.floorConflict
+              : MallHoldReason.revisitedAnchor,
+        );
+      }
     }
     if (requiresStationaryAnchor) {
       _observeStationaryAnchor(frame, globalMatch, ambiguous);
@@ -809,6 +874,14 @@ class MallNavigation {
         MallFloorEvidence.conflicts(_map, floor, frame.text)) {
       return;
     }
+    if (_needsFloorSign &&
+        (prior == null ||
+            !MallFloorEvidence.reads(_map.floors[floor]!.label, prior.text))) {
+      if (MallFloorEvidence.reads(_map.floors[floor]!.label, frame.text)) {
+        _stationaryCandidate = frame;
+      }
+      return;
+    }
     _stationaryCandidate = frame;
     if (prior == null ||
         frame.capturedAt - prior.capturedAt > maximumFrameAge ||
@@ -817,16 +890,11 @@ class MallNavigation {
       return;
     }
 
-    if (_needsFloorSign &&
-        ![frame, prior].any(
-          (w) => MallFloorEvidence.reads(_map.floors[floor]!.label, w.text),
-        )) {
-      return;
-    }
     // Keep the original linked-entrance gate when recovering the first pose.
-    if (verifyEntrance &&
-        _incomingId == null &&
-        !_map.gates.containsKey(startId)) {
+    if (_incomingId == null &&
+        (verifyEntrance || isOutward) &&
+        ((verifyEntrance && !_map.gates.containsKey(startId)) ||
+            _itinerary(anchor) == null)) {
       return;
     }
     if (_pendingShopId case final target?) {
@@ -882,7 +950,7 @@ class MallNavigation {
     if (!_motionSince(prior?.steps ?? _anchorSteps, frame.walkingSteps)) {
       return;
     }
-    if (_map.segments.containsKey(anchor)) _departedAnchor = anchor;
+    if (_isDepartureSensitive(anchor)) _departedAnchor = anchor;
     _midProgress = (
       edge: mid.edge,
       index: mid.index,
@@ -893,6 +961,12 @@ class MallNavigation {
     // or permission to arrive; the original approach/end sequence is required.
     _lastSeenAt = frame.capturedAt;
     _followingStationarySample = null;
+    _rememberPassage(
+      edge,
+      edge.intermediateViewIds[mid.index],
+      mid.index,
+      frame,
+    );
     _set(MallCueKind.following);
   }
 
@@ -912,9 +986,126 @@ class MallNavigation {
     return true;
   }
 
-  bool _eligible(MallSegment edge, String anchor) => _requiresAnchor
-      ? _incomingId != null
-      : _map.turn(anchor, edge.id) != null;
+  // The entire map was compared first, including ALL competing floors. The
+  // ranking only explains which kind of candidate is in view; it never
+  // discards a competing match, guesses incoming direction or permits a fix.
+  MallRecoveryCandidate? _classifyRecovery(String? view, bool ambiguous) {
+    final anchor = _incomingId;
+    if (view == null || ambiguous || anchor == null) return null;
+    if (view == _map.anchorView(anchor)) {
+      return MallRecoveryCandidate.lastAnchor;
+    }
+    final next = _plan?.firstOrNull;
+    if (next != null) {
+      if (view == next.approachViewId ||
+          next.intermediateViewIds.contains(view)) {
+        return MallRecoveryCandidate.currentPassage;
+      }
+      if (view == next.endViewId) return MallRecoveryCandidate.nextAnchor;
+    }
+    if (_map
+        .outgoing(anchor)
+        .any((edge) => edge.orderedViewIds.contains(view))) {
+      return MallRecoveryCandidate.adjacent;
+    }
+    final floor = _map.anchorNode(anchor)?.floorId;
+    return floor != null && _map.localizationViews(floor).contains(view)
+        ? MallRecoveryCandidate.sameFloor
+        : null;
+  }
+
+  // A short occlusion can interrupt an already confirmed walk. Only the
+  // SAME planned passage, SAME step count and its actual recorded facing
+  // are recoverable in-place. The preceding walk must still be in its
+  // original 5-second validity; elapsed time never substitutes for steps.
+  bool _resumeObservedPassage(
+    MallObservation frame,
+    String? view,
+    bool ambiguous,
+    Duration now,
+  ) {
+    final r = _recentPassage, prior = _passageWitness;
+    _passageWitness = null;
+    if (r == null ||
+        _stationaryRecheck ||
+        _pendingShopId != null ||
+        _confirmedLanding != null ||
+        _riding != null ||
+        _needsFloorSign ||
+        _revisiting ||
+        r.anchor != _incomingId ||
+        r.edge != _plan?.firstOrNull?.id ||
+        _map.turn(r.anchor, r.edge) == null ||
+        _map.segments[r.edge]?.blocked != false ||
+        now < r.at ||
+        now - r.at > positionValidity ||
+        ambiguous ||
+        view != r.view ||
+        frame.walkingSteps != r.steps ||
+        !_validDoorFrame(r.view, frame)) {
+      return false;
+    }
+    _passageWitness = frame;
+    if (prior == null ||
+        now - prior.capturedAt > maximumFrameAge ||
+        prior.stationarySample! >= frame.stationarySample!) {
+      return true;
+    }
+    final edge = _map.segments[r.edge]!;
+    _requiresAnchor = false;
+    _anchorCandidateAt = null;
+    _lastSeenAt = frame.capturedAt;
+    _lastMatchedView = view;
+    _followingStationarySample = frame.stationarySample;
+    if (r.mid case final i?) {
+      _midProgress = (
+        edge: r.edge,
+        index: i,
+        steps: r.steps,
+        time: frame.capturedAt,
+      );
+    } else {
+      _approach = (
+        edge: edge,
+        time: frame.capturedAt,
+        steps: r.steps,
+        fromSigns: false,
+      );
+    }
+    _rememberPassage(edge, r.view, r.mid, frame);
+    _set(MallCueKind.following);
+    return true;
+  }
+
+  bool _isDepartureSensitive(String? anchor) =>
+      anchor != null &&
+      (_map.segments.containsKey(anchor) ||
+          _map.outgoing(anchor, includeBlocked: true).length > 1);
+
+  void _rememberPassage(
+    MallSegment edge,
+    String view,
+    int? mid,
+    MallObservation frame,
+  ) {
+    final anchor = _incomingId, steps = frame.walkingSteps;
+    if (anchor == null || steps == null) return;
+    _recentPassage = (
+      anchor: anchor,
+      edge: edge.id,
+      view: view,
+      mid: mid,
+      steps: steps,
+      at: frame.capturedAt,
+    );
+  }
+
+  // A successful visual match in the wider same-floor search is not the
+  // missing incoming edge of a junction. Recover only by a legal recorded
+  // transition from the last anchor. No skipping an unconfirmed turn.
+  bool _eligible(MallSegment edge, String anchor) =>
+      (!_requiresAnchor || _incomingId != null) &&
+      _map.turn(anchor, edge.id) != null;
 
   void _losePosition({bool keepCue = false}) {
     _requireNewAnchor();
@@ -998,6 +1189,8 @@ class MallNavigation {
     if (_confirmedLanding?.exitId != anchor) _confirmedLanding = null;
     _needsFloorSign = false;
     _departedAnchor = null;
+    _recentPassage = null;
+    _seenRecoveryCandidate = null;
     _revisiting = false;
     _revisitIncoming = null;
     _incomingId = anchor;
@@ -1112,7 +1305,7 @@ class MallNavigation {
     final direction = upcoming == null ? null : _map.turn(edge.id, upcoming.id);
     if (moved) {
       _lastSeenAt = frame.capturedAt;
-      if (_map.segments.containsKey(_incomingId)) _departedAnchor = _incomingId;
+      if (_isDepartureSensitive(_incomingId)) _departedAnchor = _incomingId;
     }
     if (approachesPlanned &&
         moved &&
@@ -1124,6 +1317,7 @@ class MallNavigation {
         direction: direction,
       );
     } else if (approachesPlanned && moved) {
+      _rememberPassage(edge, edge.approachViewId, null, frame);
       _followingStationarySample = null;
       _set(MallCueKind.following);
     } else if (cue.kind != MallCueKind.unmapped) {
@@ -1219,6 +1413,8 @@ class MallNavigation {
   }
 
   void cameraPaused() {
+    _recentPassage = null;
+    _waitingSince = null;
     _requireNewAnchor();
     _set(MallCueKind.cameraPaused, landmark: lastConfirmed?.name);
   }
@@ -1275,6 +1471,8 @@ class MallNavigation {
     Duration? now, {
     MallCueKind cue = MallCueKind.seeking,
   }) {
+    _recentPassage = null;
+    _waitingSince = null;
     _evidenceAfter = now ?? _lastFrameAt;
     _stationaryRecheck = true;
     _requireNewAnchor();
@@ -1315,6 +1513,15 @@ class MallNavigation {
   }
 
   void seekPosition({bool restartCamera = false, Duration? now}) {
+    _recentPassage = null;
+    _waitingSince = null;
+    if (_revisiting && _map.starts.containsKey(_incomingId)) {
+      // If this junction is itself a recorded starting pose, an explicit
+      // recheck may use that pose as a NEW start, never an inferred turn.
+      _revisiting = false;
+      _departedAnchor = null;
+      _stationaryRecheck = true;
+    }
     _requireNewAnchor();
     _evidenceAfter = now ?? _lastFrameAt;
     _seekingSince = now;
@@ -1338,6 +1545,7 @@ class MallNavigation {
     _otherLanding = null;
     _otherFloorFirstAt = null;
     _revisitIncoming = null;
+    _passageWitness = null;
     _liftWaitAt = null;
     _liftWaitSteps = null;
     _entryCandidate = null;
