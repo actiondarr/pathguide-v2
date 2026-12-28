@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -67,84 +68,130 @@ void main() {
               : const Size(430, 932);
           final changes = StreamController<void>.broadcast();
           addTearDown(changes.close);
-          var trials = 0;
-          Future<void> mount(bool draft) async {
-            await t.pumpWidget(
-              MaterialApp(
-                theme: style,
-                builder: (c, child) => MediaQuery(
-                  data: MediaQuery.of(c)
-                      .copyWith(textScaler: TextScaler.linear(large ? 2 : 1)),
-                  child: child!,
+          final semantics = t.ensureSemantics();
+          try {
+            var trials = 0;
+            Future<void> mount(bool draft) async {
+              await t.pumpWidget(
+                MaterialApp(
+                  theme: style,
+                  builder: (c, child) => MediaQuery(
+                    data: MediaQuery.of(c)
+                        .copyWith(textScaler: TextScaler.linear(large ? 2 : 1)),
+                    child: child!,
+                  ),
+                  home: MallTopologyPage(
+                    key: ValueKey(draft),
+                    map: m,
+                    settings: settings,
+                    unsaved: draft,
+                    verifiedViewIds: m.viewOwners.keys.toSet(),
+                    snapshotInvalidated: changes.stream,
+                    onTrial: () async => trials++,
+                  ),
                 ),
-                home: MallTopologyPage(
-                  key: ValueKey(draft),
-                  map: m,
-                  settings: settings,
-                  unsaved: draft,
-                  verifiedViewIds: m.viewOwners.keys.toSet(),
-                  snapshotInvalidated: changes.stream,
-                  onTrial: () async => trials++,
-                ),
-              ),
-            );
-            await t.pumpAndSettle();
-            final panel = find.byKey(const ValueKey('mall-health-review'));
-            final heading = find.text(en ? 'Recording health check' : '路網健康檢查');
-            await t.ensureVisible(heading);
-            await t.pumpAndSettle();
-            expect(heading.hitTestable(), findsOneWidget);
-            await t.tap(heading);
-            await t.pumpAndSettle();
-            expect(panel, findsOneWidget);
-          }
+              );
+              await t.pumpAndSettle();
+              final panel = find.byKey(const ValueKey('mall-health-review'));
+              final heading = find.text(
+                en ? 'Recording health check' : '路網健康檢查',
+              );
+              final back = find.byKey(
+                const ValueKey('mall-topology-return-review'),
+              );
+              Rect? fixedBack;
+              if (draft) {
+                expect(back.hitTestable(), findsOneWidget);
+                fixedBack = t.getRect(back);
+                expect(fixedBack.height, greaterThanOrEqualTo(48));
+                expect(
+                  t
+                      .getSemantics(back)
+                      .getSemanticsData()
+                      .hasAction(ui.SemanticsAction.tap),
+                  isTrue,
+                );
+              }
+              // G76 adds a summary before the old detailed health panel. A
+              // compact list builds distant children only after actual scrolling.
+              // Keep the original expanded health, field and invalidation checks.
+              if (heading.hitTestable().evaluate().isEmpty) {
+                final list = find.byType(Scrollable).first;
+                final position = t.state<ScrollableState>(list).position;
+                final before = position.pixels;
+                await t.scrollUntilVisible(heading, 160, scrollable: list);
+                await t.pumpAndSettle();
+                expect(position.pixels, greaterThan(before));
+                debugPrint(
+                  'G76_HEALTH_SCROLL $suffix draft=$draft offset=$before->${position.pixels}',
+                );
+              }
+              expect(heading.hitTestable(), findsOneWidget);
+              await t.tap(heading);
+              await t.pumpAndSettle();
+              expect(panel, findsOneWidget);
+              if (draft) {
+                expect(back.hitTestable(), findsOneWidget);
+                expect(t.getRect(back), fixedBack);
+                expect(
+                  t
+                      .getSemantics(back)
+                      .getSemanticsData()
+                      .hasAction(ui.SemanticsAction.tap),
+                  isTrue,
+                );
+              }
+            }
 
-          Finder label(String zh, String english) =>
-              find.textContaining(en ? english : zh);
-          await mount(true);
-          expect(
-            label('草稿：本次修改未正式儲存', 'Draft: these changes are not published'),
-            findsOneWidget,
-          );
-          expect(
-            label('已試行：未有實地試行證據', 'Field walk: no field-walk evidence'),
-            findsOneWidget,
-          );
-          expect(label('試行已錄路線', 'Walk-test a recorded route'), findsNothing);
-          expect(trials, 0);
-          await captureG15(t, 'g75-health-draft-$suffix');
-          await mount(false);
-          expect(
-            label('已錄製：呢個版本已儲存', 'Recorded: this version is saved'),
-            findsOneWidget,
-          );
-          expect(
-            label('已試行：未有實地試行證據', 'Field walk: no field-walk evidence'),
-            findsOneWidget,
-          );
-          expect(label('已核對去程：', 'Outbound data checked:'), findsOneWidget);
-          expect(label('已核對回程：', 'Return data checked:'), findsOneWidget);
-          expect(trials, 0);
-          final trial = label('試行已錄路線', 'Walk-test a recorded route');
-          await t.ensureVisible(trial);
-          await t.pumpAndSettle();
-          expect(trial.hitTestable(), findsOneWidget);
-          await captureG15(t, 'g75-health-trial-$suffix');
-          await t.tap(trial);
-          await t.pumpAndSettle();
-          expect(trials, 1);
-          expect(
-            label('已試行：未有實地試行證據', 'Field walk: no field-walk evidence'),
-            findsOneWidget,
-          );
-          changes.add(null);
-          await t.pumpAndSettle();
-          expect(
-            find.byKey(const ValueKey('mall-health-review')),
-            findsNothing,
-          );
-          expect(trial, findsNothing);
-          expect(t.takeException(), isNull);
+            Finder label(String zh, String english) =>
+                find.textContaining(en ? english : zh);
+            await mount(true);
+            expect(
+              label('草稿：本次修改未正式儲存', 'Draft: these changes are not published'),
+              findsOneWidget,
+            );
+            expect(
+              label('已試行：未有實地試行證據', 'Field walk: no field-walk evidence'),
+              findsOneWidget,
+            );
+            expect(label('試行已錄路線', 'Walk-test a recorded route'), findsNothing);
+            expect(trials, 0);
+            await captureG15(t, 'g75-health-draft-$suffix');
+            await mount(false);
+            expect(
+              label('已錄製：呢個版本已儲存', 'Recorded: this version is saved'),
+              findsOneWidget,
+            );
+            expect(
+              label('已試行：未有實地試行證據', 'Field walk: no field-walk evidence'),
+              findsOneWidget,
+            );
+            expect(label('已核對去程：', 'Outbound data checked:'), findsOneWidget);
+            expect(label('已核對回程：', 'Return data checked:'), findsOneWidget);
+            expect(trials, 0);
+            final trial = label('試行已錄路線', 'Walk-test a recorded route');
+            await t.ensureVisible(trial);
+            await t.pumpAndSettle();
+            expect(trial.hitTestable(), findsOneWidget);
+            await captureG15(t, 'g75-health-trial-$suffix');
+            await t.tap(trial);
+            await t.pumpAndSettle();
+            expect(trials, 1);
+            expect(
+              label('已試行：未有實地試行證據', 'Field walk: no field-walk evidence'),
+              findsOneWidget,
+            );
+            changes.add(null);
+            await t.pumpAndSettle();
+            expect(
+              find.byKey(const ValueKey('mall-health-review')),
+              findsNothing,
+            );
+            expect(trial, findsNothing);
+            expect(t.takeException(), isNull);
+          } finally {
+            semantics.dispose();
+          }
         },
       );
 
