@@ -310,6 +310,98 @@ class _Harness {
 }
 
 void main() {
+  for (final english in [false, true]) {
+    for (final reader in [false, true]) {
+      testWidgets(
+        'G76 true corner at exact zero: no premature turn, current now cue, single output en=$english reader=$reader',
+        (t) async {
+          final h = _Harness(t, _RouteService(_realLeft()), (
+            english: english,
+            compact: false,
+            large: false,
+            reader: reader,
+            announce: true,
+          ));
+          final out = reader ? h.ax : h.words;
+          final nowText = english ? 'Turn left here' : '喺呢度左轉';
+          final road = '測試路';
+          final beforeText = english ? 'In about' : '米後';
+          try {
+            await h.open(methodChannelVoice: true, measureRealLayout: true);
+            await h.fix(0);
+            await h.fix(0);
+            for (var x = 1; x <= 99; x++) {
+              await h.walk(x.toDouble(), 0, heading: 90);
+            }
+            expect(h.nav.hasDirection, isTrue);
+            expect(h.nav.progress!.nextDistance, greaterThan(0));
+            expect(h.card, contains(beforeText));
+            expect(h.card, isNot(contains(nowText)));
+            expect(out.where((w) => w.contains(nowText)), isEmpty);
+            // A genuinely positive sub-metre match may previously display
+            // rounded 0m, but it remains an approach, never a now command.
+            await h.walk(99.8, 0, heading: 90);
+            expect(h.nav.hasDirection, isTrue);
+            expect(h.nav.progress!.nextDistance, greaterThan(0));
+            expect(h.card, contains(beforeText));
+            expect(h.card, isNot(contains(nowText)));
+            expect(out.where((w) => w.contains(nowText)), isEmpty);
+            // At the exact recorded physical corner the previous route step
+            // remains the existing confirmed current turn. There is no
+            // additional journey progress or inferred course.
+            await h.walk(100, 0, heading: 90);
+            final d = h.nav.progress!.nextDistance;
+            debugPrint(
+              'G76 exact corner d=$d hasDirection=${h.nav.hasDirection} current=${h.card} actual=$out',
+            );
+            expect(h.nav.hasDirection, isTrue);
+            expect(d, 0.0);
+            expect(h.card, contains(nowText));
+            expect(h.card, contains(road));
+            expect(
+              out.where((w) => w.contains(nowText)),
+              hasLength(1),
+              reason: 'Not only the display: real output must announce the newly authorized current turn.',
+            );
+            expect(out.last, contains(road));
+            final before = out.where((w) => w.contains(nowText)).length;
+            for (var n = 0; n < 3; n++) {
+              await t.pump(const Duration(milliseconds: 100));
+            }
+            expect(out.where((w) => w.contains(nowText)), hasLength(before));
+            // User asks to repeat. It must reread the current zero-distance
+            // instruction, with the same live proof. Not the earlier preview.
+            await h.t.tap(
+              find.byTooltip(english ? 'Repeat next instruction' : '重聽下一步'),
+            );
+            await t.pumpAndSettle();
+            expect(
+              out.where((w) => w.contains(nowText)),
+              hasLength(before + 1),
+            );
+            // Keep the original safety rule: expired direction cannot be
+            // spoken again or shown merely because the last fix was at zero.
+            h.service.now += const Duration(seconds: 11);
+            await t.pump(const Duration(seconds: 11));
+            await t.pumpAndSettle();
+            expect(h.nav.hasDirection, isFalse);
+            expect(h.card, isNot(contains(nowText)));
+            expect(
+              out.where((w) => w.contains(nowText)),
+              hasLength(before + 1),
+            );
+            expect(
+              reader ? h.words : h.ax,
+              reader ? isEmpty : containsAll(h.previewAnnouncements),
+            );
+          } finally {
+            await h.close();
+          }
+        },
+        variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      );
+    }
+  }
   test('G75 only complete known map clauses are localized; unknown source retains every word', () {
     const en = AppLanguage.english, zh = AppLanguage.chinese;
     for (final (raw, formatted) in [

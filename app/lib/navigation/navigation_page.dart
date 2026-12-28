@@ -99,6 +99,7 @@ typedef _TurnIdentity = ({
   int step,
   int? run,
   bool near,
+  bool atTurn,
   AppLanguage language,
 });
 
@@ -1631,6 +1632,7 @@ class _NavigationPageState extends State<NavigationPage>
         id.step != progress.stepIndex ||
         id.run != progress.confirmedRun ||
         id.language != widget.settings.language ||
+        id.atTurn != (progress.nextDistance == 0) ||
         (!id.near && progress.nextDistance <= _nav.rules.nearNotice)) {
       _retryableTurn = null;
     }
@@ -1647,6 +1649,7 @@ class _NavigationPageState extends State<NavigationPage>
         progress == null ||
         (progress.nextDistance <= _nav.rules.nearNotice) !=
             retry.prior.identity.near ||
+        (progress.nextDistance == 0) != retry.prior.identity.atTurn ||
         progress.turnPromptFor(cue.language) != cue.displayed ||
         !_voiceOutput.canSpeakNavigation(NavigationSpeechPriority.maneuver) ||
         (retry.failedFix != null && !_hasNewTurnFix(retry.failedFix!))) {
@@ -2331,6 +2334,7 @@ class _NavigationPageState extends State<NavigationPage>
       step: original.step,
       run: _nav.progress!.confirmedRun,
       near: near,
+      atTurn: _nav.progress!.nextDistance == 0,
       language: original.language,
     );
     return _AutomaticTurnOutput(
@@ -2345,6 +2349,7 @@ class _NavigationPageState extends State<NavigationPage>
             progress.confirmedRun != identity.run ||
             cue.language != original.language ||
             (progress.nextDistance <= _nav.rules.nearNotice) != near ||
+            (progress.nextDistance == 0) != identity.atTurn ||
             progress.turnPromptFor(cue.language) != cue.displayed) {
           return null;
         }

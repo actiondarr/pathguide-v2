@@ -60,10 +60,31 @@ String navigationAccuracyText(int metres, AppLanguage language) =>
 String navigationTurnText(
   int metres,
   String instruction,
-  AppLanguage language,
-) => language == AppLanguage.chinese
-    ? '約 $metres 米後，$instruction'
-    : 'In about $metres metres, ${appText(instruction, language)}';
+  AppLanguage language, {
+  bool atManeuver = false,
+}) {
+  // Only the caller with a current, verified maneuver at the exact route
+  // corner may request this wording. A rounded zero or a preview is not
+  // evidence. The provider instruction and road/landmark remain intact.
+  if (atManeuver && metres == 0) {
+    if (language == AppLanguage.chinese) {
+      return RegExp(r'^(左轉|右轉|轉左|轉右)').hasMatch(instruction)
+          ? '喺呢度$instruction'
+          : '喺呢度，$instruction';
+    }
+    final localized = appText(instruction, language);
+    final recognized = RegExp(
+      r'^(Turn (?:left|right))(.*)$',
+      caseSensitive: false,
+    ).firstMatch(localized);
+    return recognized == null
+        ? 'Here, $localized'
+        : '${recognized[1]} here${recognized[2]}';
+  }
+  return language == AppLanguage.chinese
+      ? '約 $metres 米後，$instruction'
+      : 'In about $metres metres, ${appText(instruction, language)}';
+}
 
 String navigationEstimateText(
   int distance,

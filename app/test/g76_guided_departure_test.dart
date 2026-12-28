@@ -28,7 +28,7 @@ void main() {
     for (final english in [false, true]) {
       for (final reader in [false, true]) {
         final run =
-            '${english ? "en" : "zh"}-${width}-${large ? 2 : 1}x-${reader ? "ax" : "tts"}';
+            '${english ? "en" : "zh"}-$width-${large ? 2 : 1}x-${reader ? "ax" : "tts"}';
         testWidgets(
           'G76 user strictly follows stationary instruction; only explicit on-site companion can guide departure $run',
           (t) async {

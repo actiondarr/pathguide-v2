@@ -339,9 +339,18 @@ class RouteProgress {
   }
 
   String _currentTurn(int next, AppLanguage language) {
-    final distance = nextDistance.round();
+    final at = nextDistance == 0;
+    // Positive sub-metre distance remains a preparation/approach message.
+    // Do not round a positive remaining distance down to an instruction to
+    // turn now. The maneuver evidence and original thresholds do not change.
+    final distance = at ? 0 : math.max(1, nextDistance.round());
     if (nextDistance <= rules.nearNotice) {
-      return navigationTurnText(distance, _text(next, language), language);
+      return navigationTurnText(
+        distance,
+        _text(next, language),
+        language,
+        atManeuver: at,
+      );
     }
     // Ahead-of-time preparation is not an instruction to turn now.
     final turn = navigationTurnText(distance, _text(next, language), language);
@@ -759,10 +768,16 @@ class RouteProgress {
     if (next <= _lastGuidanceStep) {
       if (nextDistance <= rules.nearNotice &&
           fix.accuracy <= rules.nearAccuracy) {
-        if (_previousAfterTurn == null &&
-            ++_nearEvidence >= 2 &&
-            _announced.add('$next:near')) {
-          return ProgressUpdate(message: _turnText(next));
+        if (_previousAfterTurn == null && ++_nearEvidence >= 2) {
+          // The already-authorized turn has three presentation stages.
+          // Reaching the exact recorded corner is a new spoken receipt,
+          // never a new permission to enter the next leg. The near vote
+          // count, GPS constraints and route transition stay identical.
+          final at = nextDistance == 0;
+          if (_announced.add(at ? '$next:at' : '$next:near')) {
+            if (at) _announced.add('$next:near');
+            return ProgressUpdate(message: _turnText(next));
+          }
         }
       } else {
         _nearEvidence = 0;
