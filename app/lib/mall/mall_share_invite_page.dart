@@ -265,6 +265,21 @@ class _OwnerState extends State<MallInviteOwnerPage>
     await _refresh(generation);
   }
 
+  // InputDecorator's inline label truncates long English labels at large
+  // system text sizes. Keep the complete label readable above its control,
+  // and attach that same label to the accessible control instead of making
+  // the screen reader announce two copies.
+  Widget _formControl(String label, Widget control) => Padding(
+    padding: const EdgeInsets.only(top: 12, bottom: 4),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ExcludeSemantics(child: Text(label, softWrap: true)),
+        Semantics(label: label, child: control),
+      ],
+    ),
+  );
+
   Uri? get _link => _code != null && widget.codec.configuredHost
       ? widget.codec.link(_code!)
       : null;
@@ -324,50 +339,58 @@ class _OwnerState extends State<MallInviteOwnerPage>
                 ),
               ),
             ),
-            TextField(
-              enabled: !_busy,
-              controller: _name,
-              decoration: InputDecoration(
-                labelText: t('顯示嘅分享者稱呼', 'Sender display name'),
+            _formControl(
+              t('顯示嘅分享者稱呼', 'Sender display name'),
+              TextField(
+                key: const ValueKey('mall-invite-owner-name'),
+                enabled: !_busy,
+                controller: _name,
+                maxLength: 80,
               ),
-              maxLength: 80,
             ),
-            TextField(
-              enabled: !_busy,
-              controller: _uid,
-              autocorrect: false,
-              enableSuggestions: false,
-              decoration: InputDecoration(
-                labelText: t('指定收件編號（選填）', 'Specific recipient ID (optional)'),
+            _formControl(
+              t('指定收件編號（選填）', 'Specific recipient ID (optional)'),
+              TextField(
+                key: const ValueKey('mall-invite-owner-recipient'),
+                enabled: !_busy,
+                controller: _uid,
+                autocorrect: false,
+                enableSuggestions: false,
+                maxLength: 128,
               ),
-              maxLength: 128,
             ),
-            DropdownButtonFormField<int>(
-              initialValue: _max,
-              decoration: InputDecoration(
-                labelText: t(
-                  '最多申請人數（含拒絕或待批）',
-                  'Maximum applications (including declined and pending)',
-                ),
+            _formControl(
+              t(
+                '最多申請人數（含拒絕或待批）',
+                'Maximum applications (including declined and pending)',
               ),
-              items: [
-                for (var n = 1; n <= 8; n++)
-                  DropdownMenuItem(value: n, child: Text('$n')),
-              ],
-              onChanged: _busy ? null : (n) => setState(() => _max = n!),
+              DropdownButtonFormField<int>(
+                isExpanded: true,
+                initialValue: _max,
+                items: [
+                  for (var n = 1; n <= 8; n++)
+                    DropdownMenuItem(value: n, child: Text('$n')),
+                ],
+                onChanged: _busy ? null : (n) => setState(() => _max = n!),
+              ),
             ),
-            DropdownButtonFormField<int>(
-              initialValue: _hours,
-              decoration: InputDecoration(
-                labelText: t('新加入期限', 'Application expiry'),
+            _formControl(
+              t('新加入期限', 'Application expiry'),
+              DropdownButtonFormField<int>(
+                // Selected value and icon must fit even with larger system text.
+                isExpanded: true,
+                initialValue: _hours,
+                items: [
+                  DropdownMenuItem(value: 1, child: Text(t('1 小時', '1 hour'))),
+                  DropdownMenuItem(value: 24, child: Text(t('1 日', '1 day'))),
+                  DropdownMenuItem(value: 168, child: Text(t('7 日', '7 days'))),
+                  DropdownMenuItem(
+                    value: 0,
+                    child: Text(t('不限期', 'No expiry')),
+                  ),
+                ],
+                onChanged: _busy ? null : (h) => setState(() => _hours = h!),
               ),
-              items: [
-                DropdownMenuItem(value: 1, child: Text(t('1 小時', '1 hour'))),
-                DropdownMenuItem(value: 24, child: Text(t('1 日', '1 day'))),
-                DropdownMenuItem(value: 168, child: Text(t('7 日', '7 days'))),
-                DropdownMenuItem(value: 0, child: Text(t('不限期', 'No expiry'))),
-              ],
-              onChanged: _busy ? null : (h) => setState(() => _hours = h!),
             ),
             SwitchListTile(
               value: _approval,
