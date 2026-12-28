@@ -153,6 +153,9 @@ class MallNavigation {
   })?
   _stoppedAdvance;
   MallObservation? _stoppedEndWitness;
+  // Distinct from the old generic location vote. No cue to continue through
+  // an ordinary, admitted straight-only endpoint without facing proof.
+  MallObservation? _ordinaryStraightFirst;
   MallRecoveryCandidate? _seenRecoveryCandidate;
   MallRecoveryCandidate? get recoveryCandidate => _seenRecoveryCandidate;
   Duration _observedNow = Duration.zero;
@@ -518,6 +521,9 @@ class MallNavigation {
       return;
     }
     if (_requiresAnchor && _incomingId != null) {
+      if (ambiguous || globalMatch != _map.anchorView(_incomingId!)) {
+        _ordinaryStraightFirst = null;
+      }
       _seenRecoveryCandidate = _classifyRecovery(globalMatch, ambiguous);
       if (_recoverStoppedEnd(frame, globalMatch, ambiguous, now)) return;
       if (_resumeObservedPassage(frame, globalMatch, ambiguous, now)) return;
@@ -1335,7 +1341,52 @@ class MallNavigation {
     if (!_requiresAnchor) _lastSeenAt = frame.capturedAt;
   }
 
+  // Only the previously admitted ordinary endpoint with ONE open straight
+  // continuation is eligible for the explicit action below. Never infer a
+  // junction's incoming direction, a door, or a lift from a repeated view.
+  bool _ordinaryStraightAnchor(String anchor) {
+    final edge = _map.segments[anchor];
+    final next = _plan?.firstOrNull;
+    return anchor == _incomingId &&
+        edge != null &&
+        _ordinaryEnd(edge) &&
+        !edge.blocked &&
+        next != null &&
+        !next.blocked &&
+        _map.outgoing(anchor, includeBlocked: true).length == 1 &&
+        _map.turn(anchor, next.id) == MallDirection.straight &&
+        _departedAnchor != anchor &&
+        !_revisiting &&
+        !_needsFloorSign &&
+        _confirmedLanding == null &&
+        _pendingShopId == null;
+  }
+
   void _confirmAnchor(String anchor, MallObservation frame, Duration now) {
+    if (_ordinaryStraightAnchor(anchor)) {
+      final view = _map.anchorView(anchor)!;
+      final old = _ordinaryStraightFirst;
+      _ordinaryStraightFirst = null;
+      final steps = frame.walkingSteps;
+      if (!_validDoorFrame(view, frame) || steps == null || steps < 0) return;
+      _ordinaryStraightFirst = frame;
+      if (old == null ||
+          now - old.capturedAt > maximumFrameAge ||
+          old.stationarySample! >= frame.stationarySample! ||
+          old.walkingSteps != steps) {
+        return;
+      }
+      // Two freshly bound, aligned independent still views and an unchanged
+      // *new-scope* step reading establish this pose. The previous walking
+      // cue, old camera counter and old time are never used as proof here.
+      _ordinaryStraightFirst = null;
+      _accept(anchor, frame);
+      if (cue.kind == MallCueKind.recovered &&
+          _ordinaryStraightAnchor(anchor)) {
+        _set(MallCueKind.following);
+      }
+      return;
+    }
     final prior = _anchorCandidateAt;
     // This is a NEW two-frame position decision, not the lifetime of an
     // already confirmed position. The current observation was bounded above.
@@ -1354,6 +1405,7 @@ class MallNavigation {
     MallSide? side,
     bool terminal = false,
   }) {
+    _ordinaryStraightFirst = null;
     _clearApproach();
     _signCandidate = null;
     final recovered = !first && _requiresAnchor && _incomingId != null;
@@ -1714,6 +1766,7 @@ class MallNavigation {
 
   void _requireNewAnchor() {
     _clearStoppedAdvance();
+    _ordinaryStraightFirst = null;
     _otherLanding = null;
     _otherFloorFirstAt = null;
     _revisitIncoming = null;
