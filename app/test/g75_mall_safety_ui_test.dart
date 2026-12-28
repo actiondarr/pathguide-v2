@@ -1,0 +1,620 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pathguide/l10n/app_language.dart';
+import 'package:pathguide/mall/mall_guidance_page.dart';
+import 'package:pathguide/mall/mall_map.dart';
+import 'package:pathguide/mall/mall_return_page.dart';
+import 'package:pathguide/mall/mall_recording.dart';
+import 'package:pathguide/mall/mall_store.dart';
+import 'package:pathguide/settings/app_settings.dart';
+import 'package:pathguide/ui/guide_design.dart';
+
+import 'captured_route_store_test.dart' show TestVault;
+import 'g110_indoor_return_test.dart' show ReturnFixture;
+import 'mall_lift_test.dart' show recordLift;
+import 'mall_page_test.dart' show analyzeReply, photoReply, waitFor;
+import 'route_camera_fixture.dart';
+import 'support/g15_capture.dart';
+import 'support/mall_fixture.dart';
+
+typedef _Photo = ({
+  int feature,
+  int steps,
+  bool still,
+  bool wrongLayout,
+  int? rival,
+  List<String> signs,
+});
+
+/// The same real guidance page, encrypted map, camera lease and native
+/// comparison protocol as a live trip. Only the platform evidence is synthetic.
+class _IndoorUi {
+  _IndoorUi(this.t, {required this.english, required this.compact});
+  final WidgetTester t;
+  final bool english, compact;
+  late final AppSettings settings;
+  late final MallStore store;
+  late final MallSavedMap saved;
+  late final MallFork fork;
+  late final RouteNativeFixture native;
+  late MallShop shop;
+  _Photo? next;
+  late _Photo current;
+  int sequence = 0, compared = 0, completed = 0;
+  bool delayReplay = false;
+  Completer<void>? audioGate;
+  final ax = <String>[], tts = <String>[];
+  final grid = File('test/fixtures/route_camera/synthetic-detail-grid.jpg')
+      .readAsBytesSync();
+  final alt = File('test/fixtures/route_camera/synthetic-detail-grid-alt.jpg')
+      .readAsBytesSync();
+
+  String l(String zh, String en) => english ? en : zh;
+  GuideStatus get card => t.widget<GuideStatus>(
+    find.byWidgetPredicate((w) => w is GuideStatus && w.navigationCard),
+  );
+  String get full => card.semanticMessage ?? card.message;
+  bool get turn => [
+    Icons.turn_left_rounded,
+    Icons.turn_right_rounded,
+    Icons.arrow_upward_rounded,
+  ].contains(card.icon);
+
+  void useReader(bool enabled) {
+    t.platformDispatcher.accessibilityFeaturesTestValue =
+        FakeAccessibilityFeatures(
+          accessibleNavigation: enabled,
+          supportsAnnounce: true,
+        );
+  }
+
+  Future<void> ready({bool lifts = false, bool reader = true}) async {
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    settings = AppSettings.memory(
+      language: english ? AppLanguage.english : AppLanguage.chinese,
+    );
+    await settings.setNavigationRecognition(false);
+    addTearDown(settings.dispose);
+    final temp = (await t.runAsync(
+      () => Directory.systemTemp.createTemp('g75-mall-evidence-'),
+    ))!;
+    addTearDown(() => temp.delete(recursive: true));
+    final fixture = lifts ? null : ReturnFixture();
+    fork = fixture?.fork ?? MallFork();
+    final data = (await t.runAsync(() async {
+      final s = await MallStore.open(root: temp, vault: TestVault());
+      if (!lifts) return (s, await s.saveRecording(fork.recording));
+      final upper = await recordLift(s, fork);
+      final mid = MallRecording(
+        id: upper.map.id,
+        name: upper.map.name,
+        floor: const MallFloor('upper', 'L7'),
+        existing: upper,
+      );
+      mid.continueFrom(upper.map.lifts.values.single.exitId!);
+      mid.beginSegment(MallDirection.left);
+      mid.recordApproach(mallCapture(mid.id, 17));
+      final wait = mid.finishSegment(
+        name: 'East lobby',
+        capture: mallCapture(mid.id, 18),
+      );
+      mid.recordLiftWait('East');
+      final first = await s.saveRecording(mid);
+      final top = MallRecording(
+        id: first.map.id,
+        name: first.map.name,
+        floor: const MallFloor('top', 'L9'),
+        existing: first,
+      );
+      top.recordStart(
+        name: 'East exit',
+        facing: 'atrium',
+        capture: mallCapture(top.id, 19),
+      );
+      top.pairLift(wait.id, 'L9');
+      top.beginSegment(MallDirection.straight);
+      top.recordApproach(mallCapture(top.id, 25));
+      top.finishSegment(
+        name: 'Top shop door',
+        capture: mallCapture(top.id, 26),
+        door: const MallDoorDetails(name: 'Top Shop', side: MallSide.right),
+      );
+      return (s, await s.saveRecording(top));
+    }))!;
+    store = data.$1;
+    saved = data.$2;
+    shop = saved.map.search(lifts ? 'Top Shop' : '書店').single;
+    if (!lifts) expect(mallHasReturnFrom(saved.map, shop.id), isTrue);
+    native = RouteNativeFixture()
+      ..changeCapture = (initial) {
+        if (next == null) return {'status': 'no_frame'};
+        current = next!;
+        next = null;
+        final frame = photoReply(
+          initial,
+          current.wrongLayout ? alt : grid,
+          ++sequence,
+          steps: current.steps,
+        );
+        final header = frame['header'] as Map;
+        if (current.still) {
+          header['stationaryHostSeconds'] = 100.0 + sequence - .05;
+        } else {
+          header.remove('stationaryHostSeconds');
+        }
+        return frame;
+      };
+    native.attach();
+    addTearDown(native.detach);
+    final messenger = native.messenger;
+    const landmarks = MethodChannel('hk.pathguide/route_landmark');
+    messenger.setMockMethodCallHandler(landmarks, (call) async {
+      if (call.method == 'cancel') return null;
+      final args = Map<String, Object?>.from(call.arguments as Map);
+      if (call.method == 'analyze') {
+        return analyzeReply(
+          args,
+          Uint8List.fromList(utf8.encode('feature ${current.feature}')),
+          text: current.signs,
+        );
+      }
+      expect(call.method, 'compare');
+      compared++;
+      return {
+        ...args,
+        'status': 'ok',
+        'distances': [
+          for (final r in (args['references'] as List).cast<Uint8List>())
+            if (listEquals(r, args['query'] as Uint8List))
+              2.0
+            else if (current.rival != null &&
+                utf8.decode(r) == 'feature ${current.rival}')
+              3.0
+            else
+              20.0,
+        ],
+      };
+    });
+    const voice = MethodChannel('flutter_tts');
+    messenger.setMockMethodCallHandler(voice, (call) async {
+      if (delayReplay && call.method == 'setSharedInstance') {
+        delayReplay = false;
+        await (audioGate = Completer<void>()).future;
+      }
+      if (call.method == 'getLanguages') return ['zh-HK', 'en-US'];
+      if (call.method == 'speak') {
+        tts.add(call.arguments as String);
+        scheduleMicrotask(
+          () => messenger.handlePlatformMessage(
+            voice.name,
+            const StandardMethodCodec().encodeMethodCall(
+              const MethodCall('speak.onComplete'),
+            ),
+            (_) {},
+          ),
+        );
+      }
+      return 1;
+    });
+    messenger.setMockDecodedMessageHandler<dynamic>(
+      SystemChannels.accessibility,
+      (message) async {
+        if (message is Map && message['type'] == 'announce') {
+          ax.add(message['data']['message'] as String);
+        }
+        return null;
+      },
+    );
+    addTearDown(() {
+      if (audioGate?.isCompleted == false) audioGate!.complete();
+      messenger.setMockDecodedMessageHandler<dynamic>(
+        SystemChannels.accessibility,
+        null,
+      );
+      messenger.setMockMethodCallHandler(voice, null);
+      messenger.setMockMethodCallHandler(landmarks, null);
+      t.platformDispatcher.clearAccessibilityFeaturesTestValue();
+    });
+    useReader(reader);
+    final theme = await g15CaptureTheme(t, measureRealLayout: true);
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = compact ? const Size(320, 568) : const Size(430, 932);
+    if (compact) t.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(t.view.reset);
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    await t.pumpWidget(
+      MaterialApp(
+        theme: theme,
+        debugShowCheckedModeBanner: false,
+        builder: (_, child) =>
+            AppLanguageScope(language: settings.language, child: child!),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: FilledButton(
+                onPressed: () => Navigator.of(context).push<void>(
+                  MaterialPageRoute(
+                    builder: (_) => MallGuidancePage(
+                      settings: settings,
+                      store: store,
+                      saved: saved,
+                      startId: fork.start.id,
+                      shopId: shop.id,
+                      previewBuilder: (_) =>
+                          Image.memory(grid, fit: BoxFit.cover),
+                      onFinished: () => completed++,
+                    ),
+                  ),
+                ),
+                child: const Text('fixture start'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.text('fixture start'));
+    await waitFor(t, find.byType(GuideRouteHeading));
+    await until(() => native.calls.contains('start'));
+  }
+
+  Future<void> until(bool Function() test) async {
+    for (var i = 0; i < 300 && !test(); i++) {
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 3)),
+      );
+      await t.pump(const Duration(milliseconds: 15));
+    }
+    expect(test(), isTrue, reason: 'A real native/UI receipt must arrive');
+  }
+
+  Future<void> frame(
+    int feature, {
+    int steps = 0,
+    bool still = true,
+    bool wrongLayout = false,
+    int? rival,
+    List<String> signs = const [],
+  }) async {
+    final expected = compared + 1;
+    next = (
+      feature: feature,
+      steps: steps,
+      still: still,
+      wrongLayout: wrongLayout,
+      rival: rival,
+      signs: signs,
+    );
+    await t.pump(const Duration(milliseconds: 801));
+    await until(() => compared == expected);
+    for (var i = 0; i < 38; i++) {
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 2)),
+      );
+      await t.pump(const Duration(milliseconds: 10));
+    }
+  }
+
+  Future<void> tapText(String text) async {
+    final f = find.text(text);
+    if (f.evaluate().isEmpty) {
+      final sheet = find.byType(BottomSheet);
+      final viewport = sheet.evaluate().isEmpty
+          ? find.byType(Scrollable)
+          : find.descendant(of: sheet, matching: find.byType(Scrollable));
+      await t.scrollUntilVisible(
+        f,
+        100,
+        scrollable: viewport.first,
+        maxScrolls: 14,
+      );
+    }
+    expect(f, findsOneWidget);
+    await t.ensureVisible(f);
+    await t.pump();
+    expect(f.hitTestable(), findsOneWidget);
+    await t.tap(f);
+    await t.pump();
+  }
+
+  Future<void> tapTool(String tooltip) async {
+    final f = find.byTooltip(tooltip);
+    expect(f.hitTestable(), findsOneWidget);
+    await t.tap(f);
+    await t.pump();
+  }
+
+  Future<void> toFork() async {
+    await frame(1);
+    await frame(1);
+    await frame(2, steps: 3, still: false);
+    await frame(3, steps: 6, still: false);
+    expect(turn, isTrue);
+  }
+
+  Future<void> atDoor() async {
+    await toFork();
+    await frame(5, steps: 9, still: false);
+    expect(
+      full,
+      contains(l('沿已錄通道繼續行', 'Continue along the recorded passage')),
+    );
+    await frame(5, steps: 9);
+    await frame(5, steps: 9);
+    expect(
+      full,
+      contains(l('沿已錄通道繼續行', 'Continue along the recorded passage')),
+    );
+    await frame(6, steps: 12);
+    noArrival();
+    await frame(6, steps: 12);
+    await arrival();
+  }
+
+  String get arrivalWords => l('門喺右邊', 'recorded entrance for 書店');
+  String get finish => l('完成導航', 'Finish guidance');
+  String get returnTrip => l('開始回程', 'Start return trip');
+  String get repeatArrival => l('重聽位置', 'Repeat current location');
+  Future<void> arrival() async {
+    expect(find.textContaining(arrivalWords), findsOneWidget);
+    expect(find.text(finish), findsOneWidget);
+    expect(find.text(returnTrip), findsOneWidget);
+    final replay = find.text(repeatArrival);
+    if (replay.evaluate().isEmpty) {
+      await t.scrollUntilVisible(
+        replay,
+        90,
+        scrollable: find.byType(Scrollable).first,
+        maxScrolls: 10,
+      );
+    }
+    await t.ensureVisible(replay);
+    await t.pump();
+    expect(replay.hitTestable(), findsOneWidget);
+  }
+
+  void noArrival() {
+    expect(find.textContaining(arrivalWords), findsNothing);
+    expect(find.text(finish), findsNothing);
+    expect(find.text(returnTrip), findsNothing);
+    expect(find.text(repeatArrival), findsNothing);
+    expect(find.text(l('再確認入口', 'Check entrance again')), findsNothing);
+    expect(completed, 0);
+    expect(find.byType(MallReturnPage), findsNothing);
+  }
+
+  Future<void> close() async {
+    if (audioGate?.isCompleted == false) audioGate!.complete();
+    await t.pumpWidget(const SizedBox());
+    await t.pumpAndSettle();
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 60)),
+    );
+    expect(t.takeException(), isNull);
+  }
+}
+
+void main() {
+  for (final english in [false, true]) {
+    for (final compact in [false, true]) {
+      testWidgets(
+        'G75 original UI door contradiction and complete/return availability en=$english compact=$compact',
+        (t) async {
+          final h = _IndoorUi(t, english: english, compact: compact);
+          await h.ready();
+          try {
+            await h.atDoor();
+            h.ax.clear();
+            await h.frame(999, steps: 12, signs: ['L9']);
+            h.noArrival();
+            expect(h.turn, isFalse);
+            expect(
+              h.full,
+              contains(h.l('樓層牌同記錄唔一致', 'floor sign does not match')),
+            );
+            await h.tapTool(h.l('重聽目前狀態', 'Repeat current status'));
+            await h.until(
+              () => h.ax.any((s) => s.contains(h.l('請停低', 'Stop'))),
+            );
+            expect(h.ax.any((s) => s.contains(h.arrivalWords)), isFalse);
+            // Actual user-facing More -> Recheck control must retain the target
+            // and wait rather than assume the previous arrival remains valid.
+            await h.tapTool(h.l('更多操作', 'More actions'));
+            await waitFor(t, find.byType(BottomSheet));
+            await h.tapText(h.l('重新確認位置', 'Recheck my location'));
+            await t.pumpAndSettle();
+            h.noArrival();
+            await h.frame(6, steps: 12, signs: ['L9']);
+            h.noArrival();
+            await h.frame(6, steps: 12);
+            h.noArrival();
+            await h.frame(6, steps: 12);
+            await h.arrival();
+            // A different genuine position or walking away invalidates the
+            // newly proven arrival. The previous receipt cannot be reused.
+            if (english) {
+              await h.frame(8, steps: 15, still: false);
+            } else {
+              await h.frame(999, steps: 15, still: false);
+            }
+            h.noArrival();
+            await h.frame(6, steps: 15);
+            h.noArrival();
+            await h.frame(6, steps: 15);
+            await h.arrival();
+            if (compact) {
+              await h.tapText(h.returnTrip);
+              await waitFor(t, find.byType(MallReturnPage));
+              expect(h.completed, 0);
+            } else {
+              await h.tapText(h.finish);
+              await h.until(() => h.completed == 1);
+            }
+          } finally {
+            await h.close();
+          }
+        },
+        variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      );
+    }
+  }
+
+  for (final switchToReader in [false, true]) {
+    testWidgets(
+      'G75 actual queued door replay is revoked before TTS/AX submission readerSwitch=$switchToReader',
+      (t) async {
+        final h = _IndoorUi(t, english: false, compact: false);
+        await h.ready(reader: false);
+        try {
+          await h.atDoor();
+          await h.until(() => h.tts.any((s) => s.contains(h.arrivalWords)));
+          h.tts.clear();
+          h.ax.clear();
+          h.delayReplay = true;
+          await h.tapText(h.repeatArrival);
+          await h.until(() => h.audioGate != null);
+          if (switchToReader) {
+            h.useReader(true);
+            await t.pump();
+          }
+          await h.frame(999, steps: 12, signs: ['L9']);
+          h.noArrival();
+          h.audioGate!.complete();
+          await h.until(
+            () => [...h.tts, ...h.ax].any((s) => s.contains('請停低')),
+          );
+          expect(
+            [...h.tts, ...h.ax].any((s) => s.contains(h.arrivalWords)),
+            isFalse,
+          );
+          // The new, truly confirmed arrival can still speak from current proof.
+          await h.frame(6, steps: 12);
+          h.noArrival();
+          await h.frame(6, steps: 12);
+          await h.arrival();
+          await h.until(
+            () => [...h.tts, ...h.ax].any((s) => s.contains(h.arrivalWords)),
+          );
+        } finally {
+          await h.close();
+        }
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
+  testWidgets(
+    'G75 original real multi-lift exit expiry denies wrong layout and wrong floor until fresh paired proof',
+    (t) async {
+      final h = _IndoorUi(t, english: false, compact: false);
+      await h.ready(lifts: true);
+      try {
+        await h.toFork();
+        await h.frame(11, steps: 9, still: false);
+        expect(h.full, contains('沿已錄通道繼續行'));
+        await h.frame(12, steps: 12, still: false);
+        expect(h.turn, isFalse);
+        expect(h.full, contains('升降機去 L7'));
+        await h.frame(13, steps: 12, signs: ['L7']);
+        expect(h.turn, isFalse);
+        await h.frame(13, steps: 12, signs: ['L7']);
+        expect(h.card.icon, Icons.turn_left_rounded);
+        h.ax.clear();
+        await t.runAsync(
+          () => Future<void>.delayed(const Duration(seconds: 6)),
+        );
+        await t.pump(const Duration(seconds: 6));
+        expect(h.turn, isFalse);
+        await h.frame(
+          13,
+          steps: 12,
+          still: false,
+          wrongLayout: true,
+          signs: ['L9'],
+        );
+        expect(h.turn, isFalse);
+        await h.frame(
+          13,
+          steps: 12,
+          still: false,
+          wrongLayout: true,
+          signs: ['L9'],
+        );
+        expect(h.turn, isFalse);
+        expect(h.ax.any((s) => s.contains('喺呢度左轉')), isFalse);
+        await h.frame(13, steps: 12, signs: ['L7']);
+        expect(h.turn, isFalse);
+        await h.frame(13, steps: 12, signs: ['L7']);
+        expect(h.card.icon, Icons.turn_left_rounded);
+        expect(h.full, contains('已確認 L7 出口'));
+        await h.frame(17, steps: 15, still: false);
+        expect(h.full, contains('沿已錄通道繼續行'));
+        await h.frame(18, steps: 18, still: false);
+        expect(h.full, contains('升降機去 L9'));
+      } finally {
+        await h.close();
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
+    'G75 expired or backgrounded arrival does not retain completion, then recovery requires fresh door pair',
+    (t) async {
+      final h = _IndoorUi(t, english: false, compact: false);
+      await h.ready();
+      try {
+        await h.atDoor();
+        h.ax.clear();
+        await t.runAsync(
+          () => Future<void>.delayed(const Duration(seconds: 6)),
+        );
+        await t.pump(const Duration(seconds: 6));
+        h.noArrival();
+        await h.frame(6, steps: 12);
+        h.noArrival();
+        await h.frame(6, steps: 12);
+        await h.arrival();
+        // A backgrounded app does not draw a new screen. Evaluate the
+        // actual newly rendered foreground UI, and check no background
+        // completion or announcement receipt was issued in between.
+        h.ax.clear();
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await t.pump();
+        expect(h.completed, 0);
+        expect(h.ax.where((s) => s.contains(h.arrivalWords)), isEmpty);
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await t.pumpAndSettle();
+        h.noArrival();
+        await h.tapTool('暫停導航並求助');
+        await waitFor(t, find.byType(AlertDialog));
+        expect(find.text('求助，導航已暫停'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('navigation-call-contact')),
+          findsNothing,
+        );
+        await h.tapText('關閉求助');
+        await t.pumpAndSettle();
+        h.noArrival();
+        expect(h.ax.where((s) => s.contains(h.arrivalWords)), isEmpty);
+        await h.tapText('重新定位並繼續');
+        await waitFor(t, find.byType(GuideRouteHeading));
+        await h.frame(6, steps: 12, signs: ['L9']);
+        h.noArrival();
+        await h.frame(6, steps: 12);
+        h.noArrival();
+        await h.frame(6, steps: 12);
+        await h.arrival();
+      } finally {
+        await h.close();
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+}
