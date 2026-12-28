@@ -332,10 +332,21 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     announcer: Announcer(
       speaker: _voice.channel(SpeechChannel.environment),
       minSpeakScore: settings.speakThreshold,
+      allowsRoutine: () => _allowsRoutineObjects,
     ),
     speakObjects: () =>
         settings.objectSpeech && _playing == null && _scene.allowsObjectSpeech,
   )..addListener(_visionChanged);
+
+  bool get _allowsRoutineObjects =>
+      mounted &&
+      _active &&
+      !_sceneBorrowing &&
+      (_coveredActive
+          ? _coveredStraightCurrent?.call() == true
+          : _replay?.state == OutdoorReplayState.following &&
+                _replay?.hasDirectionAt(now) == true &&
+                _replay?.nextTurn == null);
 
   bool get _cameraSupported =>
       widget.visionFactory != null ||
@@ -382,7 +393,9 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   }
 
   void _refresh() {
-    if (mounted && !_leaving) setState(() {});
+    if (!mounted || _leaving) return;
+    _vision.announcer.recheckRoutinePermission();
+    setState(() {});
   }
 
   void _settingsChanged() {
@@ -483,6 +496,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   int _coveredEpoch = 0;
   String? _coveredStatus;
   _CoveredNotice? _coveredNotice;
+  bool Function()? _coveredStraightCurrent;
   int _coveredNoticeEpoch = 0;
   bool _coveredVersionInvalid = false;
   Future<void>? _coveredStopping;
@@ -623,6 +637,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     ++_coveredNoticeEpoch;
     if (_fallbackAnnouncement == _coveredStatus) _fallbackAnnouncement = null;
     _coveredNotice = null;
+    _coveredStraightCurrent = null;
     _coveredStatus = null;
   }
 
@@ -633,6 +648,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     _CoveredNotice kind,
     String message, {
     bool force = false,
+    bool straight = false,
     bool Function()? evidenceCurrent,
   }) {
     if (!mounted || !_active || !_coveredActive) return;
@@ -653,6 +669,9 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
         ticket == _coveredNoticeEpoch &&
         _coveredStatus == message &&
         (evidenceCurrent?.call() ?? true);
+    _coveredStraightCurrent = kind == _CoveredNotice.direction && straight
+        ? current
+        : null;
     // Synchronously revoke an older navigation generation before submitting
     // this notice. An environment or scene cue cannot outrank navigation.
     final withdrawn = _voice.stopOwned(SpeechChannel.navigation);
@@ -865,6 +884,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
           _CoveredNotice.direction,
           '${anchor.name} · ${anchor.level}。$direction',
           force: true,
+          straight: anchor.action == OutdoorCoveredAction.straight,
           evidenceCurrent: () =>
               current() && localizer.isFresh(proof, camera.now),
         );
@@ -1650,6 +1670,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       action();
       directionWaitChanged = _updateDirectionWait(replay);
     });
+    _vision.announcer.recheckRoutinePermission();
     final walking = replay.hasDirectionAt(now);
     final changedDirection = previousDirection != walking;
     if (previous != replay.state ||

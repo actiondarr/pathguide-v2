@@ -85,6 +85,40 @@ void main() {
             'G76 outdoor real Start nav=${nav.state} direction=${nav.hasDirection} before=${out.words.take(prev).toList()} new=$sent',
           );
           expect(sent.where((s) => s.contains('椅')).length, allowed ? 1 : 0);
+          if (!allowed) {
+            // After the unrelated on-site companion has independently
+            // established safety, supply real distinct course samples using
+            // the original direction gate. This must not replay a pending
+            // old frame; only a new observation is allowed to speak.
+            confirmSyntheticDirection(
+              service,
+              nav,
+              course: 90,
+              firstEast: 1,
+              secondEast: 2,
+            );
+            await t.pumpAndSettle();
+            expect(nav.hasDirection, isTrue);
+            expect(out.words.where((w) => w.contains('椅')), isEmpty);
+            await t.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 20)),
+            );
+            camera.events.add(
+              VisionFrame(
+                detections: [chair()],
+                observedAtMs: DateTime.now().millisecondsSinceEpoch,
+                inferenceMs: 2,
+                frameWidth: 720,
+                frameHeight: 1280,
+              ),
+            );
+            await t.pump();
+            await t.pumpAndSettle();
+            expect(out.words.where((w) => w.contains('椅')), hasLength(1));
+            debugPrint(
+              'G76 recovered outdoor new frame, no old queue: ${out.words}',
+            );
+          }
         } finally {
           await t.pumpWidget(const SizedBox());
           await t.pump();

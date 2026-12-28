@@ -71,6 +71,7 @@ class Announcer {
     this.globalCooldown = const Duration(seconds: 5),
     this.minSpeakScore = kMinSpeakScore,
     this.maxLabelsPerAnnouncement = 3,
+    this.allowsRoutine,
     DateTime Function()? clock,
     // prefer_initializing_formals 建议改成 `required this._speaker`，
     // 但那会把下划线私有名暴露成公开参数标签，宁可保留显式赋值。
@@ -86,6 +87,21 @@ class Announcer {
   /// Repeat pacing; a newly observed class bypasses this interval.
   final Duration globalCooldown;
   final int maxLabelsPerAnnouncement;
+
+  /// Optional live navigation scope. P0 labels retain their existing policy.
+  /// This never controls the detector, camera lease, or navigation evidence.
+  final bool Function()? allowsRoutine;
+  bool _routinePending = false;
+
+  /// Withdraw routine output at the state transition, including a request
+  /// suspended inside asynchronous native audio preparation. A subsequent
+  /// allowed state cannot make the older request current again.
+  void recheckRoutinePermission() {
+    if (!_routinePending || allowsRoutine?.call() != false) return;
+    _routinePending = false;
+    ++_speechGeneration;
+    unawaited(_speaker.stop().catchError((Object _) {}));
+  }
 
   /// 低于此分数的检出**不播报**（仍会画在屏幕上）。见 [kMinSpeakScore]。
   double minSpeakScore;
@@ -211,6 +227,7 @@ class Announcer {
     bool force = false,
     Duration? validFor,
   }) {
+    recheckRoutinePermission();
     if (maxLabelsPerAnnouncement <= 0 || detections.isEmpty || _speaking) {
       return null;
     }
@@ -234,6 +251,9 @@ class Announcer {
         )..removeWhere((c) {
           final key = _speechKey(c);
           final reason =
+              (c.label.priority != 'P0' && allowsRoutine?.call() == false
+                  ? '導航正核對或轉向，暫停一般物件播報'
+                  : null) ??
               _rejectReason(key, now, force) ??
               (!force && _unchangedRoutine(key) ? '畫面未有明顯變化' : null);
           if (reason == null) return false;
@@ -285,10 +305,15 @@ class Announcer {
         if (_visibleRoutine[_speechKey(c)] != null)
           _speechKey(c): _visibleRoutine[_speechKey(c)]!,
     };
-    bool currentRoutine() => routine.entries.every((e) {
-      final latest = _visibleRoutine[e.key];
-      return latest != null && sameRecognitionView(e.value.boxes, latest.boxes);
-    });
+    final containsRoutine = selected.any((c) => c.label.priority != 'P0');
+    _routinePending = containsRoutine;
+    bool currentRoutine() =>
+        (!containsRoutine || allowsRoutine?.call() != false) &&
+        routine.entries.every((e) {
+          final latest = _visibleRoutine[e.key];
+          return latest != null &&
+              sameRecognitionView(e.value.boxes, latest.boxes);
+        });
     _lastSpeech =
         _speak(
           text,
@@ -405,6 +430,7 @@ class Announcer {
       return true;
     } finally {
       _speaking = false;
+      _routinePending = false;
     }
   }
 

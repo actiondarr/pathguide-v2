@@ -304,7 +304,19 @@ void main() {
           await t.pumpAndSettle();
           expect(nav.hasRouteMatch, true);
           expect(nav.hasDirection, false);
-          // The earlier two stationary samples don't grant direction.
+          // The earlier two stationary samples don't grant direction. The
+          // synthetic on-site companion checks safety and leads only after
+          // the real accessibility output exposes that option.
+          expect(
+            spoken.any(
+              (w) => w.contains(
+                english
+                    ? 'ask your companion to check the surroundings first'
+                    : '請同行者先核對現場安全',
+              ),
+            ),
+            isTrue,
+          );
           service.now += const Duration(seconds: 1);
           emitSyntheticTravel(service, 1, course: 90);
           await t.pumpAndSettle();
@@ -333,8 +345,8 @@ void main() {
           expect(
             find.text(
               english
-                  ? 'Mall entrance only; no verified path to the shop'
-                  : '可接續至已錄店舖；入口仍需核對',
+                  ? 'Outdoor route to mall entrance only. No connected route to the shop.'
+                  : '可由戶外接續至店門。已錄入口及室內路線，入口仍需核對。',
             ),
             findsOneWidget,
           );
@@ -415,6 +427,7 @@ void main() {
           contains(enabled ? 'Cafe · 測試商場，L7' : '書店 · 測試商場，地下'),
         );
         expect(outdoorCue.single, contains('等緊新定位'));
+        expect(outdoorCue.single, contains('請企定'));
         await twoFreshWalkingObservations();
         if (scenario == 'familiar handoff') {
           await tapLabel(t, '更多操作');
@@ -473,6 +486,29 @@ void main() {
           await t.pumpAndSettle();
           expect(find.byType(MallGuidancePage), findsNothing);
           expect(nav.state, NavigationState.navigating);
+          // Original position-only fixture intentionally lacks body/course.
+          // No approach or walking cue is allowed on that stale authority.
+          expect(nav.hasDirection, isFalse);
+          expect(nav.canCheckRecordedEntrance, isFalse);
+          expect(find.textContaining('就到 測試商場 入口'), findsNothing);
+          expect(spoken.any((w) => w.contains('已確認商場入口')), isFalse);
+          // A real external companion can assess safety, then accompany
+          // the user. The actual app output must expose that option before
+          // injecting independent genuine motion samples. This is not an
+          // instruction by the app to walk.
+          expect(nav.hasRouteMatch, isTrue);
+          expect(spoken.any((w) => w.contains('請同行者先核對現場安全')), isTrue);
+          for (final metres in [178.0, 179.0, 180.0]) {
+            service.now += const Duration(seconds: 1);
+            emitSyntheticTravel(service, metres, course: 90);
+            await t.pumpAndSettle();
+          }
+          expect(nav.hasDirection, isTrue);
+          expect(nav.canCheckRecordedEntrance, isFalse);
+          expect(find.textContaining('就到 測試商場 入口'), findsAtLeastNWidgets(1));
+          expect(spoken.any((w) => w.contains('就到 測試商場 入口')), isTrue);
+          expect(spoken.any((w) => w.contains('已確認商場入口')), isFalse);
+          debugPrint('G76 verified selected-shop approach; speech: $spoken');
           if (scenario == 'same floor') {
             await captureG15(t, '07-outdoor-guidance');
           }
@@ -488,7 +524,24 @@ void main() {
         final transferCue = spoken.where((s) => s.startsWith('接續室內導航，目的地：'));
         expect(transferCue, hasLength(1));
         expect(transferCue.single, contains(enabled ? 'Cafe，L7' : '書店，地下'));
-        expect(transferCue.single, contains('正核對起點'));
+        expect(
+          transferCue.single,
+          contains(
+            scenario.startsWith('manual gate') ? '手動核對入口' : '正在確認 測試商場 入口',
+          ),
+        );
+        expect(transferCue.single, contains('請企定，保持鏡頭向前'));
+        expect(transferCue.single, isNot(contains('已確認商場入口')));
+        expect(
+          t.widget<MallGuidancePage>(find.byType(MallGuidancePage)).shopId,
+          enabled
+              ? (await realIoWhilePumping(
+                  t,
+                  () => store.readCurrent(d.id),
+                )).map.search('Cafe').single.id
+              : f.bookShop.id,
+        );
+
         expect(cameras.isNotEmpty, enabled);
         if (enabled) {
           expect(settings.objectSpeech, isFalse);

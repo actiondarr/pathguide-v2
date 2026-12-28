@@ -1,9 +1,18 @@
 import 'dart:typed_data';
 
 import 'mall_camera.dart';
+import 'mall_floor_evidence.dart';
 import 'mall_initial_localizer.dart';
 import 'mall_navigation.dart';
 import 'mall_recording.dart';
+
+/// Presentation of the last usable comparison, never a navigation lease.
+enum MallGateCheckStatus {
+  waiting,
+  needFreshView,
+  floorConflict,
+  entranceUnverified,
+}
 
 /// Physical entrance evidence only. No selected shop, route or turn.
 class MallGateWitness {
@@ -47,6 +56,8 @@ class MallGateWitness {
   bool _busy = false;
   Duration? _after;
   MallLocatedAnchor? _proof;
+  MallGateCheckStatus _status = MallGateCheckStatus.waiting;
+  MallGateCheckStatus get status => _status;
 
   bool get _enabled =>
       contextCurrent() && camera.running && !camera.viewBlocked;
@@ -73,6 +84,7 @@ class MallGateWitness {
   void reset() {
     ++_epoch;
     _proof = null;
+    _status = MallGateCheckStatus.waiting;
     _generation = camera.generation;
     _after = camera.now;
     _locator.reset();
@@ -115,8 +127,25 @@ class MallGateWitness {
         if (ticket == _epoch) reset();
         return false;
       }
-      final proof = _locator.observe(result.observation, now: camera.now);
+      final observation = result.observation;
+      final proof = _locator.observe(observation, now: camera.now);
       _proof = proof;
+      final floor = saved.map.anchorNode(startId)?.floorId;
+      final (matched, ambiguous) = MallNavigation.matchViews(
+        observation.distances,
+        _locator.referenceIds,
+      );
+      final desired = saved.map.anchorView(startId);
+      _status = proof != null
+          ? MallGateCheckStatus.waiting
+          : floor != null &&
+                MallFloorEvidence.conflicts(saved.map, floor, observation.text)
+          ? MallGateCheckStatus.floorConflict
+          : ambiguous ||
+                matched != desired ||
+                observation.alignedEntranceView != desired
+          ? MallGateCheckStatus.entranceUnverified
+          : MallGateCheckStatus.needFreshView;
       if (proof != null) {
         // Keep a sliding two-frame window without inventing a new observation.
         _locator.reset();

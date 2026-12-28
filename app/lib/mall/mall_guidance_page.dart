@@ -63,6 +63,7 @@ class MallGuidancePage extends StatefulWidget {
     this.onEntranceVerified,
     this.arrivalCatalogGeneration,
     this.entranceProofCurrent,
+    this.manualEntranceCheck = false,
     this.onMapInvalidatedExit,
     this.parentAccountScope,
     this.onFinished,
@@ -104,6 +105,7 @@ class MallGuidancePage extends StatefulWidget {
   // entrance, not permission to present an indoor turn or declare arrival.
   // A user-requested manual camera check can omit the GPS witness.
   final bool Function()? entranceProofCurrent;
+  final bool manualEntranceCheck;
   final ValueChanged<String>? onMapInvalidatedExit;
   final VisionSource Function(RouteObjectFeed)? visionFactory;
 
@@ -332,10 +334,31 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     announcer: Announcer(
       speaker: _voice.channel(SpeechChannel.environment),
       minSpeakScore: settings.speakThreshold,
+      allowsRoutine: () => _allowsRoutineObjects,
     ),
     speakObjects: () =>
         settings.objectSpeech && speechAllowed && _allowSceneObjectSpeech,
   );
+
+  bool get _allowsRoutineObjects {
+    if (!mounted ||
+        !speechAllowed ||
+        _invalidRoute ||
+        !_shareSessionOK ||
+        !_camera.running ||
+        _viewBlocked ||
+        _walkingWarning != null ||
+        _stationaryScene ||
+        _displayCue.hold != null) {
+      return false;
+    }
+    return const {
+          MallCueKind.located,
+          MallCueKind.following,
+          MallCueKind.recovered,
+        }.contains(_displayCue.kind) &&
+        _navigation.committedCueCurrentAt(_displayCue, _camera.now);
+  }
 
   bool _allowSceneObjectSpeech = true;
   bool _stationaryScene = false;
@@ -1633,6 +1656,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   }
 
   void _refresh({bool force = false}) {
+    _vision.announcer.recheckRoutinePermission();
     final next = _navigation.cue;
     if (next != _justEnteredWith) _justEnteredWith = null;
     if (next != _justLeftLiftWith) _justLeftLiftWith = null;
@@ -1991,6 +2015,16 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         '方向提示已暫停，相機已中斷。請停低，按「重新定位並繼續」重新開始核對。',
         'Directions paused. The camera was interrupted. Stop and tap “Recheck position and resume”.',
       ),
+      MallCueKind.seeking when widget.onEntranceVerified != null && !_entered =>
+        widget.manualEntranceCheck
+            ? t(
+                '請企定，保持鏡頭向前。手動核對入口：${startLabel()}。未確認位置前唔會提供方向。',
+                'Stand still with the camera facing forward. Manual entrance check: ${startLabel()}. No directions until verified.',
+              )
+            : t(
+                '請企定，保持鏡頭向前。正在確認 ${_saved.map.name} 入口：${startLabel()}。',
+                'Stand still with the camera facing forward. Checking entrance to ${_saved.map.name}: ${startLabel()}.',
+              ),
       MallCueKind.seeking =>
         point == null
             ? t(
@@ -2004,8 +2038,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       MallCueKind.alignmentHelp =>
         widget.onEntranceVerified != null && !_entered
             ? t(
-                '未認到入口。錄製資料係${startLabel()}。請停低，請同行者核對入口、樓層及向內面向，確保鏡頭冇遮擋，再重新定位或返回原本戶外路線。',
-                'Entrance not confirmed. Recorded start: ${startLabel()}. Stop. Ask a companion to check the entrance, floor and inward facing. Uncover the camera, then recheck position or return to the outdoor trip.',
+                '請企定。未能核實係指定入口：${startLabel()}。請同行者核對入口及樓層；保持鏡頭向前，再核對或返回戶外導航。',
+                'Stand still. The specified entrance is unverified: ${startLabel()}. Ask a companion to check the entrance and floor. Face the camera forward, then retry or return to outdoor guidance.',
               )
             : t(
                 '未認到起點。錄製資料係${startLabel()}。請停低，核對樓層同面向，確保鏡頭冇遮擋。可以按重新確認位置，或者返回再揀起點。',
@@ -2102,10 +2136,15 @@ class _MallGuidancePageState extends State<MallGuidancePage>
           instruction;
     }
     return _justEnteredWith == cue
-        ? t(
-                '已確認商場入口，繼續前往 $_destinationName。',
-                'Mall entrance confirmed. Continuing to $_destinationName. ',
-              ) +
+        ? (widget.manualEntranceCheck
+                  ? t(
+                      '入口已核對，手動接續去 $_destinationName。',
+                      'Entrance verified. Manually continuing to $_destinationName. ',
+                    )
+                  : t(
+                      '已確認商場入口，繼續前往 $_destinationName。',
+                      'Mall entrance confirmed. Continuing to $_destinationName. ',
+                    )) +
               instruction
         : instruction;
   }

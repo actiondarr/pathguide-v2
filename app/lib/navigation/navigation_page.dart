@@ -276,6 +276,7 @@ class _NavigationPageState extends State<NavigationPage>
   int _backendGeneration = 0;
   Place? _announcedTrip;
   String? _pendingStartSpeech;
+  NavigationSession? _approachNotifiedSession;
   ({int attempt, AppLanguage language})? _submittedReplanCause;
 
   String? _liveStartPrefix;
@@ -457,19 +458,19 @@ class _NavigationPageState extends State<NavigationPage>
     final gates = target.map.gates.values;
     if (gates.isEmpty) {
       return _text(
-        '未有已錄入口，不能由戶外接續；已在商場請揀「商場導航」。',
-        'No recorded entrance for outdoor transfer. If already inside, choose Mall navigation.',
+        '只能由室內開始。未有已錄戶外入口；請使用商場導航。',
+        'Indoor start only. No recorded outdoor entrance; use Mall navigation.',
       );
     }
     if (!gates.any(target.reachable)) {
       return _text(
-        '只到商場入口；未有已核對到店路線',
-        'Mall entrance only; no verified path to the shop',
+        '戶外只可到商場入口。未有接續到店路線。',
+        'Outdoor route to mall entrance only. No connected route to the shop.',
       );
     }
     return _text(
-      '可接續至已錄店舖；入口仍需核對',
-      'Can continue to recorded shop; entrance check still required',
+      '可由戶外接續至店門。已錄入口及室內路線，入口仍需核對。',
+      'Can continue from outdoors to the shop door. Recorded entrance and indoor route; entrance check still required.',
     );
   }
 
@@ -546,6 +547,9 @@ class _NavigationPageState extends State<NavigationPage>
   MallGateWitness? _entranceWitness;
   Timer? _gateSampleTimer, _gateDeadline, _gateProofExpiry;
   bool _gateRetry = false, _shownVerified = false;
+  bool _gateRouteUnavailable = false;
+  MallGateCheckStatus? _shownGateStatus;
+  final _explainedGateStatuses = <MallGateCheckStatus>{};
   int _visualEpoch = 0;
 
   bool _gateCurrentlyVerified(RecordedMallArrival offer) =>
@@ -563,6 +567,9 @@ class _NavigationPageState extends State<NavigationPage>
     final owned = _visualOffer != null;
     _visualOffer = null;
     _shownVerified = _gateRetry = false;
+    _gateRouteUnavailable = false;
+    _shownGateStatus = null;
+    _explainedGateStatuses.clear();
     if (owned && !keepCamera) _releaseWalkingCamera();
   }
 
@@ -607,7 +614,10 @@ class _NavigationPageState extends State<NavigationPage>
       if (!valid() ||
           saved.version != offer.version ||
           saved.revision != offer.revision) {
-        if (valid()) expired();
+        if (valid()) {
+          _gateRouteUnavailable = true;
+          expired();
+        }
         return;
       }
       final camera =
@@ -646,7 +656,24 @@ class _NavigationPageState extends State<NavigationPage>
             refreshProof,
           );
         }
-        if (verified == _shownVerified) return;
+        if (verified == _shownVerified) {
+          final status = witness.status;
+          if (verified || status == _shownGateStatus) return;
+          _shownGateStatus = status;
+          _arrivalEvents.value++;
+          setState(() {});
+          // Announce a changed, specific cause once per attempt. A transient
+          // missing frame must not restart the retry timer or repeatedly
+          // interrupt the same instruction.
+          if ((status == MallGateCheckStatus.floorConflict ||
+                  status == MallGateCheckStatus.entranceUnverified) &&
+              _explainedGateStatuses.add(status)) {
+            _arrivalNotified = false;
+            _announceArrivalIfReady();
+          }
+          return;
+        }
+        _shownGateStatus = witness.status;
         _shownVerified = verified;
         _gateDeadline?.cancel();
         // The retry window bounds a missing proof, not a continuously renewed one.
@@ -687,15 +714,33 @@ class _NavigationPageState extends State<NavigationPage>
         'Entrance to ${offer.map.name} confirmed. Choose a shop or finish guidance.',
       );
     }
+    if (_gateRouteUnavailable) {
+      return _text(
+        '請企定。室內路線需要重新核對，尚未確認商場入口。',
+        'Stand still. The indoor route needs rechecking. Mall entrance not verified.',
+      );
+    }
     if (_gateRetry) {
       return _text(
-        '未能確認商場入口。請保持原位。可以再核對入口、求助或完成戶外導航。',
-        'Entrance not confirmed. Stay where you are. Retry the entrance check, use Help, or finish outdoor guidance.',
+        '未能確認商場入口。請保持原位。可以再核對入口、請同行者協助或完成戶外導航。',
+        'Entrance not confirmed. Stay where you are. Retry the entrance check, ask a companion for help, or finish outdoor guidance.',
+      );
+    }
+    if (_shownGateStatus == MallGateCheckStatus.floorConflict) {
+      return _text(
+        '請企定。樓層牌同錄製入口唔一致，請同行者核對樓層。',
+        'Stand still. The floor sign differs from the recorded entrance. Ask a companion to check the floor.',
+      );
+    }
+    if (_shownGateStatus == MallGateCheckStatus.entranceUnverified) {
+      return _text(
+        '未能核實係指定入口。請企定，保持鏡頭向前。',
+        'The specified entrance is unverified. Stand still with the camera facing forward.',
       );
     }
     return _text(
-      '接近 ${offer.map.name} 已錄入口。請企定，正在核對入口同鏡頭朝向。',
-      'Near a recorded entrance to ${offer.map.name}. Stand still while the entrance and camera direction are checked.',
+      '請企定，保持鏡頭向前。正在確認 ${offer.map.name} 入口。',
+      'Stand still with the camera facing forward. Checking the entrance to ${offer.map.name}.',
     );
   }
 
@@ -1152,6 +1197,7 @@ class _NavigationPageState extends State<NavigationPage>
             saved: saved,
             arrivalCatalogGeneration: paired?.catalogGeneration,
             entranceProofCurrent: proof == null ? null : entryProofCurrent,
+            manualEntranceCheck: manual,
             startId: gate.startId,
             shopId: target.shop.id,
             sharedCamera: camera,
@@ -1225,6 +1271,7 @@ class _NavigationPageState extends State<NavigationPage>
       announcer: Announcer(
         speaker: _voiceOutput.channel(SpeechChannel.environment),
         minSpeakScore: widget.settings.speakThreshold,
+        allowsRoutine: () => _allowsRoutineObjects,
       ),
     )..addListener(_visionChanged);
     _previouslySelected = _nav.destination != null;
@@ -1315,7 +1362,16 @@ class _NavigationPageState extends State<NavigationPage>
       _listening ||
       _confirmingEnd ||
       widget.speechSuspended;
+  bool get _allowsRoutineObjects =>
+      mounted &&
+      !_blocked &&
+      !_stationaryScene &&
+      _nav.state == NavigationState.navigating &&
+      _nav.hasDirection &&
+      _nav.progress?.turnPrompt == null;
+
   void _syncRecognition() {
+    _recognition.announcer.recheckRoutinePermission();
     unawaited(_voiceOutput.suspend(_blocked));
     if (_stationaryScene && !_blocked && _nav.hasTask && _recognize) {
       // Do not acquire a different camera or restart a detector here.
@@ -1490,9 +1546,11 @@ class _NavigationPageState extends State<NavigationPage>
         final translated = checkingPosition
             ? _statusMessage(view)
             : guiding && _nav.nextInstruction() == text
-            ? _nav.describeTransition(
-                _nav.nextInstruction(language: lang, automatic: true),
-                lang,
+            ? _withLinkedApproach(
+                _nav.describeTransition(
+                  _nav.nextInstruction(language: lang, automatic: true),
+                  lang,
+                ),
               )
             : guiding && _nav.progress?.turnPrompt == text
             ? _nav.progress?.turnPromptFor(lang) ?? text
@@ -1550,6 +1608,7 @@ class _NavigationPageState extends State<NavigationPage>
     }
     _tryPendingTurn();
     _updateArrivalOffer();
+    _announceLinkedApproach();
     setState(() {});
   }
 
@@ -1771,6 +1830,10 @@ class _NavigationPageState extends State<NavigationPage>
       }
       if (!voiceOver) _submittedNativeTurn = automaticTurn;
       if (start) _announcedTrip = trip;
+      final approach = _linkedApproachWords;
+      if (approach != null && actualText.contains(approach)) {
+        _approachNotifiedSession = _nav.session;
+      }
       _feedback.submitted(actualText, voiceOver: voiceOver);
     }
 
@@ -2042,10 +2105,19 @@ class _NavigationPageState extends State<NavigationPage>
 
   String _entrancePrompt() {
     if (_currentArrival case final offer?) return _arrivalWords(offer);
-    if (_target != null) {
+    if (_target case final target?) {
+      final gate = _gate;
+      if (gate != null &&
+          _nav.canCheckRecordedEntranceAt(gate.coordinate) &&
+          _gateSamplesValid(gate, _nav.entranceFixes)) {
+        return _text(
+          '請企定，保持鏡頭向前。正在確認 ${target.map.name} 入口。',
+          'Stand still with the camera facing forward. Checking the recorded entrance to ${target.map.name}.',
+        );
+      }
       return _text(
-        '請企定。接近已錄入口，正核對位置同面向。',
-        'Stand still. Near the recorded entrance; checking position and facing.',
+        '請企定，正在確認入口位置。請稍等，尚未核實商場入口。',
+        'Stand still while checking the entrance location. The mall entrance is not verified yet.',
       );
     }
     return _text(
@@ -2112,6 +2184,15 @@ class _NavigationPageState extends State<NavigationPage>
                 ? 'Stand still. Checking your location.'
                 : '請企定。正在確認你嘅位置。')
           : view.status(language);
+      // Initial status already contains the action. Keep the more specific
+      // first-match, poor-quality and rerouting explanations, not a duplicate
+      // sentence about waiting for the first position.
+      if (initial && _nav.holdReason == NavigationHoldReason.waiting) {
+        return _text(
+          '請企定，等緊新定位。',
+          'Stand still. Waiting for a new GPS reading.',
+        );
+      }
       return '$main $hold';
     }
     return view.status(language);
@@ -2155,9 +2236,66 @@ class _NavigationPageState extends State<NavigationPage>
     );
   }
 
+  // An approach message is a supplement to the currently verified walking
+  // cue, not an inferred entrance identity. Use the original route arrival
+  // distance envelope and current matched position and travel direction.
+  String? get _linkedApproachWords {
+    final target = _target, gate = _gate, fix = _nav.fix;
+    if (_blocked ||
+        _stationaryScene ||
+        target == null ||
+        gate == null ||
+        fix == null ||
+        !identical(_via, _nav.destination) ||
+        _nav.state != NavigationState.navigating ||
+        !_nav.hasDirection ||
+        _nav.progress?.turnPrompt != null ||
+        !_nav.isCurrentPositionEvidence(fix) ||
+        (_nav.progress?.remaining ?? double.infinity) >
+            _nav.rules.arrivalRemaining ||
+        fix.coordinate.distanceTo(gate.coordinate) > _nav.rules.arrivalRadius) {
+      return null;
+    }
+    return _text(
+      '就到 ${target.map.name} 入口，請留意入口位置。',
+      'Approaching the recorded entrance to ${target.map.name}. Be aware of the entrance.',
+    );
+  }
+
+  void _announceLinkedApproach() {
+    final session = _nav.session, words = _linkedApproachWords;
+    if (!mounted ||
+        session == null ||
+        words == null ||
+        identical(_approachNotifiedSession, session) ||
+        _voiceOutput.owner != null ||
+        !_voiceOutput.canSpeakNavigation(NavigationSpeechPriority.status)) {
+      return;
+    }
+    _approachNotifiedSession = session;
+    // A newer position, turn, pause or another itinerary revokes the notice
+    // at the same publication boundary as every other navigation cue.
+    unawaited(
+      _say(
+        words,
+        priority: NavigationSpeechPriority.status,
+        visibleLiveCue: true,
+        proof: () =>
+            identical(_nav.session, session) && _linkedApproachWords == words,
+      ),
+    );
+  }
+
+  String _withLinkedApproach(String instruction) {
+    final approach = _linkedApproachWords;
+    return approach == null ? instruction : '$instruction $approach';
+  }
+
   String _repeatInstruction() => _nav.isNearDestination
       ? _entrancePrompt()
-      : _nav.nextInstruction(language: widget.settings.language);
+      : _withLinkedApproach(
+          _nav.nextInstruction(language: widget.settings.language),
+        );
 
   /// Immutable publication witness shared by the displayed turn and every
   /// app-owned automatic/replay output. It describes what the evidence says,
@@ -2177,7 +2315,8 @@ class _NavigationPageState extends State<NavigationPage>
       language: language,
       displayed: arrival
           ? _repeatInstruction()
-          : progress.turnPromptFor(language) ?? progress.guidanceFor(language),
+          : progress.turnPromptFor(language) ??
+                _withLinkedApproach(progress.guidanceFor(language)),
       repeat: _repeatInstruction(),
     );
   }
@@ -2864,10 +3003,7 @@ class _NavigationPageState extends State<NavigationPage>
     );
     DestinationShortcut linked(MallDestination d, bool favourite) => (
       name: d.label,
-      kind: _text(
-        '已錄店舖，先核對商場和入口',
-        'Recorded shop; check the mall and entrance',
-      ),
+      kind: _shopCoverage(d),
       favourite: favourite,
       select: _destinationTap(() => _selectLinkedSaved(d)),
     );

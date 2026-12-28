@@ -106,12 +106,16 @@ void main() {
       contextCurrent: () => task,
     );
     expect(await camera.at(100, w), false);
+    expect(w.status, MallGateCheckStatus.needFreshView);
     camera.words = ['L3'];
     expect(await camera.at(200, w), false);
+    expect(w.status, MallGateCheckStatus.floorConflict);
     camera.words = [];
     expect(await camera.at(300, w), false);
     camera.rival = f.corridor.endViewId;
     expect(await camera.at(400, w), false);
+    expect(w.status, MallGateCheckStatus.entranceUnverified);
+    expect(w.current, isFalse);
     camera.rival = null;
     expect(await camera.at(500, w), false);
     camera.priorObservation = true;

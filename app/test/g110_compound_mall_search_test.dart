@@ -236,6 +236,16 @@ void main() {
       final label = find.text('Cafe House · APM · 3樓 · 701');
       await waitFor(tester, label);
       expect(label, findsOneWidget);
+      expect(find.text('只能由室內開始。未有已錄戶外入口；請使用商場導航。'), findsOneWidget);
+      expect(
+        tester
+            .widget<ListTile>(
+              find.ancestor(of: label, matching: find.byType(ListTile)),
+            )
+            .enabled,
+        isFalse,
+      );
+      expect(find.textContaining('地圖地點 · 戶外步行'), findsOneWidget);
       expect(find.text('Cafe House · MegaBox · 4樓 · 410'), findsNothing);
       expect(services.starts, 0);
       expect(services.calculations, 0);
