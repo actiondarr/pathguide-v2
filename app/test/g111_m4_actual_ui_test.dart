@@ -644,12 +644,13 @@ void main() {
           }
           await h.frame(5, steps: 9, stationary: false);
           await h.frame(6, steps: 12);
-          expect(find.textContaining('入口喺右邊'), findsNothing);
+          expect(find.textContaining('店門喺右邊'), findsNothing);
+          expect(find.text('完成導航'), findsNothing);
           await h.frame(6, steps: 12);
-          await waitFor(t, find.textContaining('入口喺右邊'));
+          await waitFor(t, find.textContaining('店門喺右邊'));
           // The completed route replaces the active camera status card with
           // a dedicated arrival panel. Assert its actual destination and side.
-          expect(find.textContaining('已到 書店 記錄嘅入口位置。入口喺右邊'), findsOneWidget);
+          expect(find.textContaining('已到 書店。店門喺右邊。呢度未有已錄回程。'), findsOneWidget);
           expect(find.text('完成導航').hitTestable(), findsOneWidget);
           expect(h.leases, 1);
           expect(h.comparedRefs, everyElement(startsWith('receiver feature')));
