@@ -200,6 +200,126 @@ class RunnerTests: XCTestCase {
     XCTAssertThrowsError(try RouteLandmarkAnalyzer.distance(saved.feature, incompatible))
   }
 
+  // Synthetic planar-card yaw/pitch and controlled image edits, NOT a real
+  // corridor, camera calibration, or physical navigation acceptance. Run the
+  // actual revision-1 production Vision analyzer and report distances without
+  // changing the Dart 8.0/2.0 match gate or any camera/pose validity rule.
+  @MainActor func testG76FeaturePrintSyntheticAngleAndAppearanceMatrix() throws {
+    let w: CGFloat = 320, h: CGFloat = 240
+    let extent = CGRect(x: 0, y: 0, width: w, height: h)
+    let format = UIGraphicsImageRendererFormat(); format.scale = 1
+    let renderer = UIGraphicsImageRenderer(size: extent.size, format: format)
+    let ci = CIContext(options: [.useSoftwareRenderer: true])
+    func scene(_ floor: String, distinct: Bool = false) -> UIImage {
+      renderer.image { r in
+        let c = r.cgContext
+        UIColor(white: 0.82, alpha: 1).setFill(); r.fill(extent)
+        func polygon(_ points: [CGPoint], _ color: UIColor) {
+          c.beginPath(); c.addLines(between: points); c.closePath()
+          c.setFillColor(color.cgColor); c.fillPath()
+        }
+        let vx: CGFloat = distinct ? 208 : 158
+        polygon([CGPoint(x:0,y:0),CGPoint(x:vx,y:92),CGPoint(x:vx,y:154),CGPoint(x:0,y:240)], UIColor(red:0.70,green:0.75,blue:0.81,alpha:1))
+        polygon([CGPoint(x:320,y:0),CGPoint(x:vx,y:92),CGPoint(x:vx,y:154),CGPoint(x:320,y:240)], UIColor(red:0.86,green:0.81,blue:0.70,alpha:1))
+        polygon([CGPoint(x:0,y:240),CGPoint(x:vx,y:154),CGPoint(x:320,y:240)], UIColor(white:0.37,alpha:1))
+        UIColor(white:0.26,alpha:1).setFill()
+        r.fill(CGRect(x:distinct ? 232 : 34,y:30,width:18,height:164))
+        r.fill(CGRect(x:distinct ? 12 : 271,y:21,width:16,height:187))
+        UIColor(red:0.1,green:0.26,blue:0.47,alpha:1).setFill()
+        r.fill(CGRect(x:96,y:20,width:128,height:45))
+        let bold = UIFont.boldSystemFont(ofSize:17)
+        let light: [NSAttributedString.Key: Any] = [.font: bold, .foregroundColor: UIColor.white]
+        ("SYNTH \(floor)" as NSString).draw(at:CGPoint(x:102,y:32),withAttributes:light)
+        UIColor(red:0.83,green:0.36,blue:0.20,alpha:1).setFill()
+        r.fill(CGRect(x:228,y:74,width:62,height:31))
+        ("SHOP" as NSString).draw(at:CGPoint(x:233,y:81),withAttributes:[.font:UIFont.boldSystemFont(ofSize:12),.foregroundColor:UIColor.white])
+        UIColor(white:0.95,alpha:1).setFill()
+        for i in 0..<5 { r.fill(CGRect(x:92+CGFloat(i)*20,y:184,width:9,height:22)) }
+      }
+    }
+    func core(_ image: UIImage) throws -> CIImage {
+      CIImage(cgImage: try XCTUnwrap(image.cgImage))
+    }
+    func fromCI(_ image: CIImage) throws -> UIImage {
+      let background = CIImage(color: CIColor(red:0.45,green:0.45,blue:0.45)).cropped(to: extent)
+      let framed = image.composited(over: background).cropped(to: extent)
+      return UIImage(cgImage: try XCTUnwrap(ci.createCGImage(framed,from: extent)))
+    }
+    func projected(_ image: UIImage, yaw: Double = 0, pitch: Double = 0) throws -> UIImage {
+      // Pinhole projection of the planar synthetic source; angle labels refer
+      // only to this generated transform, not an empirical camera tolerance.
+      let a = yaw * .pi / 180, b = pitch * .pi / 180, f: Double = 320
+      func point(_ x: Double,_ y: Double) -> CIVector {
+        let xx = x * cos(a), z1 = -x * sin(a)
+        let yy = y * cos(b) - z1 * sin(b), zz = y * sin(b) + z1 * cos(b)
+        let k = f / (f + zz)
+        return CIVector(x: CGFloat(160 + xx*k), y: CGFloat(120 + yy*k))
+      }
+      let input = try core(image)
+      let transformed = input.applyingFilter("CIPerspectiveTransform", parameters:[
+        "inputTopLeft": point(-160,120),"inputTopRight":point(160,120),
+        "inputBottomLeft":point(-160,-120),"inputBottomRight":point(160,-120)])
+      return try fromCI(transformed)
+    }
+    func covered(_ image: UIImage, fraction: CGFloat) -> UIImage {
+      renderer.image { r in
+        image.draw(in:extent)
+        UIColor(white:0.28,alpha:1).setFill()
+        r.fill(CGRect(x:w*(1-fraction)/2,y:0,width:w*fraction,height:h))
+      }
+    }
+    func bright(_ image: UIImage,_ amount: CGFloat) throws -> UIImage {
+      try fromCI(core(image).applyingFilter("CIColorControls",parameters:["inputBrightness":amount]))
+    }
+    func cropped(_ image:UIImage, left:CGFloat, top:CGFloat, scale:CGFloat) throws -> UIImage {
+      let rect = CGRect(x:left,y:top,width:w*scale,height:h*scale).integral
+      let crop = try XCTUnwrap(image.cgImage?.cropping(to:rect))
+      return renderer.image { _ in UIImage(cgImage:crop).draw(in:extent) }
+    }
+    func feature(_ image: UIImage) throws -> Data {
+      let jpeg = try XCTUnwrap(image.jpegData(compressionQuality:0.9))
+      let result = try RouteLandmarkAnalyzer.analyze(jpeg:jpeg,width:Int(w),height:Int(h),includeText:false)
+      return result.feature
+    }
+    let original = scene("GF"), sameBrandOtherFloor = scene("L9"), otherPillar = scene("GF",distinct:true)
+    let expected = try feature(original), otherFloor = try feature(sameBrandOtherFloor), otherPosition = try feature(otherPillar)
+    XCTAssertEqual(try RouteLandmarkAnalyzer.distance(expected,expected),0,accuracy:0.001)
+    var queries: [(String,UIImage,String)] = [("normal",original,"expected")]
+    for a in [-25,-15,-10,-5,5,10,15,25] { queries.append(("yaw_\(a)",try projected(original,yaw:Double(a)),"expected")) }
+    for a in [-15,-10,-5,5,10,15] { queries.append(("pitch_\(a)",try projected(original,pitch:Double(a)),"expected")) }
+    for p in [10,25,40] { queries.append(("occlusion_\(p)percent",covered(original,fraction:CGFloat(p)/100),"expected")) }
+    queries.append(("low_light",try bright(original,-0.22),"expected"))
+    queries.append(("high_light",try bright(original,0.18),"expected"))
+    queries.append(("crop_center",try cropped(original,left:32,top:24,scale:0.8),"expected"))
+    queries.append(("crop_side",try cropped(original,left:50,top:0,scale:0.8),"expected"))
+    queries.append(("same_brand_other_floor",sameBrandOtherFloor,"otherFloor"))
+    queries.append(("similar_other_pillar",otherPillar,"otherPosition"))
+    var summary: [String:Int] = [:]
+    for (name,image,truth) in queries {
+      let q = try feature(image)
+      let values = [
+        ("expected",try RouteLandmarkAnalyzer.distance(q,expected)),
+        ("otherFloor",try RouteLandmarkAnalyzer.distance(q,otherFloor)),
+        ("otherPosition",try RouteLandmarkAnalyzer.distance(q,otherPosition)),
+      ].sorted { $0.1 < $1.1 }
+      XCTAssertTrue(values.allSatisfy { $0.1.isFinite && $0.1 >= 0 },name)
+      let nearest = values[0].0, d = values[0].1, gap = values[1].1-d
+      let result = d > 8 ? "noMatch" : gap < 2 ? "ambiguous" : nearest == truth ? "uniqueCorrectCandidate" : "uniqueWrongCandidate"
+      // No pass quota: measured failed/ambiguous/wrong image matches remain
+      // logged; actual route/layer/facing and independent-frame checks are
+      // exercised by the separate Flutter safety tests, never by this probe.
+      summary[result,default:0] += 1
+      print("G76_VISION_MATRIX \(name) truth=\(truth) ranked=\(values) gap=\(gap) rawOnly=\(result)")
+      if ["normal","yaw_25","pitch_-15","occlusion_40percent","same_brand_other_floor","similar_other_pillar"].contains(name), let data = image.pngData() {
+        let attachment = XCTAttachment(data:data,uniformTypeIdentifier:"public.png")
+        attachment.name = "G76_SYNTH_\(name)"; attachment.lifetime = .keepAlways; add(attachment)
+      }
+    }
+    XCTAssertEqual(queries.count,24)
+    XCTAssertEqual(summary.values.reduce(0,+),queries.count)
+    print("G76_VISION_MATRIX_SUMMARY \(summary) total=\(queries.count) physicalAccuracy=unverified")
+  }
+
   func testMapKitWalkingRequestsOnlyEnableAlternativesWhenRequested() {
     let origin = CLLocationCoordinate2D(latitude: 22.3, longitude: 114.2)
     let end = CLLocationCoordinate2D(latitude: 22.31, longitude: 114.21)
