@@ -3202,8 +3202,15 @@ class _NavigationPageState extends State<NavigationPage>
     final compactFacing =
         narrowLargeText &&
         view.phase == NavigationUserPhase.confirmingDirection;
+    // At 320pt and 2x type the complete ordinary-arrival paragraph exceeds
+    // the fixed controls. Keep the entire safety fact in the main card and
+    // preserve its full speech/AX label plus the visible secondary action.
+    final compactMapArrival =
+        narrowLargeText && nearby && _currentArrival == null && _target == null;
     final visibleInstruction = compactFacing
         ? _text('請停低。行走方向未確認。', 'Stop. Walking direction unknown.')
+        : compactMapArrival
+        ? _text('接近地圖目的地。入口未核對。', 'Near map destination. Entrance not checked.')
         : guiding &&
               widget.settings.language == AppLanguage.english &&
               narrowLargeText
@@ -3304,6 +3311,16 @@ class _NavigationPageState extends State<NavigationPage>
               ),
             ),
           ],
+          if (compactMapArrival)
+            ExcludeSemantics(
+              child: Text(
+                _text(
+                  '請自行核對位置；可以完成戶外導航。',
+                  'Check your position; you can finish outdoor guidance.',
+                ),
+                textAlign: TextAlign.center,
+              ),
+            ),
           if (_canRetryArrival)
             OutlinedButton(
               key: const ValueKey('retry-mall-pairing'),
@@ -3383,7 +3400,7 @@ class _NavigationPageState extends State<NavigationPage>
             : context.tr(nearby && _target == null ? '完成導航' : '結束導航'),
         size: GuideActionSize.compact,
         visibleLabel: _ordinaryFinish
-            ? _text('完成戶外', 'Finish')
+            ? (narrowLargeText ? _text('完成', 'End') : _text('完成戶外', 'Finish'))
             : nearby
             ? null
             : _text('結束', 'End'),

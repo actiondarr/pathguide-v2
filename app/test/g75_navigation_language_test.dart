@@ -32,7 +32,7 @@ class _RouteService extends gps.Services {
   @override
   Future<WalkingRoute> calculate(Coordinate origin, Place destination) async {
     calculations++;
-    return path;
+    return routePending?.future ?? path;
   }
 }
 
@@ -57,7 +57,8 @@ class _Harness {
   late AppSettings settings;
   final WidgetTester t;
   final _RouteService service;
-  final ({bool english, bool large, bool reader, bool announce}) cfg;
+  final ({bool english, bool compact, bool large, bool reader, bool announce})
+  cfg;
   late final nav = NavigationController(
     searchService: service,
     routeService: service,
@@ -90,7 +91,7 @@ class _Harness {
       measureRealLayout: measureRealLayout,
     );
     t.view.devicePixelRatio = 1;
-    t.view.physicalSize = cfg.large
+    t.view.physicalSize = cfg.compact
         ? const Size(320, 568)
         : const Size(430, 932);
     addTearDown(t.view.reset);
@@ -378,13 +379,15 @@ void main() {
   );
 
   for (final english in [false, true]) {
-    for (final large in [false, true]) {
+    for (final form in ['430', '430x2', '320', '320x2']) {
+      final large = form.endsWith('x2'), compact = form.startsWith('320');
       for (final reader in [false, true]) {
         testWidgets(
-          'G75 explicit map maneuver, unchanged road name and live cue en=$english large=$large reader=$reader',
+          'G75 explicit map maneuver, unchanged road name and live cue en=$english form=$form reader=$reader',
           (t) async {
             final h = _Harness(t, _RouteService(_realLeft()), (
               english: english,
+              compact: compact,
               large: large,
               reader: reader,
               announce: true,
@@ -419,7 +422,7 @@ void main() {
 
               await captureG15(
                 t,
-                'g75-map-turn-${english ? "en" : "zh"}-${large ? "320x2" : "430"}-${reader ? "ax" : "voice"}',
+                'g75-map-turn-${english ? "en" : "zh"}-$form-${reader ? "ax" : "voice"}',
               );
               expect(h.nav.hasDirection, isTrue);
               expect(h.card, contains(expectedTurn));
@@ -516,6 +519,12 @@ void main() {
               await t.pumpAndSettle();
               expect(h.nav.hasDirection, isFalse);
               expect(h.card, isNot(contains(expectedTurn)));
+              final warning = t.widget<GuideStatus>(find.byType(GuideStatus));
+              expect(warning.message, contains(english ? 'Stop' : '請停低'));
+              await captureG15(
+                t,
+                'g75-map-expired-${english ? "en" : "zh"}-$form-${reader ? "ax" : "voice"}',
+              );
               expect(
                 find.byKey(const ValueKey('outdoor-current-address')),
                 findsNothing,
@@ -524,8 +533,135 @@ void main() {
                 find.byKey(const ValueKey('outdoor-current-remaining')),
                 findsNothing,
               );
+              final priorDestination = h.nav.destination;
+              final retry = find.bySemanticsLabel(
+                english ? 'Recheck location' : '重新定位',
+              );
+              expect(retry.hitTestable(), findsOneWidget);
+              final retryNode = t.getSemantics(retry);
+              t.semantics.tap(
+                find.semantics.byPredicate((n) => n.id == retryNode.id),
+              );
+              await t.pumpAndSettle();
+              expect(identical(h.nav.destination, priorDestination), isTrue);
+              expect(h.nav.hasDirection, isFalse);
+              expect(h.card, isNot(contains(expectedTurn)));
+              await captureG15(
+                t,
+                'g75-map-recheck-${english ? "en" : "zh"}-$form-${reader ? "ax" : "voice"}',
+              );
             } finally {
               sem.dispose();
+              await h.close();
+            }
+          },
+          variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+        );
+        testWidgets(
+          'G75 ordinary map near arrival does not certify an entrance en=$english form=$form reader=$reader',
+          (t) async {
+            final h = _Harness(t, _RouteService(_realLeft()), (
+              english: english,
+              compact: compact,
+              large: large,
+              reader: reader,
+              announce: true,
+            ));
+            final semantics = t.ensureSemantics();
+            try {
+              await h.open(methodChannelVoice: true, measureRealLayout: true);
+              await h.fix(0);
+              await h.fix(0);
+              for (var x = 1; x <= 100; x++) {
+                await h.walk(x.toDouble(), 0, heading: 90);
+              }
+              for (var y = 1; y <= 99 && !h.nav.isNearDestination; y++) {
+                await h.walk(100, y.toDouble(), heading: 0);
+              }
+              expect(h.nav.isNearDestination, isTrue);
+              final card = t.widget<GuideStatus>(find.byType(GuideStatus));
+              final full = card.semanticMessage ?? card.message;
+              expect(
+                full,
+                contains(english ? 'Actual entrance not checked' : '實際入口尚未核對'),
+              );
+              final cue = card.message;
+              if (compact && large) {
+                expect(
+                  cue,
+                  contains(english ? 'Entrance not checked' : '入口未核對'),
+                );
+                final finish = find.bySemanticsLabel(
+                  english ? 'Finish outdoor navigation' : '完成戶外導航',
+                );
+                expect(finish.hitTestable(), findsOneWidget);
+                final finishText = find.descendant(
+                  of: finish,
+                  matching: find.text(english ? 'End' : '完成'),
+                );
+                expect(finishText, findsOneWidget);
+
+                expect(
+                  find.text(
+                    english
+                        ? 'Check your position; you can finish outdoor guidance.'
+                        : '請自行核對位置；可以完成戶外導航。',
+                  ),
+                  findsOneWidget,
+                );
+              }
+              final rich = find.descendant(
+                of: find.text(cue),
+                matching: find.byType(RichText),
+              );
+              final paragraph = t.renderObject<RenderParagraph>(rich);
+              final origin = paragraph.localToGlobal(Offset.zero);
+              final viewport = t.getRect(
+                find.byKey(const ValueKey('guide-camera-scroll')),
+              );
+              for (final box in paragraph.getBoxesForSelection(
+                TextSelection(baseOffset: 0, extentOffset: cue.length),
+              )) {
+                final p = box.toRect().shift(origin);
+                expect(p.top, greaterThanOrEqualTo(viewport.top - .5));
+                expect(
+                  p.bottom,
+                  lessThanOrEqualTo(viewport.bottom + .5),
+                  reason:
+                      'Whole current arrival warning stays above fixed actions',
+                );
+              }
+              await captureG15(
+                t,
+                'g75-map-arrival-${english ? "en" : "zh"}-$form-${reader ? "ax" : "voice"}',
+              );
+              final help = find.byKey(const ValueKey('navigation-help'));
+              expect(help.hitTestable(), findsOneWidget);
+              final n = t.getSemantics(help);
+              expect(
+                n.getSemanticsData().hasAction(SemanticsAction.tap),
+                isTrue,
+              );
+              t.semantics.tap(
+                find.semantics.byPredicate((value) => value.id == n.id),
+              );
+              await t.pumpAndSettle();
+              final close = find.text(english ? 'Close help' : '關閉求助');
+              expect(close, findsOneWidget);
+              await captureG15(
+                t,
+                'g75-map-help-${english ? "en" : "zh"}-$form-${reader ? "ax" : "voice"}',
+              );
+              await t.ensureVisible(close);
+              await t.tap(close);
+              await t.pumpAndSettle();
+              expect(h.nav.hasDirection, isFalse);
+              expect(
+                find.bySemanticsLabel(english ? 'Resume navigation' : '繼續導航'),
+                findsOneWidget,
+              );
+            } finally {
+              semantics.dispose();
               await h.close();
             }
           },

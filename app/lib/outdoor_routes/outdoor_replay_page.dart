@@ -2368,8 +2368,24 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
         context.needsLiveRegion &&
         fallback != null &&
         (fallback == statusText || fallback.startsWith('$statusText '));
+    final compactArrival =
+        MediaQuery.sizeOf(context).width < 350 &&
+        MediaQuery.textScalerOf(context).scale(16) > 24 &&
+        state == OutdoorReplayState.nearEnd &&
+        replay.lastRecordedSection &&
+        !replay.partial &&
+        !replay.nextManualGapConnection &&
+        !replay.nextPartlyNotedGap &&
+        !_sceneBorrowing &&
+        _currentHeadingMessage == null;
     final card = GuideStatus(
-      message: statusText,
+      message: compactArrival
+          ? tr(
+              '接近實錄終點。定位未能分辨入口。',
+              'Near recorded endpoint. GPS cannot identify entrance.',
+            )
+          : statusText,
+      semanticMessage: compactArrival ? statusText : null,
       icon:
           state == OutdoorReplayState.following &&
               replay.hasDirectionAt(now) &&
@@ -2429,6 +2445,13 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
             )
           else
             card,
+          if (compactArrival)
+            ExcludeSemantics(
+              child: Text(
+                tr('請核對你當日到達嘅位置。', 'Check where the recording ended.'),
+                textAlign: TextAlign.center,
+              ),
+            ),
           if (!_sceneBorrowing &&
               state == OutdoorReplayState.following &&
               replay.hasDirectionAt(now))
