@@ -1362,7 +1362,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
   String _directionWaitStatus() => _directionWaitPhase >= 2
       ? tr(
           '暫時未能確認行進方向。請保持原位，可以求助。',
-          'Travel direction is still unconfirmed. Stay where you are and ask for help if needed.',
+          'Direction unconfirmed. Stay still. Ask for help.',
         )
       : _replay?.canCheckFacing(now) == true
       ? tr(
@@ -1424,8 +1424,8 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
           : tr(
               _return ? '已對上實錄軌跡，沿已核對回程方向重行。' : '已對上實錄軌跡，沿錄製方向重行。',
               _return
-                  ? 'Matched the recorded track. Follow the verified return direction.'
-                  : 'Matched the recorded track. Follow the recorded direction.',
+                  ? 'Matched the recorded track. Follow the return route.'
+                  : 'Matched the recorded track. Follow it forward.',
             ),
     OutdoorReplayState.offRoute => tr(
       '你可能已偏離實錄路線。請停低，按「重新確認位置」。等手機重新對上路線先再行。',
