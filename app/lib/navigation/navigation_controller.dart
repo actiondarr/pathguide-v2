@@ -18,6 +18,8 @@ import 'route_progress.dart';
 /// location provider never gets a new identity from callback delivery time.
 abstract interface class SyntheticNavigationClock {}
 
+enum NavigationDirectionTransition { first, recovered }
+
 enum NavigationHoldReason {
   waiting,
   firstMatch,
@@ -770,8 +772,28 @@ class NavigationController extends ChangeNotifier {
   }
 
   bool announcementIsStatus = false;
-  void _say(String text, {bool status = false}) {
+  NavigationDirectionTransition? _directionTransition;
+  String describeTransition(String instruction, AppLanguage language) {
+    if (!hasDirection || progress?.turnPrompt != null) return instruction;
+    final en = language == AppLanguage.english;
+    return switch (_directionTransition) {
+      NavigationDirectionTransition.first =>
+        en
+            ? 'Walking direction confirmed. $instruction'
+            : '已確認行走方向。$instruction',
+      NavigationDirectionTransition.recovered =>
+        en ? 'Guidance resumed. $instruction' : '已恢復導航。$instruction',
+      null => instruction,
+    };
+  }
+
+  void _say(
+    String text, {
+    bool status = false,
+    NavigationDirectionTransition? transition,
+  }) {
     announcementIsStatus = status;
+    _directionTransition = transition;
     announcement = text;
     announcementId++;
   }
@@ -1775,6 +1797,7 @@ class NavigationController extends ChangeNotifier {
     // expired vote, and the getter never exposes the gap to a caller.
     _expireTravelCourse();
     final wasGivingDirection = hasDirection;
+    final hadGuidedBefore = _hasEverGuided;
     final expired = _expiredObservation;
     if (expired != null) _expireEvidence(expired);
     if (_permissionLost) return;
@@ -1930,7 +1953,12 @@ class NavigationController extends ChangeNotifier {
     } else {
       message = '導航中。';
       if (!wasGivingDirection || recovering) {
-        _say(nextInstruction());
+        _say(
+          nextInstruction(),
+          transition: hadGuidedBefore
+              ? NavigationDirectionTransition.recovered
+              : NavigationDirectionTransition.first,
+        );
       } else if (update.message != null) {
         _say(
           update.message == tracker.instruction

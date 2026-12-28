@@ -1488,7 +1488,10 @@ class _NavigationPageState extends State<NavigationPage>
         final translated = checkingPosition
             ? _statusMessage(view)
             : guiding && _nav.nextInstruction() == text
-            ? _nav.nextInstruction(language: lang)
+            ? _nav.describeTransition(
+                _nav.nextInstruction(language: lang),
+                lang,
+              )
             : guiding && _nav.progress?.turnPrompt == text
             ? _nav.progress?.turnPromptFor(lang) ?? text
             : text;

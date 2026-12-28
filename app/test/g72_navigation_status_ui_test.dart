@@ -239,6 +239,52 @@ class _Harness {
 
 void main() {
   _g74Cases();
+  for (final en in [false, true]) {
+    testWidgets(
+      'G74 first direction and restored direction have distinct feedback en=$en',
+      (t) async {
+        final h = _Harness(t, _G74Compass(), (
+          english: en,
+          large: false,
+          reader: en,
+          announce: true,
+        ));
+        final sem = t.ensureSemantics();
+        try {
+          await h.open(methodChannelVoice: true);
+          await h.fix(0);
+          await h.fix(0);
+          final out = en ? h.ax : h.words;
+          final first = en ? 'Walking direction confirmed.' : '已確認行走方向。';
+          final resume = en ? 'Guidance resumed.' : '已恢復導航。';
+          expect(
+            out.where((s) => s.contains(first) || s.contains(resume)),
+            isEmpty,
+          );
+          await h.walk(1, 0, heading: 90);
+          await h.walk(2, 0, heading: 90);
+          await h.walk(3, 0, heading: 90);
+          expect(h.nav.hasDirection, isTrue);
+          expect(out.where((s) => s.contains(first)), hasLength(1));
+          await h.fix(3, 0, 25);
+          expect(h.nav.hasDirection, isFalse);
+          await h.fix(3);
+          await h.fix(3);
+          expect(h.nav.hasDirection, isFalse);
+          expect(out.where((s) => s.contains(resume)), isEmpty);
+          await h.walk(4, 0, heading: 90);
+          await h.walk(5, 0, heading: 90);
+          await h.walk(6, 0, heading: 90);
+          expect(h.nav.hasDirection, isTrue);
+          expect(out.where((s) => s.contains(resume)), hasLength(1));
+        } finally {
+          sem.dispose();
+          await h.close();
+        }
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
   for (final mode in [(false, true), (true, true), (false, false)]) {
     final (stale, announce) = mode;
     testWidgets(
