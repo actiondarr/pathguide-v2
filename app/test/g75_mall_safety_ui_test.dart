@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/l10n/app_language.dart';
@@ -35,9 +36,12 @@ typedef _Photo = ({
 /// The same real guidance page, encrypted map, camera lease and native
 /// comparison protocol as a live trip. Only the platform evidence is synthetic.
 class _IndoorUi {
-  _IndoorUi(this.t, {required this.english, required this.compact});
+  _IndoorUi(this.t, {required this.english, required this.compact, bool? large})
+    : large = large ?? compact;
   final WidgetTester t;
-  final bool english, compact;
+  final bool english, compact, large;
+  String get layout =>
+      '${english ? "en" : "zh"}-${compact ? 320 : 430}-${large ? "2x" : "1x"}';
   late final AppSettings settings;
   late final MallStore store;
   late final MallSavedMap saved;
@@ -225,7 +229,7 @@ class _IndoorUi {
     final theme = await g15CaptureTheme(t, measureRealLayout: true);
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = compact ? const Size(320, 568) : const Size(430, 932);
-    if (compact) t.platformDispatcher.textScaleFactorTestValue = 2;
+    if (large) t.platformDispatcher.textScaleFactorTestValue = 2;
     addTearDown(t.view.reset);
     addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
     await t.pumpWidget(
@@ -330,6 +334,79 @@ class _IndoorUi {
     await t.pump();
   }
 
+  Future<void> primaryVisible(String action, {required String evidence}) async {
+    final primary = card.message;
+    final fullMessage = full;
+    expect(primary.toLowerCase(), contains(action.toLowerCase()));
+    final cardText = find.descendant(
+      of: find.byType(GuideStatus),
+      matching: find.text(primary),
+    );
+    expect(cardText, findsOneWidget);
+    final rich = find.descendant(of: cardText, matching: find.byType(RichText));
+    final paragraph = t.renderObject<RenderParagraph>(rich);
+    final screen = Offset.zero & t.view.physicalSize / t.view.devicePixelRatio;
+    final viewport = t
+        .getRect(find.byKey(const ValueKey('guide-camera-scroll')))
+        .intersect(screen)
+        .inflate(.5);
+    expect(paragraph.didExceedMaxLines, isFalse);
+    final boxes = paragraph.getBoxesForSelection(
+      TextSelection(baseOffset: 0, extentOffset: primary.length),
+    );
+    expect(boxes, isNotEmpty);
+    for (final box in boxes) {
+      final rect = Rect.fromPoints(
+        paragraph.localToGlobal(box.toRect().topLeft),
+        paragraph.localToGlobal(box.toRect().bottomRight),
+      );
+      expect(
+        viewport.contains(rect.topLeft) && viewport.contains(rect.bottomRight),
+        isTrue,
+        reason:
+            'Primary instruction outside viewport $layout: $primary, $rect, $viewport',
+      );
+    }
+    final semantics = t.ensureSemantics();
+    try {
+      await t.pump();
+      expect(
+        t.getSemantics(cardText).getSemanticsData().label,
+        contains(fullMessage),
+      );
+    } finally {
+      semantics.dispose();
+    }
+    await captureG15(t, 'g75-indoor-$layout-$evidence');
+  }
+
+  Future<void> helpAndResume({required int steps}) async {
+    final starts = native.calls.where((c) => c == 'start').length;
+    await tapTool(l('暫停導航並求助', 'Pause guidance and get help'));
+    await waitFor(t, find.byType(AlertDialog));
+    expect(
+      find.text(l('求助，導航已暫停', 'Get help. Guidance paused.')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('navigation-call-contact')), findsNothing);
+    await captureG15(t, 'g75-indoor-$layout-help');
+    await tapText(l('關閉求助', 'Close help'));
+    await t.pumpAndSettle();
+    noArrival();
+    expect(native.calls.where((c) => c == 'start').length, starts);
+    await tapText(l('重新定位並繼續', 'Recheck position and resume'));
+    await until(
+      () => native.calls.where((c) => c == 'start').length == starts + 1,
+    );
+    await waitFor(t, find.byType(GuideRouteHeading));
+    await frame(6, steps: steps, signs: ['L9']);
+    noArrival();
+    await frame(6, steps: steps);
+    noArrival();
+    await frame(6, steps: steps);
+    await arrival();
+  }
+
   Future<void> toFork() async {
     await frame(1);
     await frame(1);
@@ -340,6 +417,7 @@ class _IndoorUi {
 
   Future<void> atDoor() async {
     await toFork();
+    await primaryVisible(l('右轉', 'Turn right'), evidence: 'door-turn');
     await frame(5, steps: 9, still: false);
     expect(
       full,
@@ -347,6 +425,10 @@ class _IndoorUi {
     );
     await frame(5, steps: 9);
     await frame(5, steps: 9);
+    await primaryVisible(
+      l('繼續行', 'Continue along the recorded passage'),
+      evidence: 'door-following',
+    );
     expect(
       full,
       contains(l('沿已錄通道繼續行', 'Continue along the recorded passage')),
@@ -365,6 +447,9 @@ class _IndoorUi {
     expect(find.textContaining(arrivalWords), findsOneWidget);
     expect(find.text(finish), findsOneWidget);
     expect(find.text(returnTrip), findsOneWidget);
+    expect(find.text(finish).hitTestable(), findsOneWidget);
+    expect(find.text(returnTrip).hitTestable(), findsOneWidget);
+    await captureG15(t, 'g75-indoor-$layout-arrival');
     final replay = find.text(repeatArrival);
     if (replay.evaluate().isEmpty) {
       await t.scrollUntilVisible(
@@ -402,11 +487,22 @@ class _IndoorUi {
 
 void main() {
   for (final english in [false, true]) {
-    for (final compact in [false, true]) {
+    for (final config in [
+      (false, false),
+      (false, true),
+      (true, false),
+      (true, true),
+    ]) {
+      final (compact, large) = config;
       testWidgets(
-        'G75 original UI door contradiction and complete/return availability en=$english compact=$compact',
+        'G75 door contradiction and complete/return en=$english narrow=$compact large=$large',
         (t) async {
-          final h = _IndoorUi(t, english: english, compact: compact);
+          final h = _IndoorUi(
+            t,
+            english: english,
+            compact: compact,
+            large: large,
+          );
           await h.ready();
           try {
             await h.atDoor();
@@ -414,6 +510,7 @@ void main() {
             await h.frame(999, steps: 12, signs: ['L9']);
             h.noArrival();
             expect(h.turn, isFalse);
+            await h.primaryVisible(h.l('停低', 'Stop'), evidence: 'door-stop');
             expect(
               h.full,
               contains(h.l('樓層牌同記錄唔一致', 'floor sign does not match')),
@@ -436,19 +533,34 @@ void main() {
             h.noArrival();
             await h.frame(6, steps: 12);
             await h.arrival();
-            // A different genuine position or walking away invalidates the
-            // newly proven arrival. The previous receipt cannot be reused.
+            // Recheck with VoiceOver off too. A different genuine position
+            // or walking away invalidates the newly proven arrival.
+            h.useReader(false);
+            await t.pump();
+            h.tts.clear();
             if (english) {
               await h.frame(8, steps: 15, still: false);
             } else {
               await h.frame(999, steps: 15, still: false);
             }
             h.noArrival();
-            await h.frame(6, steps: 15);
-            h.noArrival();
-            await h.frame(6, steps: 15);
-            await h.arrival();
-            if (compact) {
+            await h.until(
+              () => h.tts.any(
+                (s) => s.contains(h.l('方向提示已暫停', 'Directions paused')),
+              ),
+            );
+            expect(h.tts.any((s) => s.contains(h.arrivalWords)), isFalse);
+            await h.primaryVisible(
+              h.l(
+                compact && large ? '停低' : '企定',
+                compact && large ? 'Stop' : 'Stand still',
+              ),
+              evidence: 'door-lost-tts',
+            );
+            // Actual Help pauses the same camera and cannot restore arrival.
+            // Closing it is not resume permission; independently recheck.
+            await h.helpAndResume(steps: 15);
+            if (english) {
               await h.tapText(h.returnTrip);
               await waitFor(t, find.byType(MallReturnPage));
               expect(h.completed, 0);
@@ -509,60 +621,150 @@ void main() {
     );
   }
 
-  testWidgets(
-    'G75 original real multi-lift exit expiry denies wrong layout and wrong floor until fresh paired proof',
-    (t) async {
-      final h = _IndoorUi(t, english: false, compact: false);
-      await h.ready(lifts: true);
-      try {
-        await h.toFork();
-        await h.frame(11, steps: 9, still: false);
-        expect(h.full, contains('沿已錄通道繼續行'));
-        await h.frame(12, steps: 12, still: false);
-        expect(h.turn, isFalse);
-        expect(h.full, contains('升降機去 L7'));
-        await h.frame(13, steps: 12, signs: ['L7']);
-        expect(h.turn, isFalse);
-        await h.frame(13, steps: 12, signs: ['L7']);
-        expect(h.card.icon, Icons.turn_left_rounded);
-        h.ax.clear();
-        await t.runAsync(
-          () => Future<void>.delayed(const Duration(seconds: 6)),
-        );
-        await t.pump(const Duration(seconds: 6));
-        expect(h.turn, isFalse);
-        await h.frame(
-          13,
-          steps: 12,
-          still: false,
-          wrongLayout: true,
-          signs: ['L9'],
-        );
-        expect(h.turn, isFalse);
-        await h.frame(
-          13,
-          steps: 12,
-          still: false,
-          wrongLayout: true,
-          signs: ['L9'],
-        );
-        expect(h.turn, isFalse);
-        expect(h.ax.any((s) => s.contains('喺呢度左轉')), isFalse);
-        await h.frame(13, steps: 12, signs: ['L7']);
-        expect(h.turn, isFalse);
-        await h.frame(13, steps: 12, signs: ['L7']);
-        expect(h.card.icon, Icons.turn_left_rounded);
-        expect(h.full, contains('已確認 L7 出口'));
-        await h.frame(17, steps: 15, still: false);
-        expect(h.full, contains('沿已錄通道繼續行'));
-        await h.frame(18, steps: 18, still: false);
-        expect(h.full, contains('升降機去 L9'));
-      } finally {
-        await h.close();
-      }
-    },
-    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
-  );
+  for (final english in [false, true]) {
+    for (final config in [
+      (false, false),
+      (false, true),
+      (true, false),
+      (true, true),
+    ]) {
+      final (compact, large) = config;
+      testWidgets(
+        'G75 original real multi-lift exit expiry proof en=$english narrow=$compact large=$large',
+        (t) async {
+          final h = _IndoorUi(
+            t,
+            english: english,
+            compact: compact,
+            large: large,
+          );
+          await h.ready(lifts: true);
+          try {
+            await h.toFork();
+            await h.primaryVisible(
+              h.l('左轉', 'Turn left'),
+              evidence: 'lift-turn',
+            );
+            await h.frame(11, steps: 9, still: false);
+            expect(
+              h.full,
+              contains(h.l('沿已錄通道繼續行', 'Continue along the recorded passage')),
+            );
+            await h.primaryVisible(
+              h.l('繼續行', 'Continue along the recorded passage'),
+              evidence: 'lift-following',
+            );
+            await h.frame(12, steps: 12, still: false);
+            expect(h.turn, isFalse);
+            expect(h.full, contains(h.l('升降機去 L7', 'to L7')));
+            await h.primaryVisible(
+              h.l('步行提示已停', 'Walking directions paused'),
+              evidence: 'lift-wait',
+            );
+            // Actual stationary at the recorded wait point may release lift
+            // transfer but never walking direction.
+            await h.frame(12, steps: 12);
+            await h.primaryVisible(
+              h.l('請搭', 'Take lift'),
+              evidence: 'lift-transfer',
+            );
+            expect(h.turn, isFalse);
+            await h.frame(13, steps: 12, signs: ['L7']);
+            expect(h.turn, isFalse);
+            await h.frame(13, steps: 12, signs: ['L7']);
+            expect(h.card.icon, Icons.turn_left_rounded);
+            await h.primaryVisible(
+              h.l('左轉', 'Turn left'),
+              evidence: 'lift-landed',
+            );
+            h.ax.clear();
+            // Each poll's real encrypted-map receipt can finish before
+            // advancing fake timers. Keep the full six-second real expiry;
+            // do not manufacture a storage timeout by jumping every timer.
+            for (var i = 0; i < 30; i++) {
+              await t.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 200)),
+              );
+              await t.pump(const Duration(milliseconds: 200));
+            }
+            expect(h.turn, isFalse);
+            await h.primaryVisible(
+              h.l(
+                compact && large ? '停低' : '企定',
+                compact && large ? 'Stop' : 'Stand still',
+              ),
+              evidence: 'lift-expired',
+            );
+            await h.frame(
+              13,
+              steps: 12,
+              still: false,
+              wrongLayout: true,
+              signs: ['L9'],
+            );
+            expect(h.turn, isFalse);
+            await h.frame(
+              13,
+              steps: 12,
+              still: false,
+              wrongLayout: true,
+              signs: ['L9'],
+            );
+            expect(h.turn, isFalse);
+            expect(
+              h.ax.any((s) => s.contains(h.l('喺呢度左轉', 'Turn left here'))),
+              isFalse,
+            );
+            await h.primaryVisible(
+              h.l('樓層', 'floor sign'),
+              evidence: 'lift-invalid',
+            );
+            // Repeat a valid hold in the other actual speech mode, never as
+            // an old turn or a second native/A11y publication.
+            h.useReader(false);
+            await t.pump();
+            h.tts.clear();
+            await h.tapTool(h.l('重聽目前狀態', 'Repeat current status'));
+            await h.until(() => h.tts.isNotEmpty);
+            expect(
+              h.tts.any((s) => s.contains(h.l('喺呢度左轉', 'Turn left here'))),
+              isFalse,
+            );
+            await h.frame(13, steps: 12, signs: ['L7']);
+            expect(h.turn, isFalse);
+            await h.frame(13, steps: 12, signs: ['L7']);
+            expect(h.card.icon, Icons.turn_left_rounded);
+            expect(h.full, contains(h.l('已確認 L7 出口', 'L7 exit confirmed')));
+            // User pause cannot retain that turn. Actual resume must verify
+            // this already-recorded lift exit in full again.
+            await h.tapTool(h.l('暫停室內導航', 'Pause indoor navigation'));
+            await waitFor(
+              t,
+              find.text(h.l('重新定位並繼續', 'Recheck position and resume')),
+            );
+            await h.tapText(h.l('重新定位並繼續', 'Recheck position and resume'));
+            await waitFor(t, find.byType(GuideRouteHeading));
+            await h.frame(13, steps: 12, signs: ['L9']);
+            expect(h.turn, isFalse);
+            await h.frame(13, steps: 12, signs: ['L7']);
+            expect(h.turn, isFalse);
+            await h.frame(13, steps: 12, signs: ['L7']);
+            expect(h.card.icon, Icons.turn_left_rounded);
+            await h.frame(17, steps: 15, still: false);
+            expect(
+              h.full,
+              contains(h.l('沿已錄通道繼續行', 'Continue along the recorded passage')),
+            );
+            await h.frame(18, steps: 18, still: false);
+            expect(h.full, contains(h.l('升降機去 L9', 'to L9')));
+          } finally {
+            await h.close();
+          }
+        },
+        variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      );
+    }
+  }
 
   testWidgets(
     'G75 expired or backgrounded arrival does not retain completion, then recovery requires fresh door pair',
