@@ -73,8 +73,14 @@ class _Harness {
       cfg.english ? AppLanguage.english : AppLanguage.chinese;
   String get card => t.widget<GuideStatus>(find.byType(GuideStatus)).message;
 
-  Future<void> open({bool methodChannelVoice = false}) async {
-    final theme = await g15CaptureTheme(t);
+  Future<void> open({
+    bool methodChannelVoice = false,
+    bool measureRealLayout = false,
+  }) async {
+    final theme = await g15CaptureTheme(
+      t,
+      measureRealLayout: measureRealLayout,
+    );
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = (cfg.large || compactNormal)
         ? const Size(320, 568)
@@ -468,7 +474,7 @@ void main() {
             announce: true,
           ), compactNormal: form == '320');
           final part = "g72-ux-${english ? 'en' : 'zh'}-$form";
-          await h.open(methodChannelVoice: true);
+          await h.open(methodChannelVoice: true, measureRealLayout: true);
           final semantics = t.ensureSemantics();
           Future<void> tap(String label) async {
             final button = find.bySemanticsLabel(label);
@@ -493,6 +499,34 @@ void main() {
           await h.fix(0);
           await h.fix(0);
           await captureG15(t, '$part-facing-unconfirmed');
+          final facingViewport = t.getRect(
+            find.byKey(const ValueKey('guide-camera-scroll')),
+          );
+          final facingText = t.getRect(find.text(h.card));
+          final actualStatus = t.widget<GuideStatus>(find.byType(GuideStatus));
+          final fullStatus = english
+              ? 'Stop. Position matched. Walking direction is not verified.'
+              : '請停低。已核對位置。未能確認行走方向。';
+          expect(actualStatus.semanticMessage, fullStatus);
+          expect(h.nav.hasDirection, isFalse);
+          expect(h.ax.where((words) => words == fullStatus), hasLength(1));
+          await tap(repeatStatus);
+          expect(h.ax.where((words) => words == fullStatus), hasLength(2));
+          expect(facingText.top, greaterThanOrEqualTo(facingViewport.top));
+          expect(
+            facingText.bottom,
+            lessThanOrEqualTo(facingViewport.bottom + 0.001),
+            reason:
+                'The whole visible stop and direction-unverified warning must fit above fixed actions: $part',
+          );
+          expect(find.bySemanticsLabel(repeatStatus), findsOneWidget);
+          expect(find.bySemanticsLabel(help), findsOneWidget);
+          expect(
+            find
+                .bySemanticsLabel(english ? 'Check camera direction' : '核對鏡頭朝向')
+                .hitTestable(),
+            findsOneWidget,
+          );
           for (int i = 1; i <= 51; i++) {
             await h.walk(i.toDouble(), 0, heading: 90);
           }

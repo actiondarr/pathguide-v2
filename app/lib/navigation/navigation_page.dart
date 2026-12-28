@@ -3180,13 +3180,20 @@ class _NavigationPageState extends State<NavigationPage>
             _liveStartProof?.call() == true
         ? '$_liveStartPrefix ${appText(instruction, widget.settings.language)}'
         : appText(instruction, widget.settings.language);
-    // Keep the full spoken distance and the entire turn. Compact only the
-    // standard English distance prefix on narrow, large-text displays.
-    final visibleInstruction =
-        guiding &&
-            widget.settings.language == AppLanguage.english &&
-            MediaQuery.sizeOf(context).width < 350 &&
-            MediaQuery.textScalerOf(context).scale(16) > 24
+    final narrowLargeText =
+        MediaQuery.sizeOf(context).width < 350 &&
+        MediaQuery.textScalerOf(context).scale(16) > 24;
+    // The stop warning must fit above the fixed camera actions without
+    // scrolling. Keep the matched-position and optical details immediately
+    // beneath it, and retain the same full spoken/accessible instruction.
+    final compactFacing =
+        narrowLargeText &&
+        view.phase == NavigationUserPhase.confirmingDirection;
+    final visibleInstruction = compactFacing
+        ? _text('請停低。行走方向未確認。', 'Stop. Walking direction unknown.')
+        : guiding &&
+              widget.settings.language == AppLanguage.english &&
+              narrowLargeText
         ? fullInstruction.replaceFirstMapped(
             RegExp(r'^(?:Prepare\. )?In about ([0-9]+) metres?, '),
             (m) => '≈${m[1]} m\n',
@@ -3273,6 +3280,17 @@ class _NavigationPageState extends State<NavigationPage>
             tone: !guiding ? GuideTone.yellow : GuideTone.green,
             announce: context.needsLiveRegion,
           ),
+          if (compactFacing) ...[
+            const SizedBox(height: 8),
+            // The primary card already contains the full screen-reader label.
+            // Do not create a second accessibility announcement.
+            ExcludeSemantics(
+              child: Text(
+                nav.facingHoldTextFor(widget.settings.language),
+                textAlign: TextAlign.center,
+              ),
+            ),
+          ],
           if (_canRetryArrival)
             OutlinedButton(
               key: const ValueKey('retry-mall-pairing'),

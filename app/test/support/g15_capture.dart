@@ -10,8 +10,14 @@ import 'package:flutter_test/flutter_test.dart';
 const g15CaptureFolder = String.fromEnvironment('PATHGUIDE_G15_CAPTURE');
 var _fontsReady = false;
 
-Future<ThemeData?> g15CaptureTheme(WidgetTester tester) async {
-  if (g15CaptureFolder.isEmpty) return null;
+Future<ThemeData?> g15CaptureTheme(
+  WidgetTester tester, {
+  bool measureRealLayout = false,
+}) async {
+  // Flutter's default test font (Ahem) uses same-width square glyphs.
+  // For an actual viewport-fit assertion use readable system font metrics,
+  // independently of whether we're also saving a screenshot.
+  if (g15CaptureFolder.isEmpty && !measureRealLayout) return null;
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(430, 932);
   addTearDown(tester.view.resetDevicePixelRatio);
@@ -22,7 +28,14 @@ Future<ThemeData?> g15CaptureTheme(WidgetTester tester) async {
       : Platform.isLinux
       ? '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc'
       : null;
-  if (snapshotFont == null || !File(snapshotFont).existsSync()) return theme;
+  if (snapshotFont == null || !File(snapshotFont).existsSync()) {
+    if (measureRealLayout) {
+      throw StateError(
+        'Viewport-fit validation requires the local CJK system font: $snapshotFont',
+      );
+    }
+    return theme;
+  }
   if (!_fontsReady) {
     await tester.runAsync(() async {
       final font = FontLoader('G15Snapshot')
