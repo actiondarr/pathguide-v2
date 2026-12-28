@@ -2791,13 +2791,13 @@ class _MallRecordPageState extends State<MallRecordPage>
         return (
           details: [
             _nextStep(
-              _guidedMode
-                  ? '喺入口面向商場入面；其他起點就面向去程。拍低前面嘅固定地標。'
-                  : '企喺實際出發位置，手機向前，對準易認嘅固定景物。',
-              _guidedMode
-                  ? 'At an entrance, face into the mall. At other starts, face along the route. Photograph a fixed landmark ahead.'
-                  : 'Stand at the actual starting point and aim the phone forward at a distinctive fixed feature.',
+              _guidedMode ? '喺入口，就面向商場入面。' : '企喺實際出發位置，手機向前，對準易認嘅固定景物。',
+              _guidedMode ? 'At an entrance, face into the mall.' : 'Stand at the actual starting point and aim the phone forward at a distinctive fixed feature.',
             ),
+            if (_guidedMode) ...[
+              Text(t('其他起點就面向去程。', 'At other starts, face along the route.')),
+              Text(t('拍低前面嘅固定地標。', 'Photograph a fixed landmark ahead.')),
+            ],
           ],
           actions: [
             _shutter(
@@ -2843,13 +2843,21 @@ class _MallRecordPageState extends State<MallRecordPage>
           Text(
             t('入口位於行走方向$side。', 'As you approached, the entrance was $side.'),
           ),
-          if (_guidedMode)
+          if (_guidedMode) ...[
+            Text(t('可以加另一間店。', 'Add another shop.')),
             Text(
               t(
-                '可以加另一間店：由呢度繼續，或者返到已錄分叉再錄。唔加店就揀「完成錄製，檢查路線」。',
-                'Add another shop from here or return to a recorded junction. If finished, choose Finish recording and review route.',
+                '可以由呢度繼續，或者返到已錄分叉再錄。',
+                'Continue here or return to a recorded junction.',
               ),
             ),
+            Text(
+              t(
+                '唔加店就揀「完成錄製，檢查路線」。',
+                'If finished, choose Finish recording and review route.',
+              ),
+            ),
+          ],
           if (_departureNode != null)
             _button(
               '由目的地另錄離開方向',
@@ -3996,18 +4004,25 @@ class _MallCandidateReviewDialogState
                         else ...[
                           Text(switch (widget.arrivedAt) {
                             MallPointKind.door => t(
-                              '只揀行近呢個店門之前嘅相。確認後保持行近時嘅面向，App 會另外影而家嘅店門。',
-                              'Choose a photo taken before you reached this shop door. Keep facing the way you approached. On confirmation, the app takes a separate photo at the door.',
+                              '只揀行近呢個店門之前嘅相。',
+                              'Choose a photo taken before you reached this shop door.',
                             ),
                             MallPointKind.waypoint => t(
-                              '揀一張由上一個位置行近呢個分叉或地標時嘅相。確認後唔好轉身，App 會另外影低你面前嘅分叉或地標。',
-                              'Choose a photo showing how you approached this junction or landmark from the last point. Do not turn around. On confirmation, the app takes a new photo where you stand.',
+                              '揀一張由上一個位置行近呢個分叉或地標時嘅相。',
+                              'Choose a photo showing how you approached this junction or landmark from the last point.',
                             ),
                             _ => t(
                               '揀一張仍然行緊去下一個地標嘅相，唔好揀已到地標嗰張。需要時可加最多兩張較早嘅沿路相片。',
                               'Choose a view taken before you reached the next landmark, not at the landmark. You can also choose up to two earlier photos.',
                             ),
                           }),
+                          if (widget.arrivedAt != null)
+                            Text(
+                              t(
+                                '確認前唔好轉身。App 會喺你而家企嘅位置另影一張。',
+                                'Keep facing the way you approached. On confirmation, the app takes a separate photo where you stand.',
+                              ),
+                            ),
                           Text(
                             t(
                               '已暫存 ${frames.length} 張沿途相片，尚未儲存。',

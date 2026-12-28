@@ -354,25 +354,27 @@ class _MallPointDialogState extends State<MallPointDialog> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (widget.guidedFloor case final level?)
+            if (widget.guidedFloor case final level?) ...[
+              Text(t('核對樓層：$level。', 'Check the floor: $level.')),
               Text(switch (widget.kind) {
                 MallPointKind.start => t(
-                  '核對樓層：$level。對照現場嘅入口或起點名稱，再核對相片嘅面向。資料唔啱請取消。',
-                  'Check the floor: $level. Check the entrance or starting point name against the place, then check the facing shown in the photo. Cancel if they do not match.',
+                  '對照現場嘅入口或起點名稱，再核對相片嘅面向。資料唔啱請取消。',
+                  'Check the entrance or starting point name against the place, then check the facing shown in the photo. Cancel if they do not match.',
                 ),
                 MallPointKind.waypoint when widget.guidedOrigin != null => t(
-                  '核對樓層：$level。你啱啱係咪由「${widget.guidedOrigin}」行到呢個分叉或地標？保持行近時嘅面向，核對位置名稱。',
-                  'Check the floor: $level. Did you approach this junction or landmark from “${widget.guidedOrigin}”? Keep facing the way you approached and check the place name.',
+                  '你啱啱係咪由「${widget.guidedOrigin}」行到呢個分叉或地標？保持行近時嘅面向，核對位置名稱。',
+                  'Did you approach this junction or landmark from “${widget.guidedOrigin}”? Keep facing the way you approached and check the place name.',
                 ),
                 MallPointKind.waypoint => t(
-                  '核對樓層：$level。呢度係咪啱啱由上一段行到嘅分叉或地標？核對位置名稱，再揀下一段方向。',
-                  'Check the floor: $level. Is this the junction or landmark you just approached? Check its name before choosing the next direction.',
+                  '呢度係咪啱啱由上一段行到嘅分叉或地標？核對位置名稱，再揀下一段方向。',
+                  'Is this the junction or landmark you just approached? Check its name before choosing the next direction.',
                 ),
                 MallPointKind.door => t(
-                  '核對樓層：$level。保持行近時嘅面向。核對店名，再揀店門喺你左邊定右邊。',
-                  'Check the floor: $level. Keep facing the way you approached. Check the shop name, then choose whether the door is on your left or right.',
+                  '保持行近時嘅面向。核對店名，再揀店門喺你左邊定右邊。',
+                  'Keep facing the way you approached. Check the shop name, then choose whether the door is on your left or right.',
                 ),
               }),
+            ],
             if (nodes.isNotEmpty)
               DropdownButtonFormField<String>(
                 initialValue: _node,
