@@ -33,6 +33,10 @@ void main() {
 /// checks. Null hooks leave the original Build69 journey exactly as before.
 Future<void> runCompanionJourney(WidgetTester t,{
   Future<void> Function(Journey)? onGroundStart,
+  Future<void> Function(Journey, String, String, String)? onLiftPaired,
+  Future<void> Function(Journey)? onDraftReview,
+  Future<void> Function(Journey)? onRepairReview,
+  bool directLift = false,
   Future<void> Function(Journey)? onRepairStarted,
   Future<void> Function(Journey)? onAlternativeCaptured,
   Future<void> Function(Journey,String,String)? onRepaired,
@@ -62,7 +66,8 @@ Future<void> runCompanionJourney(WidgetTester t,{
       try {
         // Existing genuine UI journey includes actual capture requests, journal,
         // save and an independently reopened encrypted store (not fixture seed).
-        await j.record(onGroundStart:onGroundStart,fromHome:openFromHome!=null);
+        await j.record(onGroundStart:onGroundStart,fromHome:openFromHome!=null,
+          onLiftPaired:onLiftPaired,onDraftReview:onDraftReview,directLift:directLift);
         final recorded = j.saved;
         final mapId = recorded.map.id;
         final original = mediaHashes(recorded);
@@ -161,6 +166,7 @@ Future<void> runCompanionJourney(WidgetTester t,{
         expect(preview.map.segments[oldBookLeg.id]!.blocked, isTrue);
         expect((await fresh(mapId)).revision, closed.revision);
         await j.shot('g69-repair-compare-before-save');
+        await onRepairReview?.call(j);
         await j.press('儲存路線', 'Save route');
         // One real Save. Read the authenticated on-disk successor while the
         // real asynchronous IO is pumped; never tap Save again. Then wait for

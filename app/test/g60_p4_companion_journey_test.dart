@@ -343,10 +343,10 @@ class Journey {
     await h.wait(find.text(l('已記錄目的地：$name','Destination recorded: $name')));
   }
 
-  Future<void> lift(String group, String floor, String exit) async {
+  Future<void> lift(String group, String floor, String exit, {bool waitingDialogOpen = false}) async {
     final original = await h.persisted();
     final oldLeases = h.leases;
-    await press('記錄升降機候梯點', 'Record lift waiting point');
+    if (!waitingDialogOpen) await press('記錄升降機候梯點', 'Record lift waiting point');
     final currentGroup = field(l('升降機組別', 'Lift group'));
     await h.wait(currentGroup);
     expect(
@@ -412,7 +412,13 @@ class Journey {
     await shot('paired-$group-$floor');
   }
 
-  Future<void> record({Future<void> Function(Journey)? onGroundStart,bool fromHome=false}) async {
+  Future<void> record({
+    Future<void> Function(Journey)? onGroundStart,
+    Future<void> Function(Journey, String, String, String)? onLiftPaired,
+    Future<void> Function(Journey)? onDraftReview,
+    bool fromHome=false,
+    bool directLift=false,
+  }) async {
     if(fromHome){
       final outdoor=(await t.runAsync(()async=>OutdoorRouteStore(await EncryptedRouteStore.open(root:h.root,vault:h.vault,outdoor:true))))!;
       final theme=await g15CaptureTheme(t);
@@ -486,12 +492,23 @@ class Journey {
     await press('我已到達，開始核對', 'I’m here, check position');
     if (fromHome) await checkReturnPhoto(true);
     await press('位置及面向相同，繼續', 'Same position and facing, continue');
-    await approach('左轉', 'Turn left');
-    await fork('A候梯');
-    await lift('A組', 'L1', 'A出口');
-    await approach('直行', 'Straight');
-    await fork('B候梯');
-    await lift('B組', 'L3', 'B出口');
+    Future<void> liftPassage(String zh, String en, String wait, String group, String floor, String exit) async {
+      await approach(zh,en);
+      if (directLift) {
+        h.ocr=[wait];
+        await press('拍攝升降機候梯位置','Capture lift waiting point');
+        await enter('位置名稱','Position name',wait,name:true);
+        await press('確認記低','Confirm and record');
+        await control('確認候梯位置','Confirm waiting point');
+        await lift(group,floor,exit,waitingDialogOpen:true);
+      } else {
+        await fork(wait);
+        await lift(group,floor,exit);
+      }
+      await onLiftPaired?.call(this,group,floor,exit);
+    }
+    await liftPassage('左轉', 'Turn left', 'A候梯','A組','L1','A出口');
+    await liftPassage('直行', 'Straight', 'B候梯','B組','L3','B出口');
     await shopPassage('直行','Straight','三樓測試店');
     await notPublished();
     await shot('top-shop');
@@ -529,6 +546,7 @@ class Journey {
       expect(find.byKey(const ValueKey('mall-assessment-return')),findsOneWidget);
       await shot('review-outbound-and-missing-return');
     }
+    await onDraftReview?.call(this);
     await control('儲存路線', 'Save route');
     await h.expectNoPublished();
     await press('儲存路線', 'Save route');

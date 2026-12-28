@@ -7,6 +7,8 @@ import 'package:pathguide/mall/mall_record_page.dart';
 import 'package:pathguide/mall/mall_guidance_page.dart';
 import 'package:pathguide/mall/mall_page.dart';
 import 'package:pathguide/mall/mall_return_page.dart';
+import 'package:pathguide/mall/mall_topology_page.dart';
+import 'package:pathguide/mall/mall_widgets.dart';
 import 'package:pathguide/navigation/destination_store.dart';
 import 'package:pathguide/navigation/navigation_services.dart';
 import 'package:pathguide/navigation/navigation_models.dart';
@@ -191,8 +193,9 @@ Future<void> _recordReturn(Journey j) async {
 Future<void> _useAlternativeAndReturn(
   Journey j,
   String shopId,
-  String detourId,
-) async {
+  String detourId, {
+  bool trialFromHealth = false,
+}) async {
   final h = j.h, t = j.t;
   final map = j.map, start = map.gates.keys.single, book = map.shops[shopId]!;
   j.selected = book;
@@ -255,8 +258,20 @@ Future<void> _useAlternativeAndReturn(
   await h.settings.setNavigationRecognition(false);
   await h.close();
   j.attachNavigationReplies();
-  await _enterFromHome(j);
-  await j.press(h.mapName, h.mapName);
+  if (trialFromHealth) {
+    await h.showManagement();
+    await _tap(t, find.byTooltip('查看 ${h.mapName} 路網示意圖'));
+    await h.wait(find.byType(MallTopologyPage));
+    await j.press('路網健康檢查', 'Recording health check');
+    expect(find.textContaining('已錄製：呢個版本已儲存'), findsOneWidget);
+    expect(find.textContaining('已核對回程：1/2'), findsOneWidget);
+    expect(find.textContaining('已試行：未有實地試行證據'), findsOneWidget);
+    await j.shot('g75-health-saved-before-trial');
+    await j.press('試行已錄路線', 'Walk-test a recorded route');
+  } else {
+    await _enterFromHome(j);
+    await j.press(h.mapName, h.mapName);
+  }
   await h.wait(find.byType(TextField));
   await j.enter('搜尋店名、別名或舖號', 'Search names, aliases or unit numbers', '書店');
   await _tap(
@@ -268,6 +283,16 @@ Future<void> _useAlternativeAndReturn(
           (w.title as Text).data == '書店 · 地下',
     ),
   );
+  if (trialFromHealth) {
+    await h.wait(find.text('請選擇實際出發位置'));
+    // A first companion doing a field trial is standing at the same
+    // recorded ground entrance. The trial flow asks for the actual start
+    // when multiple poses can reach this shop; never bypass that choice.
+    final label = mallStartLabel(h.settings, map, start);
+    await _tap(t, find.byType(DropdownButtonFormField<String>));
+    await _tap(t, find.text(label).last);
+    await h.wait(find.text('去書店嘅路線已計好。'));
+  }
   await j.press('開始導航', 'Start guidance');
   await h.wait(find.byType(MallGuidancePage));
   expect(
@@ -371,7 +396,93 @@ Future<void> _useAlternativeAndReturn(
   await h.close();
 }
 
+Future<void> _g75SaveAndResumeAfterLift(
+  Journey j,
+  String group,
+  String floor,
+  String exit,
+) async {
+  if (group != 'A組') return;
+  final h = j.h, t = j.t, original = await h.persisted();
+  final m = original.snapshot.map!;
+  final exitStart = m.starts.values.singleWhere(
+    (s) => m.anchorNode(s.id)!.name == exit,
+  );
+  expect(original.snapshot.floor.label, floor);
+  expect(original.snapshot.pendingLiftWaitId, isNull);
+  await j.press('暫存及離開', 'Save progress and leave');
+  await j.press('保留錄路進度並離開', 'Keep progress and leave');
+  await h.wait(find.text('繼續智能錄路草稿：${h.mapName}'));
+  await h.expectNoPublished();
+  await j.shot('g75-recording-paused-after-lift');
+  await h.close();
+  await h.reopen();
+  await h.showManagement();
+  await j.press(
+    '繼續智能錄路草稿：${h.mapName}',
+    'Resume guided recording: ${h.mapName}',
+  );
+  await h.wait(find.byType(MallRecordPage));
+  final draft = t.widget<MallRecordPage>(find.byType(MallRecordPage)).recording;
+  expect(draft.incomingId, isNull);
+  expect((await h.persisted()).entry.draftId, original.entry.draftId);
+  expect(draft.floor.label, floor);
+  await j.press('開啟錄路相機', 'Open recording camera');
+  await j.press('到達已錄位置後繼續', 'Continue after reaching a recorded position');
+  await j.press('$exit，${exitStart.facing}', '$exit，${exitStart.facing}');
+  await j.checkReturnPhoto(false);
+  expect(draft.incomingId, isNull);
+  await j.press('我已到達，開始核對', 'I’m here, check position');
+  await j.checkReturnPhoto(true);
+  expect(draft.incomingId, isNull);
+  await j.press('位置及面向相同，繼續', 'Same position and facing, continue');
+  await h.wait(find.text('已記低 $exit'));
+  expect(draft.incomingId, exitStart.id);
+  expect((await h.persisted()).entry.draftId, original.entry.draftId);
+  await j.shot('g75-same-draft-resumed');
+}
+
+Future<void> _g75ReviewBeforeSave(Journey j, {required bool repaired}) async {
+  final t = j.t;
+  final preview = t.widget<MallTopologyPage>(find.byType(MallTopologyPage));
+  expect(preview.unsaved, isTrue);
+  await j.press('路網健康檢查', 'Recording health check');
+  expect(find.textContaining('草稿：本次修改未正式儲存'), findsOneWidget);
+  expect(find.textContaining('3 個樓層 · 2 間店 · 1 個已接駁入口'), findsOneWidget);
+  expect(find.textContaining('已配對升降機：2/2'), findsOneWidget);
+  expect(find.textContaining('已核對去程：2/2'), findsOneWidget);
+  expect(
+    find.textContaining(repaired ? '已核對回程：1/2' : '已核對回程：0/2'),
+    findsOneWidget,
+  );
+  expect(find.textContaining('暫停使用：${repaired ? 1 : 0} 段'), findsOneWidget);
+  expect(find.textContaining('已試行：未有實地試行證據'), findsOneWidget);
+  expect(find.text('試行已錄路線'), findsNothing);
+  await j.shot(
+    repaired ? 'g75-health-after-repair' : 'g75-health-before-save-return-gap',
+  );
+}
+
 void main() {
+  testWidgets(
+    'G75 role B: first companion actual guided entry, cross-floor save/resume, gap review, repair, field-walk entry and history in one encrypted mall',
+    (t) async {
+      await runCompanionJourney(
+        t,
+        onGroundStart: _linkGate,
+        onLiftPaired: _g75SaveAndResumeAfterLift,
+        onDraftReview: (j) => _g75ReviewBeforeSave(j, repaired: false),
+        onRepairStarted: _interruptRepair,
+        onAlternativeCaptured: _recordReturn,
+        onRepairReview: (j) => _g75ReviewBeforeSave(j, repaired: true),
+        onRepaired: (j, shop, detour) =>
+            _useAlternativeAndReturn(j, shop, detour, trialFromHealth: true),
+        openFromHome: _enterFromHome,
+        directLift: true,
+      );
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
   testWidgets(
     'G73 roles one, two and four use the same recorded, closed and independently repaired encrypted mall',
     (t) async {

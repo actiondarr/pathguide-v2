@@ -1,0 +1,278 @@
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pathguide/l10n/app_language.dart';
+import 'package:pathguide/mall/mall_record_page.dart';
+import 'package:pathguide/mall/mall_topology_page.dart';
+import 'package:pathguide/outdoor_routes/outdoor_route_store.dart';
+import 'package:pathguide/route_memory/encrypted_route_store.dart';
+import 'package:pathguide/ui/app_shell.dart';
+
+import 'g60_p4_companion_journey_test.dart' show Journey;
+import 'g60_p3_guided_extension_test.dart' show disk;
+import 'support/g15_capture.dart';
+import 'support/g60_guided_fixture.dart';
+
+/// Use the production Flutter semantics action for every button in the reader
+/// configuration. There is no pointer fallback if an accessibility tap is
+/// missing. The fixture injects sensor/photos and text as a virtual keyboard;
+/// this is not a real iOS VoiceOver test.
+class _ControlJourney extends Journey {
+  _ControlJourney(super.h, this.reader) : super(typeAll: true);
+  final bool reader;
+  int axTaps = 0;
+  @override
+  Future<void> press(String zh, String en) async {
+    if (!reader) return super.press(zh, en);
+    final controlHit = await control(zh, en);
+    final node = t.getSemantics(controlHit.finder);
+    final data = node.getSemanticsData();
+    expect(data.hasAction(ui.SemanticsAction.tap), isTrue, reason: l(zh, en));
+    expect(
+      data.label.isNotEmpty || data.tooltip.isNotEmpty,
+      isTrue,
+      reason: l(zh, en),
+    );
+    final target = find.semantics.byPredicate((n) => n.id == node.id);
+    expect(target, findsOneWidget);
+    if (zh == '儲存路線') {
+      await t.runAsync(() async {
+        t.semantics.performAction(target, ui.SemanticsAction.tap);
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+      });
+    } else {
+      t.semantics.performAction(target, ui.SemanticsAction.tap);
+    }
+    debugPrint('G75_AX_TAP ${l(zh, en)}');
+    axTaps++;
+    h.taps++;
+    await t.pump(const Duration(milliseconds: 350));
+  }
+}
+
+void main() {
+  for (final size in [const Size(430, 932), const Size(320, 568)]) {
+    for (final scale in [1.0, 2.0]) {
+      for (final en in [false, true]) {
+        for (final reader in [false, true]) {
+          final suffix =
+              '${size.width.toInt()}x${size.height.toInt()}-${scale.toInt()}x-${en ? 'en' : 'zh'}-${reader ? 'ax' : 'touch'}';
+          testWidgets('G75 companion full control matrix $suffix', (t) async {
+            t.platformDispatcher.accessibilityFeaturesTestValue =
+                FakeAccessibilityFeatures(
+                  accessibleNavigation: reader,
+                  supportsAnnounce: reader,
+                );
+            addTearDown(
+              t.platformDispatcher.clearAccessibilityFeaturesTestValue,
+            );
+            final h = G60GuidedHost(
+              t,
+              english: en,
+              compact: scale == 2,
+              smallNormal: size.width == 320 && scale == 1,
+            );
+            await h.setup();
+            final j = _ControlJourney(h, reader);
+            final handle = t.ensureSemantics();
+            Future<void> shot(String step) =>
+                captureG15(t, 'g75-$suffix-$step');
+            Future<void> visible(String zh, String eng) async {
+              final target = find.textContaining(h.l(zh, eng));
+              await h.wait(target, busyAllowed: true);
+              await t.ensureVisible(target);
+              await t.pump();
+              expect(
+                target.hitTestable(),
+                findsOneWidget,
+                reason: 'instruction: ${h.l(zh, eng)}',
+              );
+            }
+
+            try {
+              final outdoor = (await t.runAsync(
+                () async => OutdoorRouteStore(
+                  await EncryptedRouteStore.open(
+                    root: h.root,
+                    vault: h.vault,
+                    outdoor: true,
+                  ),
+                ),
+              ))!;
+              final theme = await g15CaptureTheme(t, measureRealLayout: true);
+              t.view.devicePixelRatio = 1;
+              t.view.physicalSize = size;
+              addTearDown(t.view.reset);
+              await t.pumpWidget(
+                MaterialApp(
+                  theme: theme,
+                  debugShowCheckedModeBanner: false,
+                  builder: (c, child) => MediaQuery(
+                    data: MediaQuery.of(c).copyWith(
+                      textScaler: TextScaler.linear(scale),
+                      accessibleNavigation: reader,
+                    ),
+                    child: AppLanguageScope(
+                      language: h.settings.language,
+                      child: child!,
+                    ),
+                  ),
+                  home: AppShell(
+                    settings: h.settings,
+                    navigationMallStore: () async => h.store,
+                    recordingMallJournal: () async => h.journal,
+                    openOutdoorStore: () async => outdoor,
+                    recordingPreview: (_) =>
+                        Image.memory(h.grid, fit: BoxFit.cover),
+                  ),
+                ),
+              );
+              await j.press('路線導航', 'Walking navigation');
+              if (find
+                  .text(h.l('開始前', 'Before you start'))
+                  .evaluate()
+                  .isNotEmpty) {
+                await j.press('開始', 'Start');
+              }
+              await j.press('錄路及管理（同行者）', 'Record & manage routes (companion)');
+              await shot('01-task-hub');
+              await j.press('錄製新路線', 'Record a new route');
+              await j.press('錄製商場路線', 'Record a mall route');
+              await j.enter('商場名稱', 'Mall name', h.mapName);
+              await j.enter('樓層名稱', 'Floor name', '地下');
+              await j.press('開始錄製', 'Start recording');
+              await visible('面向商場入面', 'face into the mall');
+              await shot('02-start');
+              await j.start('南門');
+              final persisted = await h.persisted();
+              final firstDraft = persisted.entry.draftId;
+              await j.press('直行', 'Straight');
+              h.alternate = true;
+              await h.wait(
+                find.textContaining(h.l('已暫存 2 張', '2 photos held')),
+              );
+              await visible('保持手機向前', 'Keep the phone facing forward');
+              for (final control in [
+                ('已到分叉或固定地標', 'At the junction or landmark'),
+                ('已到店門', 'At the shop entrance'),
+                ('已到升降機', 'At the lift waiting point'),
+                ('拍攝到達前嘅畫面', 'Photograph the view before arrival'),
+              ]) {
+                final hit = await j.control(control.$1, control.$2);
+                expect(hit.finder.hitTestable(at: hit.at), findsOneWidget);
+                if (reader) {
+                  expect(
+                    t
+                        .getSemantics(hit.finder)
+                        .getSemanticsData()
+                        .hasAction(ui.SemanticsAction.tap),
+                    isTrue,
+                  );
+                }
+              }
+              final walking = await j.control(
+                '已到升降機',
+                'At the lift waiting point',
+              );
+              await t.ensureVisible(walking.finder);
+              await t.pump();
+              await shot('03-walking-controls');
+              await j.press('已到升降機', 'At the lift waiting point');
+              await visible(
+                '沿路參照只用嚟核對行程進度',
+                'Earlier photos check passage progress only',
+              );
+              await shot('04-candidate-roles');
+              h.ocr = ['A候梯'];
+              h.alternate = false;
+              await j.press('使用所選相片', 'Use selected photos');
+              await j.enter('位置名稱', 'Position name', 'A候梯');
+              await j.press('確認記低', 'Confirm and record');
+              await j.control('確認候梯位置', 'Confirm waiting point');
+              await shot('05-wait-confirm');
+              await j.lift('A組', 'L1', 'A出口', waitingDialogOpen: true);
+              expect((await h.persisted()).entry.draftId, firstDraft);
+              await shot('06-paired-exit');
+              await j.press('直行', 'Straight');
+              h.alternate = true;
+              await h.wait(
+                find.textContaining(h.l('已暫存 2 張', '2 photos held')),
+              );
+              await j.press('已到店門', 'At the shop entrance');
+              await visible(
+                '只揀行近呢個店門之前嘅相',
+                'Choose a photo taken before you reached this shop door',
+              );
+              h.ocr = ['茶店'];
+              h.alternate = false;
+              await j.press('使用所選相片', 'Use selected photos');
+              await j.enter('目的地名稱', 'Destination name', '茶店');
+              await j.press(
+                '確認目的地，入口：右邊',
+                'Confirm destination, entrance: on your right',
+              );
+              await h.wait(
+                find.text(h.l('已記錄目的地：茶店', 'Destination recorded: 茶店')),
+              );
+              await shot('07-shop-confirmed');
+              await j.press('完成錄製，檢查路線', 'Finish recording and review route');
+              await h.wait(find.byType(MallTopologyPage));
+              await j.press('路網健康檢查', 'Recording health check');
+              expect(
+                find.textContaining(
+                  h.l('已核對回程：0/1', 'Return data checked: 0/1'),
+                ),
+                findsOneWidget,
+              );
+              expect(
+                find.textContaining(
+                  h.l('已試行：未有實地試行證據', 'Field walk: no field-walk evidence'),
+                ),
+                findsOneWidget,
+              );
+              expect(
+                find.text(h.l('試行已錄路線', 'Walk-test a recorded route')),
+                findsNothing,
+              );
+              await visible('已核對去程：', 'Outbound data checked:');
+              await shot('08-draft-health');
+              await j.press('儲存路線', 'Save route');
+              for (
+                var i = 0;
+                i < 1200 && find.byType(MallRecordPage).evaluate().isNotEmpty;
+                i++
+              ) {
+                await t.runAsync(
+                  () => Future<void>.delayed(const Duration(milliseconds: 2)),
+                );
+                await t.pump(const Duration(milliseconds: 16));
+              }
+              expect(find.byType(MallRecordPage), findsNothing);
+              final list = await disk(t, h.store.list);
+              expect(list, hasLength(1));
+              final saved = await disk(
+                t,
+                () => h.store.readCurrent(list.single.id),
+              );
+              expect(saved.map.floors, hasLength(2));
+              expect(saved.map.shops, hasLength(1));
+              expect(saved.map.lifts.values.single.exitId, isNotNull);
+              expect(await disk(t, h.journal.list), isEmpty);
+              expect(h.cloud, isEmpty);
+              expect(t.takeException(), isNull);
+              expect(j.axTaps, reader ? h.taps : 0);
+              debugPrint(
+                'G75_COMPANION_MATRIX $suffix controlTaps=${h.taps} ax=${j.axTaps} input=${h.inputs} cloud=0',
+              );
+            } finally {
+              handle.dispose();
+              j.preview.dispose();
+              await h.close();
+            }
+          }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+        }
+      }
+    }
+  }
+}
