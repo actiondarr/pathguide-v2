@@ -15,16 +15,22 @@ class MallGateWitness {
   }) : _locator = MallInitialLocalizer(saved.map, onlyAnchor: startId) {
     final view = saved.map.anchorView(startId);
     final index = {for (final item in saved.views) item.viewId: item};
-    if (!saved.map.gates.containsKey(startId) || view == null || index[view] == null) {
+    if (!saved.map.gates.containsKey(startId) ||
+        view == null ||
+        index[view] == null) {
       throw const FormatException('Missing recorded entrance');
     }
     for (final id in _locator.referenceIds) {
       final bytes = saved.media[index[id]?.featureSha];
-      if (bytes == null || bytes.isEmpty) throw const FormatException('Missing reference');
+      if (bytes == null || bytes.isEmpty) {
+        throw const FormatException('Missing reference');
+      }
       _references[id] = bytes;
     }
     final image = saved.media[index[view]!.imageSha];
-    if (image == null || image.isEmpty) throw const FormatException('Missing entrance image');
+    if (image == null || image.isEmpty) {
+      throw const FormatException('Missing entrance image');
+    }
     _entranceImages[view] = image;
   }
 
@@ -34,21 +40,33 @@ class MallGateWitness {
   // Must include active task, live GPS entry evidence, map revision and foreground.
   final bool Function() contextCurrent;
   final MallInitialLocalizer _locator;
-  final _references = <String, Uint8List>{}, _entranceImages = <String, Uint8List>{};
+  final _references = <String, Uint8List>{},
+      _entranceImages = <String, Uint8List>{};
   int _epoch = 0;
   int? _generation;
   bool _busy = false;
   Duration? _after;
   MallLocatedAnchor? _proof;
 
-  bool get _enabled => contextCurrent() && camera.running && !camera.viewBlocked;
+  bool get _enabled =>
+      contextCurrent() && camera.running && !camera.viewBlocked;
 
-  bool get current {
+  bool get current => remainingValidity != null;
+
+  /// Zero is valid at the inclusive boundary; null means do not offer a
+  /// verified gate. Recheck on resume and again when a user selects a shop.
+  Duration? get remainingValidity {
     final proof = _proof;
-    if (!_enabled || proof == null || _generation != camera.generation) return false;
+    if (!_enabled) {
+      if (proof != null) reset();
+      return null;
+    }
+    if (proof == null || _generation != camera.generation) return null;
     final now = camera.now;
-    return now >= proof.second.capturedAt &&
-        now - proof.first.capturedAt <= MallNavigation.maximumFrameAge;
+    if (now < proof.second.capturedAt) return null;
+    final remaining =
+        MallNavigation.maximumFrameAge - (now - proof.first.capturedAt);
+    return remaining.isNegative ? null : remaining;
   }
 
   /// Invalidates both frames and any unfinished asynchronous read.
@@ -62,7 +80,9 @@ class MallGateWitness {
 
   /// Borrows the running camera. Never opens, stops or disposes it.
   Future<bool> sample() async {
-    if (!_enabled) {
+    // Even after a dark or obscured frame the owner must keep sampling:
+    // the shared camera needs two healthy frames to exit its hold.
+    if (!contextCurrent() || !camera.running) {
       reset();
       return false;
     }
@@ -70,15 +90,27 @@ class MallGateWitness {
     if (_generation != null && _generation != camera.generation) reset();
     _generation = camera.generation;
     final ticket = _epoch;
-    bool valid() => ticket == _epoch && _enabled && _generation == camera.generation;
+    bool valid() =>
+        ticket == _epoch && _enabled && _generation == camera.generation;
     _busy = true;
     try {
-      final result = await camera.observe(_references, entranceImages: _entranceImages,
-          hasSigns: false, verifyingFloor: true);
-      if (!valid()) return false;
-      if (result == null || result.walkingStatus != 'available' ||
+      final result = await camera.observe(
+        _references,
+        entranceImages: _entranceImages,
+        hasSigns: false,
+        verifyingFloor: true,
+      );
+      if (!valid()) {
+        if (ticket == _epoch) reset();
+        return false;
+      }
+      if (result == null ||
+          result.walkingStatus != 'available' ||
           (_after != null && result.observation.capturedAt <= _after!) ||
-          !await camera.observationStillCurrent(result.frame, result.observation.capturedAt) ||
+          !await camera.observationStillCurrent(
+            result.frame,
+            result.observation.capturedAt,
+          ) ||
           !valid()) {
         if (ticket == _epoch) reset();
         return false;
