@@ -1744,6 +1744,9 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     if (cue.hold == MallHoldReason.floorConflict) {
       return t('請停低。樓層牌唔一致。', 'Stop. Floor sign mismatch.');
     }
+    if (cue.hold == MallHoldReason.revisitedAnchor) {
+      return t('請停低。正核對之前嘅分叉。', 'Stop. Rechecking the previous junction.');
+    }
     if (cue.hold == MallHoldReason.similarViews) {
       return t('請停低。附近位置相似。', 'Stop. Similar recorded views.');
     }
@@ -1831,6 +1834,19 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       return t(
         '請停低。未能核對商場入口。樓層牌同錄製資料唔一致，請同行者核對。',
         'Stop. Mall entrance not verified. The floor sign differs from the recorded floor. Ask your companion to check.',
+      );
+    }
+    if (cue.hold == MallHoldReason.floorConflict &&
+        cue.kind == MallCueKind.lost) {
+      return t(
+        '請停低。樓層資料唔一致，正在重新確認。',
+        'Stop. The floor signs conflict. Checking your floor again.',
+      );
+    }
+    if (cue.hold == MallHoldReason.revisitedAnchor) {
+      return t(
+        '請停低。好似返到之前嘅分叉，正在核對位置同面向。',
+        'Stop. The previous junction is in view. Checking your position and facing.',
       );
     }
     if (cue.hold == MallHoldReason.similarViews) {
