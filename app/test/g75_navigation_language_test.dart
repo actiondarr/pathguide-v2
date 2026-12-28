@@ -412,130 +412,193 @@ void main() {
       );
     }
   }
-  for (final english in [false, true]) {
-    for (final reader in [false, true]) {
-      for (final accompanied in [false, true]) {
-        testWidgets(
-          'G76 after a verified exact corner: stationary or explicit external accompaniment en=$english reader=$reader accompanied=$accompanied',
-          (t) async {
-            final h = _Harness(t, _RouteService(_realLeft()), (
-              english: english,
-              compact: true,
-              large: true,
-              reader: reader,
-              announce: true,
-            ));
-            final out = reader ? h.ax : h.words;
-            final assistance = english
-                ? 'ask your companion to check the surroundings first'
-                : '請同行者先核對現場安全';
-            final postTurn = english
-                ? 'New section is not yet verified'
-                : '轉彎後路段未核對';
-            final alone = english ? 'If alone, stand still' : '冇同行者請企定';
-            final confirmed = english ? 'Turn left here' : '喺呢度左轉';
-            final resumed = english ? 'New section confirmed' : '已確認新路段';
-            try {
-              await h.open(methodChannelVoice: true, measureRealLayout: true);
-              await h.fix(0);
-              await h.fix(0);
-              expect(out.any((w) => w.contains(assistance)), isTrue);
-              for (var x = 1; x <= 100; x++) {
-                await h.walk(x.toDouble(), 0, heading: 90);
-              }
-              expect(h.nav.hasDirection, isTrue);
-              expect(h.nav.progress!.nextDistance, 0);
-              expect(out.any((w) => w.contains(confirmed)), isTrue);
-              final prior = out.length;
-              // Participant follows the actual now-turn cue and supplies only
-              // one legitimate measured movement on the new leg. App must
-              // withdraw direction until the original second vote.
-              await h.walk(100, 4, heading: 0, sec: 4);
-              expect(h.nav.hasDirection, isFalse);
-              expect(h.nav.hasRouteMatch, isFalse);
-              expect(h.nav.holdReason, NavigationHoldReason.pendingTurn);
-              final initial = out.skip(prior).toList();
-              debugPrint(
-                'G76 after true turn first measurement, state=${h.nav.holdReason}, actual=$initial card=${h.card}',
-              );
-              expect(h.card, isNot(contains(confirmed)));
-              expect(
-                out.skip(prior).where((w) => w.contains(resumed)),
-                isEmpty,
-              );
-              final primary = h.t.widget<GuideStatus>(find.byType(GuideStatus));
-              expect(
-                primary.icon,
-                isNot(
-                  anyOf(
-                    Icons.turn_left_rounded,
-                    Icons.turn_right_rounded,
-                    Icons.arrow_upward_rounded,
-                  ),
-                ),
-              );
-              if (!accompanied) {
-                for (var sec = 1; sec <= 35; sec++) {
-                  await h.fix(100, 4, 3, 1);
+  for (final compact in [false, true]) {
+    for (final english in [false, true]) {
+      for (final reader in [false, true]) {
+        for (final accompanied in [false, true]) {
+          testWidgets(
+            'G76 after a verified exact corner: stationary or explicit external accompaniment en=$english reader=$reader accompanied=$accompanied compact=$compact',
+            (t) async {
+              final h = _Harness(t, _RouteService(_realLeft()), (
+                english: english,
+                compact: compact,
+                large: compact,
+                reader: reader,
+                announce: true,
+              ));
+              final out = reader ? h.ax : h.words;
+              final assistance = english
+                  ? 'ask your companion to check the surroundings first'
+                  : '請同行者先核對現場安全';
+              final postTurn = english
+                  ? 'New section is not yet verified'
+                  : '轉彎後路段未核對';
+              final alone = english ? 'If alone, stand still' : '冇同行者請企定';
+              final confirmed = english ? 'Turn left here' : '喺呢度左轉';
+              final evidenceTag =
+                  '${english ? "en" : "zh"}-${compact ? "320-2x" : "430-1x"}-${reader ? "ax" : "tts"}-${accompanied ? "helped" : "alone"}';
+              Future<void> visibleMain(
+                String cue, {
+                required String repeat,
+                String? snapshot,
+              }) async {
+                final status = t.widget<GuideStatus>(find.byType(GuideStatus));
+                final text = find.text(status.message);
+                final rect = t.getRect(text);
+                final scroll = t.getRect(
+                  find.byKey(const ValueKey('guide-camera-scroll')),
+                );
+                expect(status.semanticMessage ?? status.message, contains(cue));
+                expect(rect.top, greaterThanOrEqualTo(scroll.top));
+                expect(
+                  rect.bottom,
+                  lessThanOrEqualTo(scroll.bottom + .01),
+                  reason:
+                      'Current safety/action text must remain fully visible $evidenceTag',
+                );
+                final sem = t.ensureSemantics();
+                try {
+                  await t.pump();
                   expect(
-                    h.nav.hasDirection,
-                    isFalse,
-                    reason: 'No movement after the stop message.',
+                    t.getSemantics(text).getSemanticsData().label,
+                    contains(status.semanticMessage ?? status.message),
                   );
+                  for (final control in [
+                    repeat,
+                    english ? 'Pause guidance and get help' : '暫停導航並求助',
+                    english ? 'End navigation' : '結束導航',
+                  ]) {
+                    expect(
+                      find.bySemanticsLabel(control).hitTestable(),
+                      findsOneWidget,
+                      reason:
+                          'Fixed action $control must remain reachable $evidenceTag',
+                    );
+                  }
+                } finally {
+                  sem.dispose();
                 }
+                if (snapshot != null)
+                  await captureG15(t, 'g76-postturn-$evidenceTag-$snapshot');
+              }
+
+              final resumed = english ? 'New section confirmed' : '已確認新路段';
+              try {
+                await h.open(methodChannelVoice: true, measureRealLayout: true);
+                await h.fix(0);
+                await h.fix(0);
+                expect(out.any((w) => w.contains(assistance)), isTrue);
+                for (var x = 1; x <= 100; x++) {
+                  await h.walk(x.toDouble(), 0, heading: 90);
+                }
+                expect(h.nav.hasDirection, isTrue);
+                expect(h.nav.progress!.nextDistance, 0);
+                expect(out.any((w) => w.contains(confirmed)), isTrue);
+                await visibleMain(
+                  confirmed,
+                  repeat: english ? 'Repeat next instruction' : '重聽下一步',
+                  snapshot: 'corner',
+                );
+
+                final prior = out.length;
+                // Participant follows the actual now-turn cue and supplies only
+                // one legitimate measured movement on the new leg. App must
+                // withdraw direction until the original second vote.
+                await h.walk(100, 4, heading: 0, sec: 4);
+                expect(h.nav.hasDirection, isFalse);
+                expect(h.nav.hasRouteMatch, isFalse);
+                expect(h.nav.holdReason, NavigationHoldReason.pendingTurn);
+                final initial = out.skip(prior).toList();
+                debugPrint(
+                  'G76 after true turn first measurement, state=${h.nav.holdReason}, actual=$initial card=${h.card}',
+                );
+                expect(h.card, isNot(contains(confirmed)));
                 expect(
                   out.skip(prior).where((w) => w.contains(resumed)),
                   isEmpty,
                 );
-                debugPrint(
-                  'G76 35s stationary after turn, state=${h.nav.holdReason}, actual=${out.skip(prior).toList()}',
+                final primary = h.t.widget<GuideStatus>(
+                  find.byType(GuideStatus),
                 );
+                await visibleMain(
+                  postTurn,
+                  repeat: english ? 'Repeat current status' : '重聽目前狀態',
+                  snapshot: 'await-companion',
+                );
+
+                expect(
+                  primary.icon,
+                  isNot(
+                    anyOf(
+                      Icons.turn_left_rounded,
+                      Icons.turn_right_rounded,
+                      Icons.arrow_upward_rounded,
+                    ),
+                  ),
+                );
+                if (!accompanied) {
+                  for (var sec = 1; sec <= 35; sec++) {
+                    await h.fix(100, 4, 3, 1);
+                    expect(
+                      h.nav.hasDirection,
+                      isFalse,
+                      reason: 'No movement after the stop message.',
+                    );
+                  }
+                  expect(
+                    out.skip(prior).where((w) => w.contains(resumed)),
+                    isEmpty,
+                  );
+                  debugPrint(
+                    'G76 35s stationary after turn, state=${h.nav.holdReason}, actual=${out.skip(prior).toList()}',
+                  );
+                }
+                expect(
+                  initial.any(
+                    (w) =>
+                        w.contains(assistance) &&
+                        w.contains(postTurn) &&
+                        w.contains(alone),
+                  ),
+                  isTrue,
+                  reason: 'The original stop must not require the participant to secretly move before hearing a conditional on-site companion option.',
+                );
+                if (!accompanied) return;
+                // Repeating while the precise same first post-turn evidence is
+                // current confirms the conditional instruction, never a turn or
+                // walk authorization.
+                final replay = find.byTooltip(
+                  english ? 'Repeat current status' : '重聽目前狀態',
+                );
+                await t.tap(replay);
+                await t.pumpAndSettle();
+                expect(out.last, contains(assistance));
+                expect(out.last, contains(alone));
+                expect(h.nav.hasDirection, isFalse);
+                // External companion independently confirms safety and leads
+                // the person. This is neither an app turn nor an app direction.
+                final accompaniedByOnSiteHuman = true;
+                expect(accompaniedByOnSiteHuman, isTrue);
+                await h.walk(100, 8, heading: 0, sec: 4);
+                expect(h.nav.hasDirection, isTrue);
+                expect(h.nav.progress!.stepIndex, 1);
+                expect(out.last, contains(resumed));
+                expect(h.card, isNot(contains(assistance)));
+                expect(
+                  out.skip(prior).where((w) => w.contains(confirmed)),
+                  isEmpty,
+                );
+                expect(
+                  reader ? h.words : h.ax,
+                  reader ? isEmpty : containsAll(h.previewAnnouncements),
+                );
+              } finally {
+                await h.close();
               }
-              expect(
-                initial.any(
-                  (w) =>
-                      w.contains(assistance) &&
-                      w.contains(postTurn) &&
-                      w.contains(alone),
-                ),
-                isTrue,
-                reason: 'The original stop must not require the participant to secretly move before hearing a conditional on-site companion option.',
-              );
-              if (!accompanied) return;
-              // Repeating while the precise same first post-turn evidence is
-              // current confirms the conditional instruction, never a turn or
-              // walk authorization.
-              final replay = find.byTooltip(
-                english ? 'Repeat current status' : '重聽目前狀態',
-              );
-              await t.tap(replay);
-              await t.pumpAndSettle();
-              expect(out.last, contains(assistance));
-              expect(out.last, contains(alone));
-              expect(h.nav.hasDirection, isFalse);
-              // External companion independently confirms safety and leads
-              // the person. This is neither an app turn nor an app direction.
-              final accompaniedByOnSiteHuman = true;
-              expect(accompaniedByOnSiteHuman, isTrue);
-              await h.walk(100, 8, heading: 0, sec: 4);
-              expect(h.nav.hasDirection, isTrue);
-              expect(h.nav.progress!.stepIndex, 1);
-              expect(out.last, contains(resumed));
-              expect(h.card, isNot(contains(assistance)));
-              expect(
-                out.skip(prior).where((w) => w.contains(confirmed)),
-                isEmpty,
-              );
-              expect(
-                reader ? h.words : h.ax,
-                reader ? isEmpty : containsAll(h.previewAnnouncements),
-              );
-            } finally {
-              await h.close();
-            }
-          },
-          variant: TargetPlatformVariant.only(TargetPlatform.iOS),
-        );
+            },
+            variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+          );
+        }
       }
     }
   }
