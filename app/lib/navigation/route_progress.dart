@@ -320,6 +320,27 @@ class RouteProgress {
     return '沿目前路線前進。${notice.isEmpty ? '' : ' $notice'}';
   }
 
+  // This leg identity, not the provider's incoming maneuver text, tells us
+  // that a turn has already finished. Keep any separate provider advisory.
+  String guidanceFor(AppLanguage language) {
+    if (!_completedManeuverSteps.contains(stepIndex)) return instruction;
+    final notice = route.steps[stepIndex].notice.trim();
+    final words = language == AppLanguage.english
+        ? 'New section confirmed. Continue along the route.'
+        : '已確認新路段。沿目前路線前進。';
+    return notice.isEmpty ? words : '$words $notice';
+  }
+
+  String _currentTurn(int next, AppLanguage language) {
+    final distance = nextDistance.round();
+    if (nextDistance <= rules.nearNotice) {
+      return navigationTurnText(distance, _text(next), language);
+    }
+    // Ahead-of-time preparation is not an instruction to turn now.
+    final turn = navigationTurnText(distance, _text(next), language);
+    return language == AppLanguage.english ? 'Prepare. $turn' : '準備。$turn';
+  }
+
   String? get turnPrompt => turnPromptFor(AppLanguage.chinese);
   String? turnPromptFor(AppLanguage language) {
     final next = stepIndex + 1;
@@ -331,12 +352,10 @@ class RouteProgress {
         ? _nearEvidence >= 2
         : nextDistance <= rules.advanceNotice &&
               _announced.contains('$next:advance');
-    return confirmed
-        ? navigationTurnText(nextDistance.round(), _text(next), language)
-        : null;
+    return confirmed ? _currentTurn(next, language) : null;
   }
 
-  String _turnText(int next) => '約 ${nextDistance.round()} 米後，${_text(next)}';
+  String _turnText(int next) => _currentTurn(next, AppLanguage.chinese);
 
   void withdrawMatchedRun() {
     _confirmedRun = null;

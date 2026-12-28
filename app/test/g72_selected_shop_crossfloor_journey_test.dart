@@ -1007,7 +1007,7 @@ void main() {
       await gpsFix(0, 0, accuracy: 25);
       await gpsFix(0, 0, accuracy: 25);
       expect(card(), isNot(contains('沿通道向前')));
-      final retry = find.bySemanticsLabel('重新定位並繼續');
+      final retry = find.bySemanticsLabel('重新定位');
       await tap(retry);
       await gpsFix(0, 0);
       expect(card(), isNot(contains('沿通道向前')));

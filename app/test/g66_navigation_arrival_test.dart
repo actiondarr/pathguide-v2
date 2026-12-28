@@ -3,6 +3,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/l10n/app_language.dart';
 import 'package:pathguide/mall/mall_destination.dart';
@@ -19,7 +21,7 @@ import 'package:pathguide/settings/app_settings.dart';
 
 import 'captured_route_store_test.dart' show TestVault;
 import 'indoor_transfer_test.dart' show approach;
-import 'mall_page_test.dart' show tapLabel, waitFor;
+import 'mall_page_test.dart' show tapLabel, waitFor, photoReply, analyzeReply;
 import 'navigation_phase_b_test.dart' show controller;
 import 'navigation_test.dart' as gps;
 import 'route_camera_fixture.dart';
@@ -371,6 +373,31 @@ void main() {
       await settings.setNavigationRecognition(false);
       final native = RouteNativeFixture()..attach();
       addTearDown(native.detach);
+      bool matchingFrames = false;
+      var frame = 0;
+      final grid = File('test/fixtures/route_camera/synthetic-detail-grid.jpg')
+          .readAsBytesSync();
+      native.changeCapture = (input) => matchingFrames
+          ? photoReply(input, grid, ++frame, steps: 12)
+          : {'status': 'no_frame'};
+      const channel = MethodChannel('hk.pathguide/route_landmark');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'cancel') return null;
+        final args = Map<String, Object?>.from(call.arguments as Map);
+        final feature = Uint8List.fromList(utf8.encode('feature 1'));
+        if (call.method == 'analyze') return analyzeReply(args, feature);
+        return {
+          ...args,
+          'status': 'ok',
+          'distances': [
+            for (final other in (args['references'] as List).cast<Uint8List>())
+              listEquals(other, feature) ? 2.0 : 20.0,
+          ],
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
       int completed = 0, storeOpens = 0;
       final glasses = m.saved.map.shops.values.singleWhere(
         (shop) => shop.name == '眼鏡舖',
@@ -475,11 +502,21 @@ void main() {
           await t.tap(retry);
         }
         await waitFor(t, find.byKey(key));
-        final label = en ? 'Continue mall navigation' : '繼續商場導航';
+        final label = en ? 'Check mall entrance' : '核對商場入口';
         await t.ensureVisible(find.byKey(key));
         await t.pumpAndSettle();
         expect(find.bySemanticsLabel(label), findsOneWidget);
         expect(find.byTooltip(label).hitTestable(), findsOneWidget);
+        final choose = en ? 'Choose a shop' : '選擇店舖';
+        // Matching GPS + map identity alone cannot expose shops, let alone a direction.
+        expect(find.bySemanticsLabel(choose), findsNothing);
+        expect(find.text('書店'), findsNothing);
+        if (!scenario.startsWith('finish') &&
+            scenario != 'G69 R09 first entrance fix expires') {
+          matchingFrames = true;
+          await waitFor(t, find.bySemanticsLabel(choose));
+          expect(frame, greaterThanOrEqualTo(2));
+        }
         if (scenario == 'G69 R10 closure during replay') {
           final repeat = find.byTooltip('重聽到達提示');
           final prior = speaker.words.length;
@@ -506,7 +543,7 @@ void main() {
           await t.pump();
           expect(nav.canConfirmEntrance, isFalse);
           expect(find.byKey(key), findsNothing);
-          expect(find.bySemanticsLabel('重新定位並繼續'), findsOneWidget);
+          expect(find.bySemanticsLabel('重新定位'), findsOneWidget);
         } else if (scenario == 'finish' ||
             scenario == 'finish expires in dialogue') {
           await t.tap(find.byTooltip('完成戶外導航'));
@@ -603,6 +640,7 @@ void main() {
             await t.ensureVisible(find.byKey(key));
             await t.tap(find.byKey(key));
             await waitFor(t, find.text('書店'));
+            matchingFrames = false;
             await tapLabel(t, '書店');
             await waitFor(t, find.byType(MallGuidancePage));
             final page = t.widget<MallGuidancePage>(
@@ -633,8 +671,8 @@ void main() {
               expect(nav.destination, dest);
               expect(nav.state, NavigationState.paused);
             }
-            // No recorded camera frames were supplied: transferring to the
-            // check page does not confirm arrival or authorize indoor directions.
+            // No fresh entrance frames after shop selection. The earlier
+            // verification opened the picker, but cannot authorize indoor walking.
           }
         }
       }

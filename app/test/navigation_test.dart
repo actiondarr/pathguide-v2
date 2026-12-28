@@ -212,7 +212,8 @@ void main() {
         );
         if (u.message != null) messages.add(u.message!);
       }
-      expect(messages.where((text) => text.startsWith('約 ')), hasLength(2));
+      expect(messages.where((text) => text.startsWith('準備。約 ')), hasLength(1));
+      expect(messages.where((text) => text.startsWith('約 ')), hasLength(1));
       expect(messages.last, '沿目前路線前進。');
       expect(p.stepIndex, 1);
     });

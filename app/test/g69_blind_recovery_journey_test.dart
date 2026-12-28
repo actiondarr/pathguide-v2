@@ -602,8 +602,9 @@ void main() {
       // Feed only at the native observation boundary. Map evidence and progression are real.
       (int, int, bool)? next;
       var ref = 0, sequence = 0, compared = 0;
+      var showingRealEntrance = false;
       routeNative.changeCapture = (incoming) {
-        final obs = next;
+        final obs = next ?? (showingRealEntrance ? (1, 0, true) : null);
         if (obs == null) return {'status': 'no_frame'};
         next = null;
         ref = obs.$1;
@@ -864,7 +865,7 @@ void main() {
       await gpsFix(0, 0, accuracy: 25);
       await gpsFix(0, 0, accuracy: 25);
       expect(card(), isNot(contains('沿通道向前')));
-      final retry = find.bySemanticsLabel('重新定位並繼續');
+      final retry = find.bySemanticsLabel('重新定位');
       await tap(retry);
       await gpsFix(0, 0);
       expect(card(), isNot(contains('沿通道向前')));
@@ -952,8 +953,15 @@ void main() {
         reason: 'isolated production AppShell store seam',
       );
       await waitFor(t, find.byKey(const ValueKey('continue-recorded-mall')));
+      expect(find.bySemanticsLabel('選擇店舖'), findsNothing);
+      showingRealEntrance = true;
+      await wait(find.bySemanticsLabel('選擇店舖'));
       await shot('g69-15-verified-recorded-mall-arrival');
       await tap(find.byKey(const ValueKey('continue-recorded-mall')));
+      // Keep the physical entrance visible through the asynchronous map
+      // recheck. Moving the camera before the picker opens must deny it.
+      await wait(find.text('書店'));
+      showingRealEntrance = false;
       await tap(find.text('書店'));
       await wait(find.byType(MallGuidancePage));
       await shot('g69-16-entrance-not-yet-verified');

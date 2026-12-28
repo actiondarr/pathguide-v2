@@ -644,7 +644,9 @@ void main() {
           isNot(contains('13')),
           reason: 'An old accuracy must disappear even if the page was already waiting.',
         );
-        final retry = find.bySemanticsLabel(appText('重新定位並繼續', lang));
+        final retry = find.bySemanticsLabel(
+          lang == AppLanguage.english ? 'Recheck location' : '重新定位',
+        );
         await t.ensureVisible(retry);
         await t.tap(retry);
         await t.pumpAndSettle();

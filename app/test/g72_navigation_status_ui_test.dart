@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/l10n/app_language.dart';
 import 'package:pathguide/navigation/navigation_controller.dart';
+import 'package:pathguide/navigation/navigation_facing.dart';
+import 'package:pathguide/navigation/navigation_services.dart';
 import 'package:pathguide/navigation/navigation_models.dart';
 import 'package:pathguide/navigation/navigation_page.dart';
 import 'package:pathguide/settings/app_settings.dart';
@@ -231,6 +233,7 @@ class _Harness {
 }
 
 void main() {
+  _g74Cases();
   testWidgets(
     'G72 direct repeat reads waiting status before any walking evidence',
     (t) async {
@@ -352,7 +355,7 @@ void main() {
         await h.walk(i.toDouble(), 0, heading: 90);
       }
       expect(h.words.where((s) => s.contains('左轉進入測試路')).toList(), [
-        '約 49 米後，左轉進入測試路',
+        '準備。約 49 米後，左轉進入測試路',
         '約 13 米後，左轉進入測試路',
       ]);
       await h.close();
@@ -477,6 +480,125 @@ void main() {
           await h.close();
         },
       );
+    }
+  }
+}
+
+class _G74Compass extends _RouteService
+    implements NavigationCameraFacingService {
+  _G74Compass() : super(_realLeft());
+  final streams = <StreamController<CameraFacingReading?>>[];
+  String id = '';
+  @override
+  Stream<CameraFacingReading?> watchCameraFacing(String requestId) {
+    id = requestId;
+    final s = StreamController<CameraFacingReading?>.broadcast(sync: true);
+    streams.add(s);
+    return s.stream;
+  }
+
+  void aim(double bearing) {
+    now += const Duration(milliseconds: 100);
+    streams.last.add(
+      CameraFacingReading(
+        requestId: id,
+        degrees: bearing,
+        sampledAt: _epoch.add(now),
+        receivedAt: now,
+      ),
+    );
+  }
+}
+
+void _g74Cases() {
+  for (final scenario in ['recheck', 'feedback', 'stationary', 'label']) {
+    for (final reader in [false, true]) {
+      testWidgets('G74 $scenario reader=$reader', (t) async {
+        final service = _G74Compass();
+        final h = _Harness(t, service, (
+          english: false,
+          large: false,
+          reader: reader,
+          announce: true,
+        ));
+        final semantics = t.ensureSemantics();
+        try {
+          await h.open(methodChannelVoice: true);
+          await h.fix(0);
+          await h.fix(0);
+          expect(h.nav.hasRouteMatch, isTrue);
+          expect(h.nav.hasDirection, isFalse);
+          final streamCount = service.starts, plans = service.calculations;
+          List<String> out() => reader ? h.ax : h.words;
+          Future<void> tapFacing() async {
+            final candidate = find.bySemanticsLabel(
+              RegExp(r'^(核對鏡頭朝向|重新定位並繼續)$'),
+            );
+            expect(candidate, findsOneWidget);
+            final node = t.getSemantics(candidate);
+            t.semantics.tap(find.semantics.byPredicate((n) => n.id == node.id));
+            await t.pumpAndSettle();
+          }
+
+          if (scenario == 'label') {
+            expect(find.bySemanticsLabel('核對鏡頭朝向'), findsOneWidget);
+            expect(find.bySemanticsLabel('重新定位並繼續'), findsNothing);
+          } else if (scenario == 'stationary') {
+            for (int i = 0; i < 60; i++) {
+              await h.fix(0);
+              await t.pump(const Duration(seconds: 1));
+              await t.pumpAndSettle();
+              if (i == 19) {
+                expect(
+                  out().where((w) => w.contains('正在再試核對鏡頭朝向')),
+                  hasLength(1),
+                );
+              }
+            }
+            expect(h.card, contains('請保持原位，需要時按求助'));
+            expect(
+              out().where((w) => w.contains('請保持原位，需要時按求助')),
+              hasLength(1),
+            );
+            expect(service.starts, streamCount);
+            expect(service.calculations, plans);
+          } else {
+            service.aim(90);
+            await t.pumpAndSettle();
+            expect(h.card, contains('鏡頭已對準路線'));
+            if (scenario == 'feedback') {
+              service.aim(90);
+              await t.pumpAndSettle();
+              expect(out().where((w) => w.contains('鏡頭已對準路線')), hasLength(1));
+              service.aim(270);
+              await t.pumpAndSettle();
+              expect(out().where((w) => w.contains('與路線相反')), hasLength(1));
+              expect(
+                (reader ? h.words : h.ax).where((w) => w.contains('與路線相反')),
+                isEmpty,
+              );
+              expect(h.card, contains('與路線相反'));
+            } else {
+              await tapFacing();
+              expect(h.nav.currentCameraAlignment, isNull);
+              expect(h.card, isNot(contains('鏡頭已對準路線')));
+              service.now += const Duration(milliseconds: 2100);
+              await t.pump(const Duration(milliseconds: 2100));
+              expect(h.card, isNot(contains('鏡頭已對準路線')));
+            }
+          }
+          expect(h.nav.hasDirection, isFalse);
+          await h.walk(1, 0, heading: 90);
+          await h.walk(2, 0, heading: 90);
+          expect(h.nav.hasDirection, isTrue);
+        } finally {
+          semantics.dispose();
+          await h.close();
+          for (final s in service.streams) {
+            await s.close();
+          }
+        }
+      }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
     }
   }
 }

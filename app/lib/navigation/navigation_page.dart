@@ -57,6 +57,7 @@ import 'destination_widgets.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 
+import '../mall/mall_gate_witness.dart';
 import 'navigation_controller.dart';
 import 'navigation_presentation.dart';
 import 'navigation_models.dart';
@@ -539,13 +540,156 @@ class _NavigationPageState extends State<NavigationPage>
     return offer != null && _readyForArrival(offer) ? offer : null;
   }
 
-  String _arrivalWords(RecordedMallArrival offer) => _text(
-    '接近 ${offer.map.name} 已錄入口。可以繼續商場導航揀店舖，或者完成戶外導航。未核對入口及面向，唔會提供室內方向。',
-    'Near a recorded entrance to ${offer.map.name}. Continue mall navigation to choose a shop, or finish outdoor navigation. Indoor directions wait for the entrance and facing check.',
-  );
+  RecordedMallArrival? _visualOffer;
+  MallGateWitness? _entranceWitness;
+  Timer? _gateSampleTimer, _gateDeadline;
+  bool _gateRetry = false, _shownVerified = false;
+  int _visualEpoch = 0;
+
+  bool _gateCurrentlyVerified(RecordedMallArrival offer) =>
+      identical(_visualOffer, offer) &&
+      _readyForArrival(offer) &&
+      _entranceWitness?.current == true;
+
+  void _forgetGateScan({bool keepCamera = false}) {
+    ++_visualEpoch;
+    _gateSampleTimer?.cancel();
+    _gateDeadline?.cancel();
+    _entranceWitness?.reset();
+    _entranceWitness = null;
+    final owned = _visualOffer != null;
+    _visualOffer = null;
+    _shownVerified = _gateRetry = false;
+    if (owned && !keepCamera) _releaseWalkingCamera();
+  }
+
+  Future<void> _startGateScan(RecordedMallArrival offer) async {
+    if (!_readyForArrival(offer) ||
+        _pickingArrival ||
+        (identical(_visualOffer, offer) && !_gateRetry)) {
+      return;
+    }
+    final reuse = identical(_visualOffer, offer);
+    _forgetGateScan(keepCamera: reuse);
+    final ticket = _visualEpoch;
+    _visualOffer = offer;
+    bool valid() =>
+        mounted &&
+        ticket == _visualEpoch &&
+        identical(_visualOffer, offer) &&
+        _readyForArrival(offer);
+    void expired() {
+      if (!valid()) return;
+      // Invalidate pending reads, including a late camera-start completion.
+      ++_visualEpoch;
+      _gateSampleTimer?.cancel();
+      _entranceWitness?.reset();
+      _shownVerified = false;
+      _gateRetry = true;
+      _arrivalNotified = false;
+      _arrivalEvents.value++;
+      setState(() {});
+      _announceArrivalIfReady();
+    }
+
+    _gateDeadline = Timer(const Duration(seconds: 30), expired);
+    // Stop the independent recognition source BEFORE borrowing the route
+    // camera. The saved recognition preference is never changed.
+    try {
+      await _recognition.setRunning(false);
+      if (!valid()) return;
+      final store = await _openMall();
+      if (!valid()) return;
+      final saved = await store.readCurrent(offer.map.id);
+      if (!valid() ||
+          saved.version != offer.version ||
+          saved.revision != offer.revision) {
+        if (valid()) expired();
+        return;
+      }
+      final camera =
+          _walkingCamera ?? (MallCamera()..addListener(_cameraState));
+      _walkingCamera = camera;
+      if (!camera.running) {
+        await camera.start(
+          saved.map.id,
+          saved.version,
+          walking: true,
+          monitorHealth: true,
+        );
+      }
+      if (!valid()) return;
+      if (!camera.running) {
+        expired();
+        return;
+      }
+      _syncRecognition();
+      final witness = MallGateWitness(
+        saved: saved,
+        startId: offer.gate.startId,
+        camera: camera,
+        contextCurrent: valid,
+      );
+      _entranceWitness = witness;
+      var busy = false;
+      Future<void> sample() async {
+        if (!valid() || busy) return;
+        busy = true;
+        try {
+          await witness.sample();
+          if (!valid()) return;
+          final verified = witness.current;
+          if (verified != _shownVerified) {
+            _shownVerified = verified;
+            _gateDeadline?.cancel();
+            // The retry window bounds a missing proof, not a continuously
+            // renewed valid one. A lost proof starts a new bounded check.
+            if (!verified) {
+              _gateDeadline = Timer(const Duration(seconds: 30), expired);
+            }
+            _arrivalNotified = false;
+            _arrivalEvents.value++;
+            setState(() {});
+            _announceArrivalIfReady();
+          }
+        } finally {
+          busy = false;
+        }
+      }
+
+      _gateSampleTimer = Timer.periodic(
+        const Duration(milliseconds: 400),
+        (_) => unawaited(sample()),
+      );
+      await sample();
+    } catch (_) {
+      if (valid()) expired();
+    }
+  }
+
+  String _arrivalWords(RecordedMallArrival offer) {
+    if (_gateCurrentlyVerified(offer)) {
+      return _text(
+        '已確認 ${offer.map.name} 入口。可以揀店舖，或者完成導航。',
+        'Entrance to ${offer.map.name} confirmed. Choose a shop or finish guidance.',
+      );
+    }
+    if (_gateRetry) {
+      return _text(
+        '未能確認商場入口。請保持原位。可以再核對入口、求助或完成戶外導航。',
+        'Entrance not confirmed. Stay where you are. Retry the entrance check, use Help, or finish outdoor guidance.',
+      );
+    }
+    return _text(
+      '接近 ${offer.map.name} 已錄入口。請企定，正在核對入口同鏡頭朝向。',
+      'Near a recorded entrance to ${offer.map.name}. Stand still while the entrance and camera direction are checked.',
+    );
+  }
+
   void _updateArrivalOffer() {
     final session = _nav.session;
     if (!identical(session, _arrivalSession)) {
+      _forgetGateScan();
       _arrivalSession = session;
       unawaited(_arrivalWatch?.cancel());
       _arrivalWatch = null;
@@ -606,6 +750,7 @@ class _NavigationPageState extends State<NavigationPage>
           return;
         }
         setState(() {
+          _forgetGateScan();
           _arrivalOffer = null;
           _arrivalRetry = true;
           _arrivalNotified = false;
@@ -626,16 +771,23 @@ class _NavigationPageState extends State<NavigationPage>
       return;
     }
     _arrivalNotified = true;
+    final words = _arrivalWords(offer);
+    if (_visualOffer == null) unawaited(_startGateScan(offer));
     if (!context.needsLiveRegion) {
       unawaited(
-        _say(_arrivalWords(offer), proof: () => _readyForArrival(offer)),
+        _say(
+          words,
+          proof: () => _readyForArrival(offer) && words == _arrivalWords(offer),
+        ),
       );
     }
   }
 
   Future<void> _chooseArrivalShop(RecordedMallArrival offered) async {
     final session = _nav.session;
-    if (session == null || _pickingArrival || !_readyForArrival(offered)) {
+    if (session == null ||
+        _pickingArrival ||
+        !_gateCurrentlyVerified(offered)) {
       return;
     }
     _pickingArrival = true;
@@ -659,7 +811,9 @@ class _NavigationPageState extends State<NavigationPage>
       }
 
       final current = await recheck();
-      if (!valid() || current == null) throw const FormatException();
+      if (!valid() || current == null || !_gateCurrentlyVerified(offered)) {
+        throw const FormatException();
+      }
       if (!mounted) return;
       chosen = await showDialog<String>(
         context: context,
@@ -722,6 +876,9 @@ class _NavigationPageState extends State<NavigationPage>
       if (target == null) throw const FormatException();
       // No second outdoor route and no substitution of the map destination.
       // Release the current detector before the existing indoor camera starts.
+      // Shop selection is intent, never walking authority. The indoor
+      // controller must still obtain fresh entrance/facing proof for this shop.
+      _forgetGateScan(keepCamera: true);
       _selectedArrival = latest;
       _via = session.destination;
       _gate = latest.gate;
@@ -730,6 +887,7 @@ class _NavigationPageState extends State<NavigationPage>
     } catch (_) {
       if (mounted && identical(session, _nav.session)) {
         setState(() {
+          _forgetGateScan();
           _arrivalOffer = null;
           _arrivalRetry = true;
           _linkNotice = _text(
@@ -1142,6 +1300,18 @@ class _NavigationPageState extends State<NavigationPage>
       // Do not acquire a different camera or restart a detector here.
       return;
     }
+    if (_visualOffer case final offer?) {
+      if (_readyForArrival(offer)) {
+        unawaited(
+          _recognition.setRunning(
+            _recognize && _walkingCamera?.running == true,
+          ),
+        );
+        return;
+      }
+      _forgetGateScan();
+      _arrivalNotified = false;
+    }
     final running =
         _recognize &&
         !_blocked &&
@@ -1323,7 +1493,9 @@ class _NavigationPageState extends State<NavigationPage>
               arrival ? _entrancePrompt() : translated,
               startCue: guiding || checkingPosition || arrival,
               priority: checkingPosition
-                  ? NavigationSpeechPriority.safety
+                  ? (_nav.announcementIsStatus
+                        ? NavigationSpeechPriority.status
+                        : NavigationSpeechPriority.safety)
                   : NavigationSpeechPriority.maneuver,
               automaticTurn: automaticTurn,
               proof: guiding || arrival
@@ -1533,8 +1705,10 @@ class _NavigationPageState extends State<NavigationPage>
         _voiceOutput.owner == SpeechChannel.navigation &&
         _pendingStartSpeech == text &&
         trip != null;
+    final readerAtStart = MediaQuery.accessibleNavigationOf(context);
     bool current() =>
         mounted &&
+        readerAtStart == MediaQuery.accessibleNavigationOf(context) &&
         generation == _backendGeneration &&
         (navigationCurrent?.call() ?? true) &&
         !_blocked &&
@@ -1809,6 +1983,20 @@ class _NavigationPageState extends State<NavigationPage>
     if (view.phase == NavigationUserPhase.nearbyUnverified) {
       return _entrancePrompt();
     }
+    if (_nav.checkingReplannedRoute &&
+        !_nav.recoveryTimedOut &&
+        !_nav.checkingLocationAgain) {
+      return _text(
+        '新路線已準備好。請企定，正在確認位置。',
+        'New route ready. Stand still while your location is checked.',
+      );
+    }
+    if (_nav.checkingLocationAgain) {
+      return _text(
+        '請停低。仍未能確認位置，正在再試。',
+        'Stop. Location is still unconfirmed. Checking again.',
+      );
+    }
     final hold = _nav.holdTextFor(language);
     if (hold != null &&
         (view.phase == NavigationUserPhase.locationUnstable ||
@@ -1888,7 +2076,7 @@ class _NavigationPageState extends State<NavigationPage>
       language: language,
       displayed: arrival
           ? _repeatInstruction()
-          : progress.turnPromptFor(language) ?? progress.instruction,
+          : progress.turnPromptFor(language) ?? progress.guidanceFor(language),
       repeat: _repeatInstruction(),
     );
   }
@@ -2360,6 +2548,7 @@ class _NavigationPageState extends State<NavigationPage>
   void dispose() {
     widget.settings.removeListener(_settingsChanged);
     unawaited(_arrivalWatch?.cancel());
+    _forgetGateScan();
     _arrivalEvents.dispose();
     _feedback.dispose();
     WidgetsBinding.instance.removeObserver(this);
@@ -2932,7 +3121,7 @@ class _NavigationPageState extends State<NavigationPage>
             MediaQuery.sizeOf(context).width < 350 &&
             MediaQuery.textScalerOf(context).scale(16) > 24
         ? fullInstruction.replaceFirstMapped(
-            RegExp(r'^In about ([0-9]+) metres?, '),
+            RegExp(r'^(?:Prepare\. )?In about ([0-9]+) metres?, '),
             (m) => '≈${m[1]} m\n',
           )
         : fullInstruction;
@@ -3143,27 +3332,42 @@ class _NavigationPageState extends State<NavigationPage>
           ? GuideRoundAction(
               key: const ValueKey('continue-recorded-mall'),
               icon: Icons.storefront_rounded,
-              label: _text('繼續商場導航', 'Continue mall navigation'),
-              visibleLabel: _text('揀店', 'Shops'),
+              label: _gateCurrentlyVerified(_currentArrival!)
+                  ? _text('選擇店舖', 'Choose a shop')
+                  : _text('核對商場入口', 'Check mall entrance'),
+              visibleLabel: _gateCurrentlyVerified(_currentArrival!)
+                  ? _text('揀店', 'Shops')
+                  : _text('入口', 'Entry'),
               boldLabel: true,
               tone: GuideTone.blue,
               focusNode: _recoveryFocus,
               onPressed: () {
                 final offer = _currentArrival;
-                if (offer != null) _chooseArrivalShop(offer);
+                if (offer != null) {
+                  if (_gateCurrentlyVerified(offer)) {
+                    unawaited(_chooseArrivalShop(offer));
+                  } else {
+                    unawaited(_startGateScan(offer));
+                  }
+                }
               },
             )
           : GuideRoundAction(
               boldLabel: true,
               focusNode: _recoveryFocus,
               icon: recovery ? Icons.my_location : Icons.pause,
-              label: context.tr(
-                paused
-                    ? '繼續導航'
-                    : recovery
-                    ? '重新定位並繼續'
-                    : '暫停導航',
-              ),
+              visibleLabel: !paused && recovery
+                  ? (view.phase == NavigationUserPhase.confirmingDirection
+                        ? _text('核對', 'Check')
+                        : _text('定位', 'Locate'))
+                  : null,
+              label: paused
+                  ? context.tr('繼續導航')
+                  : view.phase == NavigationUserPhase.confirmingDirection
+                  ? _text('核對鏡頭朝向', 'Check camera direction')
+                  : recovery
+                  ? _text('重新定位', 'Recheck location')
+                  : context.tr('暫停導航'),
               tone: recovery ? GuideTone.yellow : GuideTone.blue,
               onPressed: nav.busy || _crossing || _stationaryScene
                   ? null
@@ -3267,7 +3471,10 @@ class _NavigationPageState extends State<NavigationPage>
           ],
           ListenableBuilder(
             listenable: _nav,
-            builder: (_, _) => _currentArrival != null
+            builder: (_, _) =>
+                _nav.state != NavigationState.paused &&
+                    (_currentArrival != null ||
+                        (!_nav.hasDirection && !_nav.isNearDestination))
                 ? OutlinedButton(
                     onPressed: () {
                       Navigator.pop(sheetContext);

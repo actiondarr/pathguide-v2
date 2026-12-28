@@ -246,9 +246,34 @@ class NavigationController extends ChangeNotifier {
   String? _facingRequestId;
   DateTime? _facingFence;
   int _facingSerial = 0;
+  Timer? _opticalExpiry;
+  CameraAlignment? _presentedAlignment;
+  Duration? _facingWaitSince;
+  int _facingWaitStage = 0;
+
+  void _resetFacingWait() {
+    _facingWaitSince = null;
+    _facingWaitStage = 0;
+  }
+
   bool _facingAttempted = false, _hasEverGuided = false;
   bool get hasEverGuided => _hasEverGuided;
   bool get recoveryTimedOut => _recoveryTimedOut;
+  bool _checkingReplannedRoute = false;
+  bool get checkingReplannedRoute =>
+      _checkingReplannedRoute &&
+      state == NavigationState.locationPoor &&
+      (holdReason == NavigationHoldReason.waiting ||
+          holdReason == NavigationHoldReason.firstMatch);
+  bool get checkingLocationAgain =>
+      state == NavigationState.locationPoor &&
+      _autoRefreshUsed &&
+      !_recoveryTimedOut &&
+      !_permissionLost &&
+      (_streamEnded || location is NavigationRecoveryLocationService) &&
+      (holdReason == NavigationHoldReason.waiting ||
+          holdReason == NavigationHoldReason.firstMatch ||
+          holdReason == NavigationHoldReason.unavailable);
   bool _authorized = false, _replanUsed = false, _streamEnded = false;
   bool _manualRefreshUsed = false, _manualReplanCreditUsed = false;
   // While beginning a task, retain the reviewed route and one GPS
@@ -357,32 +382,80 @@ class NavigationController extends ChangeNotifier {
   String facingHoldTextFor(AppLanguage language) {
     // No sensor can establish body orientation merely from the phone.
     final en = language == AppLanguage.english;
-    return switch (currentCameraAlignment) {
+    final direction = switch (currentCameraAlignment) {
       CameraAlignment.aligned =>
         en
-            ? 'Camera aligned with the route. Check your surroundings. Walking direction is not yet verified.'
-            : '鏡頭已對準路線。請核對周圍環境，未確認行走方向。',
+            ? 'Camera aligned with the route. Walking direction is not yet verified.'
+            : '鏡頭已對準路線，但未確認行走方向。',
       CameraAlignment.left =>
         en
-            ? 'The route lies to the left of the camera. Check your surroundings.'
-            : '路線位於鏡頭左面。請核對周圍環境。',
+            ? 'The route is to the left of the camera. Walking direction is not verified.'
+            : '路線位於鏡頭左面，未確認行走方向。',
       CameraAlignment.right =>
         en
-            ? 'The route lies to the right of the camera. Check your surroundings.'
-            : '路線位於鏡頭右面。請核對周圍環境。',
+            ? 'The route is to the right of the camera. Walking direction is not verified.'
+            : '路線位於鏡頭右面，未確認行走方向。',
       CameraAlignment.opposite =>
         en
-            ? 'The camera faces opposite the route. Check your surroundings.'
-            : '鏡頭朝向與路線相反。請核對周圍環境。',
+            ? 'The camera faces opposite the route. Walking direction is not verified.'
+            : '鏡頭朝向與路線相反，未確認行走方向。',
       null =>
         en
-            ? 'Position matched. Walking direction is not verified. Stop and check your surroundings, or use Help.'
-            : '已核對位置。未能確認行走方向。請停低核對周圍環境，或者使用求助。',
+            ? 'Position matched. Walking direction is not verified.'
+            : '已核對位置。未能確認行走方向。',
     };
+    if (_facingWaitStage >= 2) {
+      return en
+          ? '$direction Stay where you are. Use Help if needed.'
+          : '$direction請保持原位，需要時按求助。';
+    }
+    if (_facingWaitStage == 1 &&
+        currentCameraAlignment == null &&
+        location is NavigationCameraFacingService) {
+      return en
+          ? '$direction Checking the camera direction again.'
+          : '$direction正在再試核對鏡頭朝向。';
+    }
+    return direction;
+  }
+
+  // Only publish a new receipt for a semantic transition, never every
+  // compass sample. Capturing the presentation separately from clock reads
+  // makes revocation observable even after a reading has already expired.
+  void _publishFacing({bool force = false}) {
+    final alignment = currentCameraAlignment;
+    if (!force && alignment == _presentedAlignment) return;
+    _presentedAlignment = alignment;
+    message = facingHoldTextFor(AppLanguage.chinese);
+    _say(message, status: true);
+    _changed();
+  }
+
+  void _tickFacingWait() {
+    if (!hasRouteMatch || hasDirection || isNearDestination) return;
+    final since = _facingWaitSince ??= clock();
+    final elapsed = clock() - since;
+    if (elapsed >= _silentRefresh * 2 && _facingWaitStage < 2) {
+      _facingWaitStage = 2;
+      _publishFacing(force: true);
+    } else if (elapsed >= _silentRefresh && _facingWaitStage == 0) {
+      _facingWaitStage = 1;
+      // Retry the optical sensor once, not GPS or the route service.
+      // A current reading needs no replacement; it still is not travel.
+      if (currentCameraAlignment == null &&
+          location is NavigationCameraFacingService) {
+        requestFacingCheck();
+      } else {
+        _publishFacing(force: currentCameraAlignment == null);
+      }
+    }
   }
 
   void _stopFacingCheck({bool allowNewAttempt = true}) {
     ++_facingSerial;
+    _opticalExpiry?.cancel();
+    _opticalExpiry = null;
+    _presentedAlignment = null;
     _facingRequestId = null;
     _facingFence = null;
     _cameraFacing = null;
@@ -393,6 +466,7 @@ class NavigationController extends ChangeNotifier {
   }
 
   void _withdrawCourse() {
+    _resetFacingWait();
     _walkingCourse = null;
     _lastCourseCandidate = null;
     _courseRun = _courseStep = null;
@@ -411,6 +485,7 @@ class NavigationController extends ChangeNotifier {
         tracker.confirmedRun == null) {
       return;
     }
+    final revokeVisible = _presentedAlignment != null;
     _stopFacingCheck();
     _facingAttempted = true;
     final generation = _generation, episode = _episode;
@@ -420,6 +495,9 @@ class NavigationController extends ChangeNotifier {
     final requestedAt = wallClock().toUtc();
     _facingRequestId = request;
     _facingFence = requestedAt;
+    // Invalidate visible and queued optical guidance synchronously, without
+    // waiting for the next sensor sample (the new stream may stay silent).
+    if (revokeVisible || _facingWaitStage == 1) _publishFacing(force: true);
     bool valid() =>
         _valid(generation) &&
         _episode == episode &&
@@ -440,8 +518,9 @@ class NavigationController extends ChangeNotifier {
         if (_facingFence == null || wallNow.isAfter(_facingFence!)) {
           _facingFence = wallNow;
         }
+        _opticalExpiry?.cancel();
         _cameraFacing = null;
-        _changed();
+        _publishFacing();
         return;
       }
       if (reading.requestId != request ||
@@ -450,7 +529,22 @@ class NavigationController extends ChangeNotifier {
       }
       _facingFence = reading.sampledAt.toUtc();
       _cameraFacing = reading;
-      _changed();
+      _opticalExpiry?.cancel();
+      final wallAge = wallNow.difference(reading.sampledAt);
+      final receiptAge = clock() - reading.receivedAt;
+      final age = wallAge > receiptAge ? wallAge : receiptAge;
+      _opticalExpiry = Timer(
+        CameraFacingReading.maximumAge - age + const Duration(microseconds: 1),
+        () {
+          if (valid() &&
+              identical(_cameraFacing, reading) &&
+              currentCameraAlignment == null) {
+            _cameraFacing = null;
+            _publishFacing();
+          }
+        },
+      );
+      _publishFacing();
     }
 
     try {
@@ -536,6 +630,7 @@ class NavigationController extends ChangeNotifier {
         ? null
         : value;
     if (_walkingCourse != null) {
+      _resetFacingWait();
       _hasEverGuided = true;
       _stopFacingCheck();
     }
@@ -667,7 +762,9 @@ class NavigationController extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  void _say(String text) {
+  bool announcementIsStatus = false;
+  void _say(String text, {bool status = false}) {
+    announcementIsStatus = status;
     announcement = text;
     announcementId++;
   }
@@ -697,6 +794,7 @@ class NavigationController extends ChangeNotifier {
     destination = place;
     _motionVetoes.clear();
     _hasEverGuided = false;
+    _checkingReplannedRoute = false;
     _courseMinSample = null;
     _failedReplan = false;
     _lastMotionEligible = null;
@@ -1060,6 +1158,7 @@ class NavigationController extends ChangeNotifier {
         _useRoute(found, place);
         fix = latest;
         _failedReplan = false;
+        _checkingReplannedRoute = replanOrigin != null;
         session = NavigationSession(
           id: generation,
           destination: place,
@@ -1488,8 +1587,9 @@ class NavigationController extends ChangeNotifier {
       _expireTravelCourse();
       if (_cameraFacing != null && currentCameraAlignment == null) {
         _cameraFacing = null;
-        _changed();
+        _publishFacing();
       }
+      _tickFacingWait();
       // Exactly one additional acquisition attempt if the source is silent.
       // Merely redelivering cached data does not reset the watchdog.
       if (state == NavigationState.locationPoor &&
@@ -1499,6 +1599,10 @@ class NavigationController extends ChangeNotifier {
         final quiet = clock() - since;
         if (quiet >= _silentRefresh && !_autoRefreshUsed) {
           _autoRefreshUsed = true;
+          if (quiet < _silentRefresh * 2 && checkingLocationAgain) {
+            _say(message, status: true);
+            _changed();
+          }
           if (_streamEnded) {
             unawaited(_reopenStream(generation));
           } else {
@@ -1779,6 +1883,7 @@ class NavigationController extends ChangeNotifier {
       _firstMatch = null;
       _firstStep = _firstRun = null;
       _authorized = true;
+      _checkingReplannedRoute = false;
       _mustMatchPreview = false;
       _pendingHoldSpeech = null;
       _recoveryTimedOut = false;
@@ -1802,6 +1907,7 @@ class NavigationController extends ChangeNotifier {
       firstStep: firstCourseStep,
     );
     if (isNearDestination) {
+      _resetFacingWait();
       _stopFacingCheck();
       message = '已接近目的地，請確認入口。';
       if (!wasNearby || recovering) _say(message);
@@ -1809,14 +1915,21 @@ class NavigationController extends ChangeNotifier {
       // Geometry may still be reliable. This state cannot speak or display
       // a walk/turn cue or make an old queued instruction current again.
       message = facingHoldTextFor(AppLanguage.chinese);
-      if (recovering || wasGivingDirection) _say(message);
+      _facingWaitSince ??= clock();
+      if (recovering || wasGivingDirection) {
+        _say(message, status: !wasGivingDirection);
+      }
       if (!_facingAttempted) requestFacingCheck();
     } else {
       message = '導航中。';
       if (!wasGivingDirection || recovering) {
         _say(nextInstruction());
       } else if (update.message != null) {
-        _say(update.message!);
+        _say(
+          update.message == tracker.instruction
+              ? nextInstruction()
+              : update.message!,
+        );
       }
     }
     _changed();
@@ -1878,7 +1991,7 @@ class NavigationController extends ChangeNotifier {
     final p = progress!;
     if (p.turnPromptFor(language) case final turn?) return turn;
     return navigationNextText(
-      p.instruction,
+      p.guidanceFor(language),
       p.nextDistance.round(),
       p.remaining.round(),
       detailed: detailedGuidance,
