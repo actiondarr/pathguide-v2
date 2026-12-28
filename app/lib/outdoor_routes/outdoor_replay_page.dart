@@ -1161,8 +1161,18 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     } catch (_) {}
   }
 
-  Future<void> _output(String text) async {
-    if (!mounted || !foreground || _leaving || _confirmingExit) return;
+  Future<bool> _output(
+    String text, {
+    required bool Function() producerCurrent,
+  }) async {
+    if (!mounted ||
+        !foreground ||
+        _leaving ||
+        _confirmingExit ||
+        !producerCurrent()) {
+      return false;
+    }
+    final language = settings.language;
     final publication = _voice.owner == SpeechChannel.navigation
         ? _routePublication
         : null;
@@ -1171,25 +1181,27 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
         foreground &&
         !_leaving &&
         !_confirmingExit &&
+        producerCurrent() &&
+        settings.language == language &&
         (publication == null ||
             (_voice.owner == SpeechChannel.navigation &&
                 publication.text == text &&
                 publication.valid()));
-    if (!valid()) return;
+    if (!valid()) return false;
     String? latest() =>
         publication?.latest == null ? text : publication!.latest!();
     final actual = latest();
-    if (actual == null || !valid()) return;
+    if (actual == null || !valid()) return false;
     if (_selectionAnnouncementPending && actual.startsWith(_selectionIntro)) {
       _selectionAnnouncementPending = false;
     }
     if (context.needsLiveRegion) {
-      if (!valid()) return;
+      if (!valid()) return false;
       setState(() => _fallbackAnnouncement = actual);
       onSpeechSubmitted(actual, voiceOver: true);
-      return;
+      return true;
     }
-    await speakBoundRouteMessage(
+    return speakBoundRouteMessage(
       text,
       isCurrent: valid,
       latestText: publication?.latest,
@@ -2928,11 +2940,18 @@ class _GapMapNavigationState extends State<_GapMapNavigation> {
   );
 }
 
-class _ReplayOutput implements Speaker {
+class _ReplayOutput implements CoordinatedSpeaker {
   _ReplayOutput(this.page);
   final _OutdoorReplayPageState page;
   @override
-  Future<void> speak(String text) => page._output(page._localized(text));
+  Future<void> speak(String text) async {
+    final proof = page._voice.currentPublicationProof;
+    if (proof != null) await trySpeak(text, isCurrent: proof);
+  }
+
+  @override
+  Future<bool> trySpeak(String text, {required bool Function() isCurrent}) =>
+      page._output(page._localized(text), producerCurrent: isCurrent);
   @override
   Future<void> stop() => page.stopSpeech();
   @override

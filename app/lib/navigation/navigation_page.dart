@@ -1712,8 +1712,13 @@ class _NavigationPageState extends State<NavigationPage>
     if (mounted) _announceCameraNotice();
   }
 
-  Future<void> _outputSpeak(String text) async {
-    if (!mounted || _blocked) return;
+  Future<void> _outputSpeak(
+    String text, {
+    required bool Function() publicationCurrent,
+    required void Function(bool) onReceipt,
+  }) async {
+    if (!mounted || _blocked || !publicationCurrent()) return;
+    final outputLanguage = widget.settings.language;
     final generation = _backendGeneration;
     final navigationCurrent = _voiceOutput.owner == SpeechChannel.navigation
         ? _navigationOutputCurrent
@@ -1731,6 +1736,8 @@ class _NavigationPageState extends State<NavigationPage>
     bool taskCurrent() =>
         mounted &&
         generation == _backendGeneration &&
+        publicationCurrent() &&
+        widget.settings.language == outputLanguage &&
         (navigationCurrent?.call() ?? true) &&
         !_blocked &&
         // A starting prefix names the selected destination, not a verified
@@ -1742,6 +1749,7 @@ class _NavigationPageState extends State<NavigationPage>
     var didSubmit = false;
     void submitted(bool voiceOver, String actualText) {
       didSubmit = true;
+      onReceipt(true);
       automaticTurn?.submitted();
       if (automaticTurn != null && automaticTurn.sent) {
         _submittedTurnIdentities.add(automaticTurn.identity);
@@ -1798,7 +1806,7 @@ class _NavigationPageState extends State<NavigationPage>
             isCurrent: current,
             onSubmit: (actual) => submitted(false, actual),
           );
-        } else if (tts is FlutterTtsSpeaker && navigationCurrent != null) {
+        } else if (tts is FlutterTtsSpeaker) {
           await tts.speakIfCurrent(
             text,
             isCurrent: current,
@@ -1813,6 +1821,7 @@ class _NavigationPageState extends State<NavigationPage>
         }
       }
     } catch (error) {
+      if (error is TtsSubmissionRejected) onReceipt(false);
       if (automaticTurn != null &&
           identical(_pendingAutomaticTurn, automaticTurn)) {
         automaticTurn.end(_TurnOutputState.failed);
@@ -4204,11 +4213,29 @@ class _NavigationPageState extends State<NavigationPage>
   }
 }
 
-class _NavigationOutput implements Speaker {
+class _NavigationOutput implements CoordinatedSpeaker {
   _NavigationOutput(this.page);
   final _NavigationPageState page;
   @override
-  Future<void> speak(String text) => page._outputSpeak(text);
+  Future<void> speak(String text) async {
+    final proof = page._voiceOutput.currentPublicationProof;
+    if (proof != null) await trySpeak(text, isCurrent: proof);
+  }
+
+  @override
+  Future<bool> trySpeak(
+    String text, {
+    required bool Function() isCurrent,
+  }) async {
+    var accepted = false;
+    await page._outputSpeak(
+      text,
+      publicationCurrent: isCurrent,
+      onReceipt: (value) => accepted = value,
+    );
+    return accepted;
+  }
+
   @override
   Future<void> stop() {
     ++page._backendGeneration;

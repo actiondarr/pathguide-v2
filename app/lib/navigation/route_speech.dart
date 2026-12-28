@@ -18,18 +18,19 @@ mixin RouteSpeech<T extends StatefulWidget> on State<T> {
     await routeSpeaker.stop();
   }
 
-  Future<void> say(String message, {bool Function()? isCurrent}) =>
-      speakBoundRouteMessage(message, isCurrent: isCurrent);
+  Future<void> say(String message, {bool Function()? isCurrent}) async {
+    await speakBoundRouteMessage(message, isCurrent: isCurrent);
+  }
 
   /// The exact publication's authorisation survives through native TTS
   /// preparation. A request which never reaches speak isn't a submission.
-  Future<void> speakBoundRouteMessage(
+  Future<bool> speakBoundRouteMessage(
     String message, {
     bool Function()? isCurrent,
     String? Function()? latestText,
     void Function(Object)? onFailure,
   }) async {
-    if (!mounted || !speechAllowed || isCurrent?.call() == false) return;
+    if (!mounted || !speechAllowed || isCurrent?.call() == false) return false;
     final ticket = ++_speechEpoch;
     bool current() =>
         mounted &&
@@ -38,6 +39,7 @@ mixin RouteSpeech<T extends StatefulWidget> on State<T> {
         (isCurrent?.call() ?? true);
     String? words() => latestText == null ? message : latestText();
     bool usingReader() => mounted && MediaQuery.accessibleNavigationOf(context);
+    var didSubmit = false;
     Future<void> submitToReader() async {
       if (!current() ||
           !usingReader() ||
@@ -46,6 +48,7 @@ mixin RouteSpeech<T extends StatefulWidget> on State<T> {
       }
       final actual = words();
       if (actual == null || !current()) return;
+      didSubmit = true;
       onSpeechSubmitted(actual, voiceOver: true);
       await context.announceToScreenReader(actual);
     }
@@ -53,13 +56,13 @@ mixin RouteSpeech<T extends StatefulWidget> on State<T> {
     try {
       if (usingReader()) {
         await submitToReader();
-        return;
+        return didSubmit;
       }
       await routeSpeaker.stop();
-      if (!current()) return;
+      if (!current()) return false;
       if (usingReader()) {
         await submitToReader();
-        return;
+        return didSubmit;
       }
       final speaker = routeSpeaker;
       if (speaker is FlutterTtsSpeaker) {
@@ -69,6 +72,7 @@ mixin RouteSpeech<T extends StatefulWidget> on State<T> {
           isCurrent: () => current() && !usingReader(),
           onSubmit: (actual) {
             submitted = true;
+            didSubmit = true;
             onSpeechSubmitted(actual, voiceOver: false);
           },
         );
@@ -77,13 +81,16 @@ mixin RouteSpeech<T extends StatefulWidget> on State<T> {
         if (!submitted && current() && usingReader()) await submitToReader();
       } else {
         final actual = words();
-        if (actual == null || !current()) return;
+        if (actual == null || !current()) return false;
+        didSubmit = true;
         onSpeechSubmitted(actual, voiceOver: false);
         await speaker.speak(actual);
       }
     } catch (error) {
       onFailure?.call(error);
+      if (error is TtsSubmissionRejected) return false;
       // The current status remains accessible in the page.
     }
+    return didSubmit;
   }
 }
