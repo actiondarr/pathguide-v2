@@ -51,6 +51,8 @@ class _ActualIndoorHost {
   _Frame? next;
   late _Frame current;
   int sequence = 0, compared = 0, captured = 0;
+  bool failComparison = false;
+  Completer<void>? delayedComparison;
   final grid = File('test/fixtures/route_camera/synthetic-detail-grid.jpg')
       .readAsBytesSync();
   final alt = File('test/fixtures/route_camera/synthetic-detail-grid-alt.jpg')
@@ -181,6 +183,11 @@ class _ActualIndoorHost {
         );
       }
       compared++;
+      if (failComparison) {
+        final gate = delayedComparison;
+        if (gate != null) await gate.future;
+        return {...args, 'status': 'invalid'};
+      }
       final refs = (args['references'] as List).cast<Uint8List>();
       comparedRefs.addAll(refs.map(utf8.decode));
       return {
@@ -471,6 +478,129 @@ class _ShiftClockCamera extends MallCamera {
 }
 
 void main() {
+  testWidgets(
+    'G76 a fresh wrong-floor sign must stop walking even if comparison subsequently fails',
+    (t) async {
+      final h = _ActualIndoorHost(t, english: false, compact: false);
+      await h.setup();
+      try {
+        await h.open();
+        await h.frame(3);
+        await h.frame(3);
+        await h.frame(5, steps: 3, stationary: false);
+        expect(h.fullStatus, contains('繼續行'));
+        h.failComparison = true;
+        await h.frame(5, steps: 3, words: ['L9']);
+        expect(h.fullStatus, contains('樓層'));
+        expect(h.fullStatus, isNot(contains('繼續行')));
+        expect(h.directional, isFalse);
+      } finally {
+        await h.close();
+      }
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
+  for (final background in [true, false]) {
+    testWidgets(
+      'G76 late failed comparison with signed floor text cannot replace '
+      'a newer session or route revocation background=$background',
+      (t) async {
+        final h = _ActualIndoorHost(t);
+        await h.setup();
+        final pending = Completer<void>();
+        void resumeFromBackground() {
+          if (t.binding.lifecycleState != AppLifecycleState.paused) return;
+          for (final state in [
+            AppLifecycleState.hidden,
+            AppLifecycleState.inactive,
+            AppLifecycleState.resumed,
+          ]) {
+            t.binding.handleAppLifecycleStateChanged(state);
+          }
+        }
+
+        try {
+          await h.open();
+          await h.frame(3);
+          await h.frame(3);
+          await h.frame(5, steps: 3, stationary: false);
+          expect(h.fullStatus, contains('繼續行'));
+          h.failComparison = true;
+          h.delayedComparison = pending;
+          await h.frame(5, steps: 3, words: ['L9']);
+          if (background) {
+            for (final state in [
+              AppLifecycleState.inactive,
+              AppLifecycleState.hidden,
+              AppLifecycleState.paused,
+            ]) {
+              t.binding.handleAppLifecycleStateChanged(state);
+            }
+          } else {
+            await h.mutateRevision();
+          }
+          await t.pump();
+          final lateAnnouncements = <String>[];
+          h.native.messenger.setMockDecodedMessageHandler(
+            SystemChannels.accessibility,
+            (event) async {
+              if (event is Map && event['type'] == 'announce') {
+                lateAnnouncements.add(event['data']['message'] as String);
+              }
+              return null;
+            },
+          );
+          addTearDown(
+            () => h.native.messenger.setMockDecodedMessageHandler(
+              SystemChannels.accessibility,
+              null,
+            ),
+          );
+          pending.complete();
+          for (var i = 0; i < 30; i++) {
+            await t.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 4)),
+            );
+            await t.pump(const Duration(milliseconds: 10));
+          }
+          expect(
+            lateAnnouncements.any(
+              (line) => line.contains('繼續行') || line.contains('樓層文字'),
+            ),
+            isFalse,
+          );
+          if (background) {
+            // Flutter does not present a new frame while fully backgrounded.
+            // Check the first visible frame after returning to this trip.
+            resumeFromBackground();
+            await t.pump();
+            expect(t.binding.lifecycleState, AppLifecycleState.resumed);
+            expect(find.text('相機已暫停。'), findsOneWidget);
+            expect(find.text('重新定位並繼續'), findsOneWidget);
+            expect(find.byType(GuideRouteHeading), findsNothing);
+            expect(find.textContaining('沿已錄通道繼續行'), findsNothing);
+            expect(find.textContaining('樓層文字'), findsNothing);
+            expect(h.native.calls, contains('stop'));
+            // No new start before the user actively requests a recheck.
+            expect(h.leases, 1);
+          } else {
+            await waitFor(t, find.textContaining('路網已改變或無法讀取'));
+            expect(find.byType(GuideRouteHeading), findsNothing);
+            expect(find.textContaining('沿已錄通道繼續行'), findsNothing);
+            expect(find.textContaining('樓層文字'), findsNothing);
+            expect(h.native.calls, contains('stop'));
+          }
+        } finally {
+          if (!pending.isCompleted) pending.complete();
+          if (background) resumeFromBackground();
+          await h.close();
+        }
+      },
+      variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+    );
+  }
+
   for (final enCompact in [false, true]) {
     testWidgets(
       'G76 real linked page: a stationary listener gets bounded help, repeat and a working retry enCompact=$enCompact',

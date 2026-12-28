@@ -62,6 +62,7 @@ class MallObservation {
     this.stationarySample,
     this.alignedEntranceView,
     this.text = const [],
+    this.negativeFloorOnly = false,
   });
   final int sequence;
   final Duration capturedAt;
@@ -70,6 +71,9 @@ class MallObservation {
   final double? stationarySample;
   final String? alignedEntranceView;
   final List<String> text;
+  // Authenticated OCR survived a failed visual comparison. This observation
+  // can only revoke a conflicting cue, never establish a pose or even a vote.
+  final bool negativeFloorOnly;
 }
 
 typedef _Approach = ({
@@ -174,6 +178,18 @@ class MallNavigation {
   // OCR is captured with the SAME usable observation as its visual match.
   // A map with no saved shop signs may nevertheless be on the wrong floor.
   bool get requiresFloorText => !_ended;
+  bool rejectsFloorEvidence(Iterable<String> text) {
+    if (_ended || _activeLift != null) return false;
+    final floor = _map.anchorNode(_incomingId ?? startId)?.floorId;
+    return floor != null &&
+        MallFloorEvidence.conflicts(
+          _map,
+          floor,
+          text,
+          verifiedFloorSign: _confirmedLanding?.lift.floorSign,
+        );
+  }
+
   MallMap get effectiveMap => _map;
   MallItinerary? get itinerary => _itinerary(_incomingId ?? startId);
   void _indexFloor(MallMap map, String floor) {
@@ -408,6 +424,7 @@ class MallNavigation {
         (lastFrame != null && frame.capturedAt <= lastFrame)) {
       return;
     }
+    if (frame.negativeFloorOnly && !rejectsFloorEvidence(frame.text)) return;
     _lastSequence = frame.sequence;
     _lastFrameAt = frame.capturedAt;
     // The existing two-frame checks use maximumFrameAge for spacing. A
@@ -429,14 +446,8 @@ class MallNavigation {
     // are intentionally different; its dedicated paired-exit path owns OCR.
     final anchorId = _incomingId ?? startId;
     final floor = _map.anchorNode(anchorId)?.floorId;
-    if (_activeLift == null &&
-        (floor == null ||
-            MallFloorEvidence.conflicts(
-              _map,
-              floor,
-              frame.text,
-              verifiedFloorSign: _confirmedLanding?.lift.floorSign,
-            ))) {
+    if ((_activeLift == null && floor == null) ||
+        rejectsFloorEvidence(frame.text)) {
       final landing = _confirmedLanding != null;
       final door = _pendingDoor;
       final terminal = _terminal(anchorId) || door != null;

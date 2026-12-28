@@ -1012,6 +1012,9 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         entranceImages: _entranceImages,
         hasSigns: _navigation.hasSigns,
         verifyingFloor: _navigation.requiresFloorText || _autoSeeking,
+        rejectFloorEvidence: _autoSeeking
+            ? null
+            : _navigation.rejectsFloorEvidence,
       );
       if (!active()) return;
       // Check the current store even without an image while a cue can direct

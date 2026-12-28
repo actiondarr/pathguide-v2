@@ -41,6 +41,7 @@ class _Camera extends MallCamera {
     required Map<String, Uint8List> entranceImages,
     required bool hasSigns,
     bool verifyingFloor = false,
+    bool Function(Iterable<String>)? rejectFloorEvidence,
   }) async {
     expect(verifyingFloor, isTrue);
     expect(entranceImages.keys, [selected]);

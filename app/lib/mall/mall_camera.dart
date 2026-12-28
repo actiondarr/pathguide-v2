@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
+import 'package:flutter/services.dart' show PlatformException;
 
 import '../route_memory/route_frame_quality.dart';
 import '../vision/camera_health.dart';
@@ -180,6 +181,7 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
     required Map<String, Uint8List> entranceImages,
     required bool hasSigns,
     bool verifyingFloor = false,
+    bool Function(Iterable<String>)? rejectFloorEvidence,
   }) {
     return _capture(
       (capture, at) async {
@@ -188,11 +190,32 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
         // rivals, must be compared from one live frame before any match.
         // Each native comparison remains capped at 64; a stale/missing batch
         // invalidates the whole observation and never emits a partial best.
-        final byView = await _analyzer.compareMallGlobal(
-          capture.analysis.feature,
-          references,
-          isCurrent: () => observationStillCurrent(capture.frame, at),
-        );
+        Map<String, double> byView;
+        var negativeFloorOnly = false;
+        try {
+          byView = await _analyzer.compareMallGlobal(
+            capture.analysis.feature,
+            references,
+            isCurrent: () => observationStillCurrent(capture.frame, at),
+          );
+        } catch (failure) {
+          // The image's OCR reply was already bound to request, photo hash,
+          // feature/preprocess revision and current camera session. Failure
+          // of the later comparison cannot turn this explicit contradiction
+          // into walking permission. Never consume partial visual distances.
+          final failedComparison =
+              failure is PlatformException ||
+              (failure is LandmarkFailure &&
+                  failure.code != 'cancelled' &&
+                  failure.code != 'stale');
+          if (!failedComparison ||
+              rejectFloorEvidence?.call(capture.analysis.text) != true ||
+              !await observationStillCurrent(capture.frame, at)) {
+            rethrow;
+          }
+          byView = const {};
+          negativeFloorOnly = true;
+        }
         final fields = capture.frame.observation;
         final motion = fields['stationaryHostSeconds'],
             captured = fields['capturedHostSeconds'];
@@ -230,6 +253,7 @@ class MallCamera extends ChangeNotifier with WidgetsBindingObserver {
             stationarySample: still,
             alignedEntranceView: aligned,
             text: capture.analysis.text,
+            negativeFloorOnly: negativeFloorOnly,
             walkingSteps: fields['walkingSteps'] is int
                 ? fields['walkingSteps'] as int
                 : null,

@@ -5,6 +5,35 @@ import 'mall_navigation_test.dart' show Replay;
 import 'support/mall_fixture.dart';
 
 void main() {
+  test('G76 negative-only receipt cannot grant a position, direction or positive floor vote', () {
+    final f = MallFork();
+    final nav = MallNavigation(
+      f.map,
+      startId: f.start.id,
+      shopId: f.bookShop.id,
+    );
+    for (var i = 1; i <= 4; i++) {
+      final at = Duration(milliseconds: i * 300);
+      nav.observe(
+        MallObservation(
+          sequence: i,
+          capturedAt: at,
+          walkingSteps: 0,
+          stationarySample: i.toDouble(),
+          alignedEntranceView: f.start.viewId,
+          negativeFloorOnly: true,
+          text: ['G/F'],
+          distances: {
+            for (final v in nav.referenceIds) v: v == f.start.viewId ? 1 : 20,
+          },
+        ),
+        now: at,
+      );
+      expect(nav.confirmedStart, isFalse);
+      expect(nav.cue.direction, isNull);
+    }
+  });
+
   test('G76-4 waiting 5/7/10/15/30/35 seconds changes help only; never move on behalf of user', () {
     final f = MallFork(), r = Replay(f)..toFork();
     r.see(f.book.approachViewId, 9);

@@ -14,6 +14,15 @@ void main() {
     'viewChanged',
     'healthChanged',
     'batchError',
+    'signedBatchError',
+    'signedCompareException',
+    'signedChangedScope',
+    'signedChangedView',
+    'signedChangedHealth',
+    'signedExpired',
+    'badOcrReceipt',
+    'badOcrPhoto',
+    'badOcrRevision',
   ]) {
     testWidgets('M2 MallCamera global 128 actual observation: $failure', (
       t,
@@ -37,7 +46,22 @@ void main() {
         if (call.method == 'cancel') return null;
         if (call.method == 'analyze') {
           analyses++;
-          return analyzeReply(args, Uint8List.fromList([1, 2, 3]));
+          final result = analyzeReply(
+            args,
+            Uint8List.fromList([1, 2, 3]),
+            text: failure.startsWith('signed') || failure.startsWith('badOcr')
+                ? ['L9']
+                : ['書局 OCR'],
+          );
+          return switch (failure) {
+            'badOcrReceipt' => {...result, 'requestId': 'unrelated'},
+            'badOcrPhoto' => {...result, 'inputSha': 'not-this-photo'},
+            'badOcrRevision' => {
+              ...result,
+              'featureRevision': 'stale-revision',
+            },
+            _ => result,
+          };
         }
         final refs = (args['references'] as List).cast<Uint8List>();
         counts.add(refs.length);
@@ -45,7 +69,19 @@ void main() {
         if (counts.length == 2) {
           if (failure == 'viewChanged') native.latestViewEpoch = 2;
           if (failure == 'healthChanged') native.latestViewHealth = 'shake';
-          if (failure == 'batchError') return {...args, 'status': 'invalid'};
+          if (failure == 'signedCompareException') {
+            throw PlatformException(code: 'compare-failed');
+          }
+          if (failure == 'signedChangedView') native.latestViewEpoch = 2;
+          if (failure == 'signedChangedHealth') {
+            native.latestViewHealth = 'shake';
+          }
+          if (failure == 'signedExpired') {
+            await Future<void>.delayed(const Duration(milliseconds: 2100));
+          }
+          if (failure == 'batchError' || failure.startsWith('signed')) {
+            return {...args, 'status': 'invalid'};
+          }
         }
         return {
           ...args,
@@ -76,10 +112,12 @@ void main() {
           },
           hasSigns: true,
           verifyingFloor: true,
+          rejectFloorEvidence: (lines) =>
+              failure != 'signedChangedScope' && lines.contains('L9'),
         );
         expect(analyses, 1);
-        expect(counts, [64, 64]);
-        expect(hashes.toSet().length, 1);
+        expect(counts, failure.startsWith('badOcr') ? isEmpty : [64, 64]);
+        expect(hashes.toSet().length, failure.startsWith('badOcr') ? 0 : 1);
         if (failure == 'none') {
           expect(value, isNotNull);
           expect(value!.observation.distances.length, 128);
@@ -96,6 +134,13 @@ void main() {
             native.calls.where((c) => c == 'latestObservation').length,
             greaterThanOrEqualTo(4),
           );
+        } else if (failure == 'signedBatchError' ||
+            failure == 'signedCompareException') {
+          expect(value, isNotNull);
+          expect(value!.observation.negativeFloorOnly, isTrue);
+          expect(value.observation.distances, isEmpty);
+          expect(value.observation.alignedEntranceView, isNull);
+          expect(value.observation.text, ['L9']);
         } else {
           expect(value, isNull);
         }
