@@ -1224,6 +1224,8 @@ class FypNavigationRole {
       RegExp(r'畫面(?:左邊|中間|右邊)，門(?:$|[、。])').hasMatch(text);
   bool urgentPedestrianSpeech(String text) =>
       RegExp(r'畫面(?:左邊|中間|右邊)，行人(?:$|[、。])').hasMatch(text);
+  bool alertSpeech(String text, String name) =>
+      RegExp('畫面(?:左邊|中間|右邊)，${RegExp.escape(name)}(?:\$|[、。])').hasMatch(text);
 
   Future<void> suppressRoutineAtTurn(String stage) async {
     final label = kLabels.singleWhere((l) => l.id == 18);
@@ -1246,20 +1248,51 @@ class FypNavigationRole {
     );
   }
 
-  Future<void> preserveUrgentAndReplayCurrentTurn(String turn) async {
-    final label = kLabels.singleWhere((l) => l.id == 6);
+  Future<void> preserveUrgentAndReplayCurrentTurn(
+    String turn, {
+    required int classId,
+  }) async {
+    final label = kLabels.singleWhere((l) => l.id == classId);
     expect(label.priority, 'P0');
     expect(label.announced, isTrue);
     expect(PilotFrameCapabilities.mixed10, contains(label.id));
-    final cue = instruction(indoor: true), before = audible.length;
+    final cue = instruction(indoor: true);
+    if (classId != 6) {
+      final previous = audible
+          .where((v) => urgentPedestrianSpeech(v.text))
+          .lastOrNull;
+      // The second turn may follow the first in under the unmodified five
+      // second per-class/region cooldown. Verify that the same person is
+      // still not repeated, then use a different genuinely supported P0.
+      if (previous != null &&
+          DateTime.now().difference(previous.at) <
+              const Duration(milliseconds: 4500)) {
+        final beforeRepeated = audible.length;
+        await injectObject(classId: 6);
+        expect(find.textContaining('畫面左邊，行人'), findsWidgets);
+        expect(
+          audible
+              .skip(beforeRepeated)
+              .any((v) => urgentPedestrianSpeech(v.text)),
+          isFalse,
+          reason: 'Current same-class same-region cooldown must be preserved',
+        );
+        expect(instruction(indoor: true), cue);
+        debugPrintSynchronously(
+          'G76-D16-P0-COOLDOWN-PRESERVED new frame in ${DateTime.now().difference(previous.at).inMilliseconds}ms',
+        );
+      }
+    }
+    final before = audible.length;
     await injectObject(classId: label.id);
     expect(find.text('物件辨識運作中'), findsOneWidget);
-    expect(find.textContaining('畫面左邊，行人'), findsWidgets);
+    expect(find.textContaining('畫面左邊，${label.nameZh}'), findsWidgets);
     if (!voiceOverEnabled) {
       await pumpUntil(
-        () => audible.skip(before).any((v) => urgentPedestrianSpeech(v.text)),
+        () =>
+            audible.skip(before).any((v) => alertSpeech(v.text, label.nameZh)),
         budget: const Duration(seconds: 2),
-        reason: 'Eligible P0 is not prohibited by the routine-turn gate',
+        reason: 'Eligible new P0 is not prohibited by the routine-turn gate',
       );
     }
     expect(instruction(indoor: true), cue);
@@ -1366,6 +1399,7 @@ class FypNavigationRole {
           await suppressRoutineAtTurn('turn-$index');
           await preserveUrgentAndReplayCurrentTurn(
             nextTurn == MallDirection.left ? 'left' : 'right',
+            classId: nextTurn == MallDirection.left ? 24 : 6,
           );
         }
         await checkpoint('D08-actual-turn-$index-$name');
