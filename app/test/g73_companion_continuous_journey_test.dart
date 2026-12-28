@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +12,10 @@ import 'package:pathguide/mall/mall_page.dart';
 import 'package:pathguide/mall/mall_return_page.dart';
 import 'package:pathguide/mall/mall_topology_page.dart';
 import 'package:pathguide/mall/mall_widgets.dart';
+import 'package:pathguide/mall/mall_share_package.dart';
+import 'package:pathguide/mall/mall_share_page.dart';
+import 'package:pathguide/outdoor_routes/outdoor_route_store.dart';
+import 'package:pathguide/route_memory/encrypted_route_store.dart';
 import 'package:pathguide/navigation/destination_store.dart';
 import 'package:pathguide/navigation/navigation_services.dart';
 import 'package:pathguide/navigation/navigation_models.dart';
@@ -463,6 +470,100 @@ Future<void> _g75ReviewBeforeSave(Journey j, {required bool repaired}) async {
   );
 }
 
+Future<void> _g75ShareRestoredMall(Journey j) async {
+  final h = j.h, t = j.t;
+  await h.close();
+  await h.reopen();
+  final before = await disk(t, () => h.store.readCurrent(j.saved.map.id));
+  final catalog = (await disk(t, h.store.list)).single;
+  expect(catalog.activeVersion, before.version);
+  expect(catalog.versions, [1, 2]);
+  expect(before.revision, j.saved.revision);
+  expect(before.map.segments.values.where((e) => e.blocked), hasLength(1));
+  final files = const MethodChannel('hk.pathguide/route_storage');
+  Uint8List? packageBytes;
+  var fileWrites = 0;
+  h.native.messenger.setMockMethodCallHandler(files, (call) async {
+    expect(call.method, 'exportMallPackage');
+    packageBytes = Uint8List.fromList(
+      (call.arguments as Map)['bytes'] as Uint8List,
+    );
+    fileWrites++;
+    return true;
+  });
+  addTearDown(() => h.native.messenger.setMockMethodCallHandler(files, null));
+  final outdoor = await disk(
+    t,
+    () async => OutdoorRouteStore(
+      await EncryptedRouteStore.open(
+        root: h.root,
+        vault: h.vault,
+        outdoor: true,
+      ),
+    ),
+  );
+  await t.pumpWidget(
+    MaterialApp(
+      theme: await g15CaptureTheme(t),
+      home: AppShell(
+        settings: h.settings,
+        navigationMallStore: () async => h.store,
+        recordingMallJournal: () async => h.journal,
+        openOutdoorStore: () async => outdoor,
+        recordingPreview: (_) => Image.memory(h.grid, fit: BoxFit.cover),
+      ),
+    ),
+  );
+  await j.press('路線導航', 'Walking navigation');
+  if (find.text('開始前').evaluate().isNotEmpty) {
+    await j.press('開始', 'Start');
+  }
+  await j.press('錄路及管理（同行者）', 'Record & manage routes (companion)');
+  await j.press('分享與管理路網', 'Share and manage maps');
+  await j.press('分享與接收路網', 'Share and receive maps');
+  await h.wait(find.byType(MallSharePage));
+  await j.press('匯出路網去「檔案」', 'Export a map to Files');
+  await j.press(h.mapName, h.mapName);
+  await h.wait(find.textContaining('檔案包括商場地標相片'));
+  expect(fileWrites, 0);
+  await j.shot('g75-share-confirm-restored-version');
+  await j.press('揀儲存位置', 'Choose save location');
+  await h.wait(find.text('已匯出路網檔案。'));
+  expect(fileWrites, 1);
+  final bytes = packageBytes!;
+  final package = MallShareCodec.decode(bytes);
+  expect(package.preview.sourceId, before.map.id);
+  expect(package.preview.version, before.version);
+  expect(package.preview.revision, before.revision);
+  expect(package.preview.digest, sha256.convert(bytes).toString());
+  expect(
+    jsonEncode(package.document.mall!.toMap()),
+    jsonEncode(before.map.toMap()),
+  );
+  expect(
+    package.document.views.map((v) => v.viewId),
+    before.views.map((v) => v.viewId),
+  );
+  final images = before.views.map((v) => v.imageSha).toSet();
+  expect(package.images.keys.toSet(), images);
+  for (final sha in images) {
+    expect(package.images[sha], orderedEquals(before.media[sha]!));
+    expect(sha256.convert(package.images[sha]!).toString(), sha);
+  }
+  final after = await disk(t, () => h.store.readCurrent(before.map.id));
+  final afterCatalog = (await disk(t, h.store.list)).single;
+  expect(after.version, before.version);
+  expect(after.revision, before.revision);
+  expect(jsonEncode(after.map.toMap()), jsonEncode(before.map.toMap()));
+  expect(afterCatalog.versions, catalog.versions);
+  expect(await disk(t, h.journal.list), isEmpty);
+  expect(h.cloud, isEmpty);
+  await j.shot('g75-share-files-saved');
+  debugPrint(
+    'G75_ROLE_B_FILES map=${before.map.id} version=${before.version} revision=${before.revision} views=${before.views.length} images=${images.length} bytes=${bytes.length} sha256=${package.preview.digest} oldVersions=${afterCatalog.versions} exports=$fileWrites cloud=0',
+  );
+}
+
 void main() {
   testWidgets(
     'G75 role B: first companion actual guided entry, cross-floor save/resume, gap review, repair, field-walk entry and history in one encrypted mall',
@@ -477,6 +578,7 @@ void main() {
         onRepairReview: (j) => _g75ReviewBeforeSave(j, repaired: true),
         onRepaired: (j, shop, detour) =>
             _useAlternativeAndReturn(j, shop, detour, trialFromHealth: true),
+        onAfterRole: _g75ShareRestoredMall,
         openFromHome: _enterFromHome,
         directLift: true,
       );
