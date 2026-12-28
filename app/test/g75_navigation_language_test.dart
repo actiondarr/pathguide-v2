@@ -310,6 +310,108 @@ class _Harness {
 }
 
 void main() {
+  for (final scenario in [
+    'imprecise-first',
+    'early-turn',
+    'weak-fix',
+    'stale-fix',
+    'wrong-arm',
+    'reversing',
+    'background',
+  ]) {
+    for (final reader in [false, true]) {
+      testWidgets(
+        'G76 post-turn assistance is presentation-only and revoked for $scenario reader=$reader',
+        (t) async {
+          final h = _Harness(t, _RouteService(_realLeft()), (
+            english: false,
+            compact: true,
+            large: true,
+            reader: reader,
+            announce: true,
+          ));
+          final out = reader ? h.ax : h.words;
+          const option = '轉彎後路段未核對。App未提供任何行走方向。';
+          try {
+            await h.open(methodChannelVoice: true, measureRealLayout: true);
+            await h.fix(0);
+            await h.fix(0);
+            expect(out.any((w) => w.contains('請同行者先核對現場安全')), isTrue);
+            final endpoint = scenario == 'early-turn' ? 99 : 100;
+            for (var x = 1; x <= endpoint; x++) {
+              await h.walk(x.toDouble(), 0, heading: 90);
+            }
+            expect(h.nav.hasDirection, isTrue);
+            final before = out.length;
+            await h.walk(
+              100,
+              4,
+              heading: 0,
+              sec: 4,
+              accuracy: scenario == 'imprecise-first' ? 8 : 3,
+            );
+            final noScope =
+                scenario == 'imprecise-first' || scenario == 'early-turn';
+            expect(h.nav.hasDirection, isFalse);
+            expect(h.nav.canOfferPostTurnCompanion, !noScope);
+            expect(out.skip(before).any((w) => w.contains(option)), !noScope);
+            if (!noScope) {
+              final prior = out.length;
+              switch (scenario) {
+                case 'weak-fix':
+                  await h.fix(100, 4, 25, 1);
+                  break;
+                case 'stale-fix':
+                  h.service.now += const Duration(seconds: 11);
+                  await t.pump(const Duration(seconds: 11));
+                  await t.pumpAndSettle();
+                  break;
+                case 'wrong-arm':
+                  await h.walk(106, 4, heading: 90, sec: 4);
+                  break;
+                case 'reversing':
+                  await h.walk(98, 0, heading: 270, sec: 4);
+                  break;
+                case 'background':
+                  t.binding.handleAppLifecycleStateChanged(
+                    AppLifecycleState.paused,
+                  );
+                  await t.pumpAndSettle();
+                  t.binding.handleAppLifecycleStateChanged(
+                    AppLifecycleState.resumed,
+                  );
+                  await t.pumpAndSettle();
+                  break;
+              }
+              expect(h.nav.canOfferPostTurnCompanion, isFalse);
+              expect(h.nav.hasDirection, isFalse);
+              final card = t.widget<GuideStatus>(find.byType(GuideStatus));
+              expect(
+                card.semanticMessage ?? card.message,
+                isNot(contains(option)),
+              );
+              expect(out.skip(prior).where((w) => w.contains(option)), isEmpty);
+              if (scenario != 'background') {
+                final button = find.byTooltip('重聽目前狀態');
+                expect(button.hitTestable(), findsOneWidget);
+                await t.tap(button);
+                await t.pumpAndSettle();
+                expect(out.last, isNot(contains(option)));
+                expect(out.last, contains('停低'));
+              }
+              debugPrint(
+                'G76 postturn invalidation $scenario reader=$reader state=${h.nav.holdReason} card=${card.message} voice=${out.skip(prior).toList()}',
+              );
+            }
+          } finally {
+            t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+            await h.close();
+          }
+        },
+        variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      );
+    }
+  }
   for (final english in [false, true]) {
     for (final reader in [false, true]) {
       for (final accompanied in [false, true]) {
@@ -337,6 +439,7 @@ void main() {
               await h.open(methodChannelVoice: true, measureRealLayout: true);
               await h.fix(0);
               await h.fix(0);
+              expect(out.any((w) => w.contains(assistance)), isTrue);
               for (var x = 1; x <= 100; x++) {
                 await h.walk(x.toDouble(), 0, heading: 90);
               }

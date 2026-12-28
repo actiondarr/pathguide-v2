@@ -197,6 +197,12 @@ class RouteProgress {
   // synthetic sources without a wall timestamp use their measured age only.
   bool _usingSourceTime = false, _pendingTurn = false, _canOfferTurn = false;
   double? _previousAfterTurn;
+
+  /// Presentation-only: the original uniquely matched forward observation
+  /// met the existing close/precise post-turn candidate conditions, but the
+  /// next route leg is not authorized. Never used as a walking/turn receipt.
+  bool get precisePendingForwardTurn =>
+      _pendingTurn && _previousAfterTurn != null;
   // Keep uncertain geometric observations separate from public, confirmed
   // route progress. A single fix after a turn cannot publish a zero-metre
   // turn distance or advance the public route index.

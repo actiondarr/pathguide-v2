@@ -2142,10 +2142,19 @@ class _NavigationPageState extends State<NavigationPage>
     recoveryTimedOut: _nav.recoveryTimedOut,
   );
 
+  bool get _canExplainPostTurn =>
+      !_blocked && !_stationaryScene && _nav.canOfferPostTurnCompanion;
+
   String _statusMessage(NavigationPresentation view) {
     final language = widget.settings.language;
     if (_stationaryScene) {
       return guideSceneHoldMessage(language == AppLanguage.english);
+    }
+    if (_canExplainPostTurn) {
+      return _text(
+        '轉彎後路段未核對。App未提供任何行走方向。如果有同行者，請同行者先核對現場安全，安全先由佢帶你行。冇同行者請企定，需要時按求助。',
+        'New section is not yet verified after the turn. The app has not authorized a direction. If accompanied, ask your companion to check the surroundings first and lead you only if safe. If alone, stand still and use Help if needed.',
+      );
     }
     if (view.phase == NavigationUserPhase.confirmingDirection) {
       return _nav.facingHoldTextFor(language, companionOption: true);
@@ -3371,7 +3380,13 @@ class _NavigationPageState extends State<NavigationPage>
     // preserve its full speech/AX label plus the visible secondary action.
     final compactMapArrival =
         narrowLargeText && nearby && _currentArrival == null && _target == null;
-    final visibleInstruction = compactFacing
+    final compactPostTurn = _canExplainPostTurn;
+    final visibleInstruction = compactPostTurn
+        ? _text(
+            '轉後路段未核對。冇同行者請企定。',
+            'New section unverified. If alone, stay still.',
+          )
+        : compactFacing
         ? _text('方向未確認。冇同行者請企定。', 'Direction unknown. If alone, stay still.')
         : compactMapArrival
         ? _text('接近地圖目的地。入口未核對。', 'Near map destination. Entrance not checked.')
@@ -3464,16 +3479,18 @@ class _NavigationPageState extends State<NavigationPage>
             tone: !guiding ? GuideTone.yellow : GuideTone.green,
             announce: context.needsLiveRegion,
           ),
-          if (compactFacing) ...[
+          if (compactFacing || compactPostTurn) ...[
             const SizedBox(height: 8),
             // The primary card already contains the full screen-reader label.
             // Do not create a second accessibility announcement.
             ExcludeSemantics(
               child: Text(
-                nav.facingHoldTextFor(
-                  widget.settings.language,
-                  companionOption: true,
-                ),
+                compactPostTurn
+                    ? instruction
+                    : nav.facingHoldTextFor(
+                        widget.settings.language,
+                        companionOption: true,
+                      ),
                 textAlign: TextAlign.center,
               ),
             ),

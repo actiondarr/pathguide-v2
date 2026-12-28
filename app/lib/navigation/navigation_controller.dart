@@ -239,6 +239,31 @@ class NavigationController extends ChangeNotifier {
   LocationFix? _lastMotionEligible;
   LocationFix? _firstMatch;
   int? _firstStep, _firstRun;
+  // Explanatory scope only. A live on-site companion may independently
+  // assess safety and lead the person while normal route checks are pending.
+  // This receipt never grants a turn or walking direction.
+  ({NavigationSession session, int fromStep, int candidateRun})?
+  _postTurnCompanion;
+
+  bool get canOfferPostTurnCompanion {
+    final scope = _postTurnCompanion, tracker = progress, first = _firstMatch;
+    return scope != null &&
+        tracker != null &&
+        first != null &&
+        identical(session, scope.session) &&
+        state == NavigationState.locationPoor &&
+        !_background &&
+        !_disposed &&
+        holdReason == NavigationHoldReason.pendingTurn &&
+        !_authorized &&
+        tracker.stepIndex == scope.fromStep &&
+        tracker.precisePendingForwardTurn &&
+        _firstStep == scope.fromStep + 1 &&
+        _firstRun == scope.candidateRun &&
+        identical(fix, first) &&
+        _usable(first);
+  }
+
   WalkingCourseEvidence? _walkingCourse;
   DateTime? _courseMinSample;
   LocationFix? _lastCourseCandidate;
@@ -1337,6 +1362,7 @@ class NavigationController extends ChangeNotifier {
     _authorized = false;
     _firstMatch = null;
     _firstStep = _firstRun = null;
+    _postTurnCompanion = null;
     _withdrawCourse();
     _resetEntranceFixes();
     if (geometry) {
@@ -1442,6 +1468,7 @@ class NavigationController extends ChangeNotifier {
   }
 
   void _expireEvidence(LocationFix expired) {
+    final wasExplainingPostTurn = _postTurnCompanion != null;
     // Anchor the boundary to the earliest actual expiry, not to a delayed
     // timer tick. A genuinely fresh callback can still be the first new vote.
     final now = clock(), wall = wallClock().toUtc();
@@ -1475,7 +1502,10 @@ class NavigationController extends ChangeNotifier {
       _latestStreamObservation = null; // Expiry consumed exactly once.
     }
     fix = null;
-    _setHold(NavigationHoldReason.stale);
+    _setHold(
+      NavigationHoldReason.stale,
+      forceAnnouncement: wasExplainingPostTurn,
+    );
     if (!_permissionLost) unawaited(_mode(true));
   }
 
@@ -1840,12 +1870,21 @@ class NavigationController extends ChangeNotifier {
     // A new live sample may replace the oldest arrival vote when the latest
     // vote remains fresh. With no new sample the timer withdraws the first
     // expired vote, and the getter never exposes the gap to a caller.
+    final wasExplainingPostTurn = _postTurnCompanion != null;
     _expireTravelCourse();
     final wasGivingDirection = hasDirection;
     final hadGuidedBefore = _hasEverGuided;
     final expired = _expiredObservation;
     if (expired != null) _expireEvidence(expired);
     if (_permissionLost) return;
+    final tracker = progress!;
+    final oldPostTurn = canOfferPostTurnCompanion ? _postTurnCompanion : null;
+    // Evaluate the previous verified receipt before storing the new fix.
+    // Once the new fix is stored, it cannot borrow the prior direction.
+    final wasAtVerifiedTurn =
+        hasDirection && tracker.nextDistance == 0 && tracker.turnPrompt != null;
+    final fromStep = tracker.stepIndex;
+    final currentSession = session;
     final invalid = _validateIdentity(value);
     if (invalid != null) {
       // A new receipt of old data cannot replace the previously displayed
@@ -1868,6 +1907,7 @@ class NavigationController extends ChangeNotifier {
           invalid == NavigationHoldReason.stale;
       _setHold(
         _recoveryTimedOut && noise ? NavigationHoldReason.unavailable : invalid,
+        forceAnnouncement: wasExplainingPostTurn,
       );
       unawaited(_mode(true));
       return;
@@ -1881,12 +1921,14 @@ class NavigationController extends ChangeNotifier {
     if (!_motionVetoes.allows(value, _motionTime(value), rules.maxAge)) {
       fix = null; // Do not geocode a physically contradictory coordinate.
       _withdraw();
-      _setHold(NavigationHoldReason.outsideProgress);
+      _setHold(
+        NavigationHoldReason.outsideProgress,
+        forceAnnouncement: wasExplainingPostTurn,
+      );
       unawaited(_mode(true));
       return;
     }
     _lastMotionEligible = value;
-    final tracker = progress!;
     final update = tracker.observeForNavigation(
       value,
       clock(),
@@ -1909,6 +1951,22 @@ class NavigationController extends ChangeNotifier {
         _firstMatch = value;
         _firstStep = update.pendingStepIndex;
         _firstRun = update.candidateRun;
+        if (currentSession != null &&
+            !replan &&
+            update.pendingStepIndex == fromStep + 1 &&
+            update.candidateRun != null &&
+            tracker.precisePendingForwardTurn &&
+            (wasAtVerifiedTurn ||
+                oldPostTurn != null &&
+                    identical(currentSession, oldPostTurn.session) &&
+                    fromStep == oldPostTurn.fromStep &&
+                    update.candidateRun == oldPostTurn.candidateRun)) {
+          _postTurnCompanion = (
+            session: currentSession,
+            fromStep: fromStep,
+            candidateRun: update.candidateRun!,
+          );
+        }
       }
       final reason = switch (issue) {
         RouteMatchIssue.duplicate => NavigationHoldReason.duplicate,
@@ -1924,11 +1982,14 @@ class NavigationController extends ChangeNotifier {
       };
       _setHold(
         _replanUsed && replan ? NavigationHoldReason.triedReplan : reason,
+        forceAnnouncement:
+            wasExplainingPostTurn != (_postTurnCompanion != null),
       );
       unawaited(_mode(true));
       if (replan && !_replanUsed) unawaited(_reroute(value));
       return;
     }
+    _postTurnCompanion = null;
     _clearUnmatched();
     final wasNearby = state == NavigationState.nearby;
     if (wasNearby && !update.nearby) {
@@ -1949,7 +2010,10 @@ class NavigationController extends ChangeNotifier {
         _firstMatch = value;
         _firstStep = update.candidateStepIndex ?? tracker.stepIndex;
         _firstRun = update.candidateRun;
-        _setHold(NavigationHoldReason.firstMatch);
+        _setHold(
+          NavigationHoldReason.firstMatch,
+          forceAnnouncement: wasExplainingPostTurn,
+        );
         unawaited(_mode(true));
         return;
       }
