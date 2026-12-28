@@ -220,6 +220,12 @@ class _MallPointDialogState extends State<MallPointDialog> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
+          t(
+            '保持你行過嚟嗰個方向。店門喺你邊一邊？',
+            'Keep facing the way you approached. Which side is the actual door on?',
+          ),
+        ),
+        Text(
           widget.confirmDoorOnSide
               ? t(
                   '請核對以上店名同資料。揀實際店門喺邊一側，就會確認記低呢個目的地。',
@@ -370,8 +376,8 @@ class _MallPointDialogState extends State<MallPointDialog> {
                   'Is this the junction or landmark you just approached? Check its name before choosing the next direction.',
                 ),
                 MallPointKind.door => t(
-                  '保持行近時嘅面向。核對店名，再揀店門喺你左邊定右邊。',
-                  'Keep facing the way you approached. Check the shop name, then choose whether the door is on your left or right.',
+                  '保持你行過嚟嗰個方向。核對店名，再揀店門喺你左邊、正前方定右邊。',
+                  'Keep facing the way you approached. Check the shop name, then choose whether the door is on your left, directly ahead or right.',
                 ),
               }),
             ],

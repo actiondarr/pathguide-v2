@@ -121,6 +121,97 @@ class _MallRecordPageState extends State<MallRecordPage>
   String? _candidateHint;
   MallRecordingImageIssue? _candidateIssue;
   final _reviewValid = ValueNotifier(false);
+  // Presentation-only choice, never a GPS fix or a stored gate. The map's
+  // actual gates remain the authority, including after a draft is reopened.
+  final _indoorsOnlyStarts = <String>{};
+
+  bool get _offerEntranceLink {
+    final id = draft.incomingId;
+    if (!_guidedMode ||
+        id == null ||
+        !draft.atStart ||
+        draft.direction != null ||
+        draft.currentOutdoorGate != null ||
+        _pendingLift != null ||
+        !_camera.running) {
+      return false;
+    }
+    // A lift exit or a separately recorded store departure is not presumed
+    // to be an outdoor mall entrance. The optional More action is retained.
+    final node = draft.node(id);
+    return node != null &&
+        !draft.lifts.any((lift) => lift.exitId == id) &&
+        !draft.floorShops.any(
+          (shop) => shop.entrances.keys.any(
+            (arrival) => draft.node(arrival)?.id == node.id,
+          ),
+        );
+  }
+
+  bool get _indoorsOnlyChosen => _indoorsOnlyStarts.contains(draft.incomingId);
+
+  void _chooseIndoorsOnly() {
+    final id = draft.incomingId;
+    if (!_offerEntranceLink || id == null || _busy) return;
+    setState(() {
+      _notice = null;
+      _indoorsOnlyStarts.add(id);
+    });
+  }
+
+  Widget _entranceLinkCue() {
+    final label = _indoorsOnlyChosen
+        ? t(
+            '未連接戶外入口。只可由已錄室內起點開始。',
+            'No outdoor entrance linked. Start only at a recorded indoor point.',
+          )
+        : t(
+            '想由室外導航入商場？請喺呢個入口連接戶外位置。',
+            'Want outdoor navigation into this mall? Link the outdoor position at this entrance.',
+          );
+    final compact = _compactActions;
+    final visible = compact
+        ? (_indoorsOnlyChosen
+              ? t('只可室內開始', 'Indoor starts only.')
+              : t('由戶外入商場？', 'Link outdoors?'))
+        : label;
+    return Semantics(
+      key: const ValueKey('guided-entrance-link-cue'),
+      liveRegion: true,
+      child: Text(
+        visible,
+        semanticsLabel: label,
+        style: Theme.of(context).textTheme.titleMedium,
+      ),
+    );
+  }
+
+  Widget _entranceLinkActions() {
+    final connect = _button(
+      '連接戶外入口',
+      'Link outdoor entrance',
+      _connectGate,
+      visibleZh: '連接戶外',
+      visibleEn: 'Link outdoors',
+      filled: true,
+    );
+    if (_indoorsOnlyChosen) return connect;
+    return Row(
+      spacing: 8,
+      children: [
+        Expanded(child: connect),
+        Expanded(
+          child: _button(
+            '只錄室內路線',
+            'Record indoors only',
+            _chooseIndoorsOnly,
+            visibleZh: '只錄室內',
+            visibleEn: 'Indoor only',
+          ),
+        ),
+      ],
+    );
+  }
 
   bool _bound(MallCandidateBuffer buffer) =>
       mounted &&
@@ -841,17 +932,41 @@ class _MallRecordPageState extends State<MallRecordPage>
   // reason for screen readers; do not announce a generic duplicate every
   // frame or pretend the existing luma check recognizes blur/occlusion.
   Widget _candidateQualityCue(MallRecordingImageIssue issue) {
+    final narrowLarge =
+        MediaQuery.sizeOf(context).width < 360 &&
+        MediaQuery.textScalerOf(context).scale(16) > 22;
     final short = switch (issue) {
-      MallRecordingImageIssue.deviation => t('手機直放再影', 'Hold upright.'),
+      MallRecordingImageIssue.deviation => t(
+        '手機直放再影',
+        narrowLarge ? 'Upright.' : 'Hold upright.',
+      ),
       MallRecordingImageIssue.shake ||
       MallRecordingImageIssue.changed ||
       MallRecordingImageIssue.stale ||
-      MallRecordingImageIssue.unavailable => t('企定再試', 'Stand still.'),
-      MallRecordingImageIssue.dark => t('改善光線', 'Improve light.'),
-      MallRecordingImageIssue.bright => t('避開強光', 'Avoid glare.'),
-      MallRecordingImageIssue.lowDetail => t('對準固定地標', 'Aim at landmark.'),
-      MallRecordingImageIssue.analysis => t('重新拍攝', 'Retake photo.'),
-      MallRecordingImageIssue.noFrame => t('檢查相機', 'Check camera.'),
+      MallRecordingImageIssue.unavailable => t(
+        '企定再試',
+        narrowLarge ? 'Stop.' : 'Stand still.',
+      ),
+      MallRecordingImageIssue.dark => t(
+        '改善光線',
+        narrowLarge ? 'Too dark' : 'Improve light.',
+      ),
+      MallRecordingImageIssue.bright => t(
+        '避開強光',
+        narrowLarge ? 'Bright.' : 'Avoid glare.',
+      ),
+      MallRecordingImageIssue.lowDetail => t(
+        '對準固定地標',
+        narrowLarge ? 'Landmark' : 'Aim at landmark.',
+      ),
+      MallRecordingImageIssue.analysis => t(
+        '重新拍攝',
+        narrowLarge ? 'Retake.' : 'Retake photo.',
+      ),
+      MallRecordingImageIssue.noFrame => t(
+        '檢查相機',
+        narrowLarge ? 'Camera?' : 'Check camera.',
+      ),
     };
     return Semantics(
       key: const ValueKey('guided-recording-quality'),
@@ -1347,10 +1462,14 @@ class _MallRecordPageState extends State<MallRecordPage>
     String en,
     VoidCallback? action, {
     bool filled = false,
+    String? visibleZh,
+    String? visibleEn,
   }) {
     final label = t(zh, en);
     final compact = _compactActions;
-    final visible = compact && settings.language == AppLanguage.english
+    final visible = visibleZh != null || visibleEn != null
+        ? t(visibleZh ?? zh, visibleEn ?? en)
+        : compact && settings.language == AppLanguage.english
         ? switch (en) {
             'Capture fixed position or junction' => 'Fixed point / junction',
             'Capture destination entrance' => 'Destination entrance',
@@ -2764,6 +2883,30 @@ class _MallRecordPageState extends State<MallRecordPage>
     );
   }
 
+  Widget _turnRecordingCue(MallDirection direction) {
+    final left = direction == MallDirection.left;
+    final label = left
+        ? t(
+            '已選下一段左轉。請轉向左邊通道，鏡頭向前再繼續。',
+            'Left selected. Face the left passage, then continue with the camera forward.',
+          )
+        : t(
+            '已選下一段右轉。請轉向右邊通道，鏡頭向前再繼續。',
+            'Right selected. Face the right passage, then continue with the camera forward.',
+          );
+    final visible = _compactActions
+        ? (left ? t('轉向左邊通道', 'Face left.') : t('轉向右邊通道', 'Face right.'))
+        : label;
+    return Semantics(
+      liveRegion: true,
+      child: Text(
+        visible,
+        semanticsLabel: label,
+        style: Theme.of(context).textTheme.titleMedium,
+      ),
+    );
+  }
+
   Future<void> _beginDirection(MallDirection direction, {String? from}) async {
     if (_pendingLift != null || _returnActive || _busy) return;
     if (from != null) {
@@ -2986,6 +3129,9 @@ class _MallRecordPageState extends State<MallRecordPage>
             t('入口位於行走方向$side。', 'As you approached, the entrance was $side.'),
           ),
           if (_guidedMode) ...[
+            Text(
+              t('已記低店門。可檢查同儲存路線。', 'Door recorded. Check and save the route.'),
+            ),
             Text(t('可以加另一間店。', 'Add another shop.')),
             Text(
               t(
@@ -3034,9 +3180,20 @@ class _MallRecordPageState extends State<MallRecordPage>
     final name = draft.node(incoming)!.name;
     return (
       details: [
+        if (_offerEntranceLink) _entranceLinkCue(),
         if (!draft.hasApproach && !(_guidedMode && _collecting))
           Text(t('已記低 $name', 'Recorded $name')),
         if (direction == null) ...[
+          if (_guidedMode && draft.atStart) ...[
+            Text(
+              t(
+                '已錄起步面向：${draft.approaches[incoming]!.label}',
+                'Recorded start facing: ${draft.approaches[incoming]!.label}',
+              ),
+            ),
+            if (draft.currentOutdoorGate != null)
+              Text(t('入口已核實連接戶外位置。', 'Outdoor entrance position verified.')),
+          ],
           _nextStep(
             _guidedMode
                 ? '保持啱啱拍攝時嘅面向。由 $name 出發，揀下一段要行嘅方向。'
@@ -3080,6 +3237,8 @@ class _MallRecordPageState extends State<MallRecordPage>
             if (_guidedMode && _collecting) ...[
               if (_candidateIssue case final issue?)
                 _candidateQualityCue(issue)
+              else if (direction != MallDirection.straight)
+                _turnRecordingCue(direction)
               else
                 _nextStep(
                   '保持手機向前。',
@@ -3121,6 +3280,7 @@ class _MallRecordPageState extends State<MallRecordPage>
       ],
       actions: [
         if (direction == null) ...[
+          if (_offerEntranceLink) _entranceLinkActions(),
           if (_currentUnpairedWait != null)
             _button(
               '繼續未配對升降機',
@@ -3313,6 +3473,22 @@ class _MallRecordPageState extends State<MallRecordPage>
         ),
       ),
     );
+    if (requested == false &&
+        mounted &&
+        _reviewing &&
+        !_camera.running &&
+        !_published &&
+        !_publicationUnconfirmed &&
+        !_checkpointBlocked) {
+      setState(() {
+        _reviewing = false;
+        _notice = t(
+          '路線未儲存。返到已錄位置，開返相機再補錄。',
+          'Route not saved. Return to a recorded position and reopen the camera to add recordings.',
+        );
+      });
+      return;
+    }
     if (requested == true &&
         mounted &&
         direct &&
@@ -4178,6 +4354,13 @@ class _MallCandidateReviewDialogState
                             ),
                           )
                         else ...[
+                          if (widget.arrivedAt != null)
+                            Semantics(
+                              header: true,
+                              child: Text(
+                                t('企定，暫時唔好轉身。', 'Stop. Do not turn yet.'),
+                              ),
+                            ),
                           Text(switch (widget.arrivedAt) {
                             MallPointKind.door => t(
                               '只揀行近呢個店門之前嘅相。',

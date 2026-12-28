@@ -6,6 +6,7 @@ import '../settings/app_settings.dart';
 import '../route_memory/route_repair_analysis.dart';
 import 'mall_map.dart';
 import 'mall_health_review.dart';
+import 'mall_journey_assessment.dart';
 import 'mall_destination_review.dart';
 import 'mall_repair_review.dart';
 import 'mall_widgets.dart';
@@ -250,6 +251,117 @@ class MallTopologyPage extends StatelessWidget {
     );
   }
 
+  Widget _recordingSummary(BuildContext context) {
+    final health = MallRecordingHealth(map, verifiedViewIds);
+    final doorNodes = {
+      for (final shop in map.shops.values)
+        for (final edgeId in shop.entrances.keys) map.segments[edgeId]!.toId,
+    };
+    final landmarks = map.segments.values
+        .map((edge) => edge.toId)
+        .toSet()
+        .difference(doorNodes)
+        .length;
+    final turns = map.turns.values
+        .where((direction) => direction != MallDirection.straight)
+        .length;
+    int complete(Map<String, RecordedJourneyStatus> journeys) => journeys.values
+        .where((status) => status == RecordedJourneyStatus.complete)
+        .length;
+    final shops = map.shops.length;
+    final missing =
+        map.unfinished.length + map.lifts.length - health.pairedLifts;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 6,
+          children: [
+            _heading(t('今次錄路摘要', 'Recording summary')),
+            Text(
+              t(
+                '已錄起點：${map.starts.length} 個。已連接戶外入口：${map.gates.length} 個。',
+                'Recorded starts: ${map.starts.length}. Linked outdoor entrances: ${map.gates.length}.',
+              ),
+            ),
+            if (map.gates.isEmpty)
+              Text(
+                t(
+                  '未核實戶外入口，只可由已錄室內起點開始。',
+                  'No outdoor entrance verified; start only at a recorded indoor point.',
+                ),
+              ),
+            Text(
+              t(
+                '沿途地標位置：$landmarks 個（唔包括店門）；已錄轉彎：$turns 次。',
+                'Recorded landmark locations: $landmarks (excluding shop doors). Recorded turns: $turns.',
+              ),
+            ),
+            Text(t('已錄目的地：$shops 間店。', 'Recorded destinations: $shops shops.')),
+            for (final shop in map.shops.values.take(3))
+              Text('${map.floors[shop.floorId]!.label} · ${shop.name}'),
+            if (shops > 3)
+              Text(
+                t(
+                  '另外 ${shops - 3} 間店，請查看路線詳情。',
+                  '${shops - 3} other shops; see route details.',
+                ),
+              ),
+            Text(
+              t(
+                '起點至店門資料接通：${complete(health.outbound)}/$shops；回程資料接通：${complete(health.returning)}/$shops。',
+                'Start-to-shop data complete: ${complete(health.outbound)}/$shops; return data complete: ${complete(health.returning)}/$shops.',
+              ),
+            ),
+            if (missing > 0)
+              Text(
+                t(
+                  '有 $missing 個未完成路段或升降機配對。',
+                  '$missing unfinished passages or lift pairings.',
+                ),
+              ),
+            Text(
+              t(
+                '實際試行：尚未有實地試行證據。資料完整唔等於有人實際行過。',
+                'Field walk: not established. Complete data does not mean someone walked the route.',
+              ),
+            ),
+            OutlinedButton(
+              style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (dialog) => AlertDialog(
+                  scrollable: true,
+                  title: Text(t('未完成部分', 'Unfinished recordings')),
+                  content: MallHealthReviewPanel(
+                    map: map,
+                    settings: settings,
+                    verifiedViewIds: verifiedViewIds,
+                    unsaved: true,
+                    initiallyExpanded: true,
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(dialog),
+                      child: Text(t('返回', 'Back')),
+                    ),
+                  ],
+                ),
+              ),
+              child: Text(t('查看未完成部分', 'Review unfinished recordings')),
+            ),
+            OutlinedButton(
+              style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
+              onPressed: () => Navigator.pop<bool>(context, false),
+              child: Text(t('返回補錄', 'Return to add recordings')),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
@@ -273,6 +385,7 @@ class MallTopologyPage extends StatelessWidget {
               style: Theme.of(context).textTheme.headlineSmall,
             ),
           ),
+          if (unsaved) _recordingSummary(context),
           if (historicalVersion == null)
             _CurrentReview(
               map: map,

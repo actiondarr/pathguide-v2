@@ -244,8 +244,8 @@ class G60GuidedHost {
     expect(cloud, isEmpty);
   }
 
-  Future<void> begin() async {
-    await showManagement();
+  Future<void> begin({bool measureRealLayout = false}) async {
+    await showManagement(measureRealLayout: measureRealLayout);
     expect(native.calls, isEmpty);
     await press(l('開始智能錄路', 'Start guided recording'));
     await enter(l('商場名稱', 'Mall name'), mapName);

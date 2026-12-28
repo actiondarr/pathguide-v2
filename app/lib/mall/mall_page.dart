@@ -320,7 +320,8 @@ class _MallPageState extends State<MallPage> {
               : null,
         );
 
-  late Future<(MallStore, List<RouteLibraryEntry>)> _library = _load();
+  late Future<(MallStore, List<RouteLibraryEntry>, RouteLibraryEntry?)>
+  _library = _load();
   late MallPlan? _pending = widget.initialPlan;
   late bool _handoffPending = widget.fromOutdoor;
   bool _opening = false, _offeredNewRecording = false;
@@ -406,95 +407,114 @@ class _MallPageState extends State<MallPage> {
   }
 
   Widget _afterPublication(MallStore store, RouteLibraryEntry entry) {
-    return ExpansionTile(
-      key: const ValueKey('mall-after-publication'),
-      title: Text(
-        t('已儲存「${entry.name}」：下一步', '“${entry.name}” saved: next steps'),
-      ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          t(
-            '已儲存唔等於已實地驗證。查看圖係資料覆核，唔會開相機、模擬導航或者開始實地測試。',
-            'Saving is not field verification. Preview inspects recorded data; it does not start the camera, simulate navigation or begin a field walk.',
-          ),
-        ),
-        OutlinedButton(
-          onPressed: _opening ? null : () => _previewTopology(store, entry),
+        Semantics(
+          liveRegion: true,
           child: Text(
             t(
-              '檢查去程、回程同未完成位置',
-              'Review outbound, return and unfinished recordings',
+              '路線已儲存。建議由另一位組員試行一次。請有人陪同。',
+              'Route saved. Ask another team member to walk-test it with a companion.',
             ),
+            style: Theme.of(context).textTheme.titleMedium,
           ),
         ),
-        OutlinedButton(
-          onPressed: _opening
-              ? null
-              : () async {
-                  setState(() => _opening = true);
-                  try {
-                    final saved = await store.read(entry);
-                    if (!mounted) return;
-                    await _trialRecorded(context, store, saved);
-                  } catch (_) {
-                    if (mounted) {
-                      _notice = t(
-                        '未能核實路網，請重開。',
-                        'Could not verify the map. Reopen it.',
-                      );
-                    }
-                  } finally {
-                    if (mounted) {
-                      setState(() => _opening = false);
-                      _refreshLibrary();
-                    }
-                  }
-                },
-          child: Text(t('試行已錄路線', 'Walk-test a recorded route')),
-        ),
-        if (_journalOpener != null)
-          TextButton(
-            onPressed: _opening
-                ? null
-                : () async {
-                    setState(() => _opening = true);
-                    try {
-                      final current = await store.readCurrent(entry.id),
-                          journal = await _journalOpener!();
-                      if (!mounted) return;
-                      if (current.version != entry.activeVersion ||
-                          current.revision != entry.revision ||
-                          !await store.isCurrent(current)) {
-                        throw const RouteStoreFailure(RouteProblem.conflict);
-                      }
-                      if (!mounted) return;
-                      final added = await _record(
-                        context,
-                        widget.settings,
-                        store,
-                        widget.previewBuilder,
-                        existing: current,
-                        journal: journal,
-                      );
-                      _rememberPublication(added);
-                    } catch (_) {
-                      if (mounted) {
-                        _notice = t(
-                          '未能核對同一版本。請重新開啟商場。',
-                          'The recording version could not be verified. Reopen the mall.',
-                        );
-                      }
-                    } finally {
-                      if (mounted) {
-                        setState(() => _opening = false);
-                        _refreshLibrary();
-                      }
-                    }
-                  },
-            child: Text(
-              t('繼續錄製，加入另一間店', 'Continue recording and add another shop'),
-            ),
+        ExpansionTile(
+          key: const ValueKey('mall-after-publication'),
+          initiallyExpanded:
+              widget.managementFocus == MallManagementFocus.drafts,
+          title: Text(
+            t('已儲存「${entry.name}」：下一步', '“${entry.name}” saved: next steps'),
           ),
+          children: [
+            Text(
+              t(
+                '已儲存唔等於已實地驗證。查看圖係資料覆核，唔會開相機、模擬導航或者開始實地測試。',
+                'Saving is not field verification. Preview inspects recorded data; it does not start the camera, simulate navigation or begin a field walk.',
+              ),
+            ),
+            OutlinedButton(
+              onPressed: _opening ? null : () => _previewTopology(store, entry),
+              child: Text(
+                t(
+                  '檢查去程、回程同未完成位置',
+                  'Review outbound, return and unfinished recordings',
+                ),
+              ),
+            ),
+            OutlinedButton(
+              onPressed: _opening
+                  ? null
+                  : () async {
+                      setState(() => _opening = true);
+                      try {
+                        final saved = await store.read(entry);
+                        if (!mounted) return;
+                        await _trialRecorded(context, store, saved);
+                      } catch (_) {
+                        if (mounted) {
+                          _notice = t(
+                            '未能核實路網，請重開。',
+                            'Could not verify the map. Reopen it.',
+                          );
+                        }
+                      } finally {
+                        if (mounted) {
+                          setState(() => _opening = false);
+                          _refreshLibrary();
+                        }
+                      }
+                    },
+              child: Text(t('試行已錄路線', 'Walk-test a recorded route')),
+            ),
+            if (_journalOpener != null)
+              TextButton(
+                onPressed: _opening
+                    ? null
+                    : () async {
+                        setState(() => _opening = true);
+                        try {
+                          final current = await store.readCurrent(entry.id),
+                              journal = await _journalOpener!();
+                          if (!mounted) return;
+                          if (current.version != entry.activeVersion ||
+                              current.revision != entry.revision ||
+                              !await store.isCurrent(current)) {
+                            throw const RouteStoreFailure(
+                              RouteProblem.conflict,
+                            );
+                          }
+                          if (!mounted) return;
+                          final added = await _record(
+                            context,
+                            widget.settings,
+                            store,
+                            widget.previewBuilder,
+                            existing: current,
+                            journal: journal,
+                          );
+                          _rememberPublication(added);
+                        } catch (_) {
+                          if (mounted) {
+                            _notice = t(
+                              '未能核對同一版本。請重新開啟商場。',
+                              'The recording version could not be verified. Reopen the mall.',
+                            );
+                          }
+                        } finally {
+                          if (mounted) {
+                            setState(() => _opening = false);
+                            _refreshLibrary();
+                          }
+                        }
+                      },
+                child: Text(
+                  t('繼續錄製，加入另一間店', 'Continue recording and add another shop'),
+                ),
+              ),
+          ],
+        ),
       ],
     );
   }
@@ -942,7 +962,8 @@ class _MallPageState extends State<MallPage> {
     },
   );
 
-  Future<(MallStore, List<RouteLibraryEntry>)> _load() async {
+  Future<(MallStore, List<RouteLibraryEntry>, RouteLibraryEntry?)>
+  _load() async {
     final store = await (widget.openStore?.call() ?? MallStore.open());
     if (mounted) {
       _browseScope?.removeListener(_browseAccountChanged);
@@ -951,6 +972,37 @@ class _MallPageState extends State<MallPage> {
         ..addListener(_browseAccountChanged);
     }
     final listed = await store.list();
+    // A completed guided draft disappears from the unfinished-only list.
+    // Keep its exact authenticated publication receipt separate from that
+    // filter; never present a saved map as another unfinished recording.
+    final receipt = _publishedReceipt;
+    RouteLibraryEntry? published;
+    if (receipt != null && widget.management && !widget.planning) {
+      final match = listed
+          .where(
+            (entry) =>
+                entry.id == receipt.id &&
+                entry.activeVersion == receipt.version &&
+                entry.revision == receipt.revision &&
+                entry.problem == null &&
+                !entry.isCloudShare &&
+                !entry.sharedUnavailable,
+          )
+          .firstOrNull;
+      if (match != null) {
+        try {
+          final saved = await store.read(match);
+          if (saved.map.id == receipt.id &&
+              saved.version == receipt.version &&
+              saved.revision == receipt.revision &&
+              await store.isCurrent(saved)) {
+            published = match;
+          }
+        } catch (_) {
+          /* Do not claim that the published receipt is still current. */
+        }
+      }
+    }
     final entries = <RouteLibraryEntry>[];
     for (final entry in listed) {
       if (widget.management &&
@@ -990,7 +1042,7 @@ class _MallPageState extends State<MallPage> {
         WidgetsBinding.instance.ensureVisualUpdate();
       }
     }
-    return (store, entries);
+    return (store, entries, published);
   }
 
   String _shareUnavailable(MallSharedAccessFailure e) => switch (e.access) {
@@ -1474,7 +1526,7 @@ class _MallPageState extends State<MallPage> {
               ],
             );
           }
-          final (store, entries) = library;
+          final (store, entries, published) = library;
           if (widget.offerNewRecording &&
               !_offeredNewRecording &&
               widget.management &&
@@ -1493,22 +1545,32 @@ class _MallPageState extends State<MallPage> {
               (widget.initialPlan == null || _notice != null);
           final usable = entries.any((entry) => entry.problem == null);
           final receipt = _publishedReceipt;
-          final recent = receipt == null
-              ? null
-              : entries
-                    .where(
-                      (e) =>
-                          e.id == receipt.id &&
-                          e.activeVersion == receipt.version &&
-                          e.revision == receipt.revision &&
-                          e.problem == null,
-                    )
-                    .firstOrNull;
+          final recent =
+              receipt != null &&
+                  published != null &&
+                  published.id == receipt.id &&
+                  published.activeVersion == receipt.version &&
+                  published.revision == receipt.revision
+              ? published
+              : null;
           return ListView(
             padding: const EdgeInsets.all(16),
             children: [
               if (recent != null && widget.management && !widget.planning)
-                _afterPublication(store, recent),
+                _afterPublication(store, recent)
+              else if (receipt != null &&
+                  widget.management &&
+                  !widget.planning &&
+                  widget.managementFocus == MallManagementFocus.drafts)
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    t(
+                      '未能重新核對已儲存版本。請返回商場路網管理核對；唔好重複儲存。',
+                      'Could not recheck the saved version. Verify in Manage mall maps; do not save again.',
+                    ),
+                  ),
+                ),
               if (widget.planning)
                 Text(
                   t(
@@ -1679,7 +1741,7 @@ class _MallPageState extends State<MallPage> {
                         : t('接收商場路網', 'Receive a mall map'),
                   ),
                 ),
-              if (entries.isEmpty && !showHandoff)
+              if (entries.isEmpty && !showHandoff && recent == null)
                 Text(
                   widget.managementFocus == MallManagementFocus.drafts
                       ? t(
@@ -2408,13 +2470,29 @@ class _MallSetupDialogState extends State<_MallSetupDialog> {
               ),
             ],
             if (_floorId == null) _label(_floor, t('樓層名稱', 'Floor name')),
-            if (widget.guided)
+            if (widget.guided) ...[
               Text(
                 t(
                   '先填商場同樓層。開啟相機後，會引導你核對入口或室內起點，再確認起點名稱。',
                   'Enter the mall and floor first. When the camera opens, check the entrance or indoor start, then confirm its name.',
                 ),
               ),
+              Semantics(
+                header: true,
+                child: Text(t('開始錄路前', 'Before recording')),
+              ),
+              Text(
+                t(
+                  '由商場入口或室內固定位置開始，記錄通道、轉彎同店門。手機直放胸前。',
+                  'Start at a mall entrance or fixed indoor place. Record passages, turns and shop doors. Hold the phone upright at your chest.',
+                ),
+              ),
+              Text(t('1. 保持手機向前。', '1. Keep the phone facing forward.')),
+              Text(t('2. 去到分叉先企定。', '2. Stop at a junction.')),
+              Text(
+                t('3. 記錄位置後先轉身。', '3. Turn only after recording the place.'),
+              ),
+            ],
             Text(
               t(
                 '請對照現場樓層牌。揀名稱唔代表已定位。',

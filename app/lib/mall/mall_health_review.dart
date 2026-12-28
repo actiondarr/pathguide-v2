@@ -75,11 +75,12 @@ class MallHealthReviewPanel extends StatefulWidget {
     required this.verifiedViewIds,
     required this.unsaved,
     this.onTrial,
+    this.initiallyExpanded = false,
   });
   final MallMap map;
   final AppSettings settings;
   final Set<String>? verifiedViewIds;
-  final bool unsaved;
+  final bool unsaved, initiallyExpanded;
   final Future<void> Function()? onTrial;
 
   @override
@@ -87,7 +88,8 @@ class MallHealthReviewPanel extends StatefulWidget {
 }
 
 class _HealthState extends State<MallHealthReviewPanel> {
-  bool _expanded = false, _trialOpening = false;
+  late bool _expanded = widget.initiallyExpanded;
+  bool _trialOpening = false;
   String t(String zh, String en) => mallText(widget.settings, zh, en);
   String status(RecordedJourneyStatus value) => switch (value) {
     RecordedJourneyStatus.complete => t(
@@ -232,6 +234,7 @@ class _HealthState extends State<MallHealthReviewPanel> {
   @override
   Widget build(BuildContext context) => ExpansionTile(
     key: const ValueKey('mall-health-review'),
+    initiallyExpanded: widget.initiallyExpanded,
     title: Text(t('路網健康檢查', 'Recording health check')),
     subtitle: Text(
       t(
