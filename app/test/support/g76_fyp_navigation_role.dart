@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/mall/mall_destination.dart';
+import 'package:pathguide/mall/mall_floor_evidence.dart';
 import 'package:pathguide/mall/mall_guidance_page.dart';
 import 'package:pathguide/mall/mall_map.dart';
 import 'package:pathguide/navigation/navigation_models.dart';
@@ -380,6 +381,9 @@ class FypNavigationRole {
       }
       header['cameraHealth'] = scene.health;
       header['viewEpoch'] = viewEpoch;
+      debugPrintSynchronously(
+        'G76-CAMERA-RAW seq=$seq epoch=$viewEpoch health=${scene.health} steps=${scene.steps} stationary=${scene.stationary} capturedHost=${header['capturedHostSeconds']} nativeNowHost=${header['nativeNowHostSeconds']} inputAgeMs=${scene.expired ? 2001 : header['ageMs']}',
+      );
       if (scene.expired) {
         header['ageMs'] = 2001.0;
         header['capturedHostSeconds'] =
@@ -1528,18 +1532,32 @@ class FypNavigationRole {
     await observe(anchor, health: 'lowDetail', compare: false);
     await noDirection('D11-occluded-direction-withdrawn', indoor: true);
     viewEpoch++;
-    // Two fresh view-health samples are necessary after obstruction.
+    // Health has its own two-frame gate. On the second healthy image the
+    // actual page increments poseEpoch / evidenceAfter. Its in-flight
+    // comparison receipt cannot be a witness for the new positioning scope.
     await observe(anchor, compare: false);
+    await noDirection('D11-first-health-image-still-holds', indoor: true);
     await observe(anchor);
-    if (pendingStop(instruction(indoor: true))) await observe(anchor);
+    await noDirection('D11-second-health-image-new-scope-holds', indoor: true);
+    // These are the two independent stationary pose observations acquired
+    // AFTER that newly opened scope. No added steps. The first must hold.
+    await observe(anchor);
+    await noDirection('D11-first-new-pose-still-holds', indoor: true);
+    await observe(anchor);
     expect(steps, before);
     expect(
       pendingStop(instruction(indoor: true)),
       isFalse,
-      reason:
-          'D11 adequate current stationarity must recover or expose a blocker',
+      reason: 'D11 second independent new-scope pose must recover',
     );
+    expect(
+      action(instruction(indoor: true)),
+      'straight',
+      reason: 'D11 recovery must offer an explicit lawful walking action',
+    );
+    await requireAudibleMovement(indoor: true);
     await checkpoint('D11-recovered-without-new-steps');
+    await walkSegment(1, exerciseObjectAtTurn: false);
   }
 
   Future<void> wrongFloorCounterexample() async {
@@ -1551,12 +1569,20 @@ class FypNavigationRole {
     await t.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 2050)),
     );
-    await observe(
-      anchor,
-      words: const ['L9'],
-      compare: false,
-      ocrNegative: true,
+    final priorOcr = ocrReceipts.length;
+    final floor =
+        recording.saved.map.nodes[path.walkingSegments.first.toId]!.floorId;
+    expect(
+      MallFloorEvidence.conflicts(recording.saved.map, floor, const ['L9']),
+      isTrue,
+      reason: 'L9 is a physical floor contradiction for this real map',
     );
+    // The original test returned as soon as the OCR channel had called back;
+    // that is not yet the completed map/pose publication. This is a normal
+    // successful compare with contradictory OCR. Await the actual capture +
+    // compare + next poll as in all positive scenes, not a timer guess.
+    await observe(anchor, words: const ['L9']);
+    expect(ocrReceipts.skip(priorOcr), contains(const ['L9']));
     await replayHeld('D12-actually-read-wrong-floor-stops');
     expect(steps, before);
   }
@@ -1600,7 +1626,9 @@ class FypNavigationRole {
     expect(steps, before);
     expect(pendingStop(instruction(indoor: true)), isFalse);
     expect(walkingText(instruction(indoor: true)), isTrue);
+    await requireAudibleMovement(indoor: true);
     await checkpoint('D17-new-evidence-restored-current-direction');
+    await walkSegment(1, exerciseObjectAtTurn: false);
   }
 
   Future<void> similarDoorCounterexample() async {
