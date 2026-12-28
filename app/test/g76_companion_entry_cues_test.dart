@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -67,8 +68,9 @@ Future<_EntryJourney> _home(
   Size size,
   double scale,
   bool en,
-  bool reader,
-) async {
+  bool reader, {
+  Future<void> Function()? beforeStoreOpen,
+}) async {
   t.platformDispatcher.accessibilityFeaturesTestValue =
       FakeAccessibilityFeatures(
         accessibleNavigation: reader,
@@ -111,7 +113,10 @@ Future<_EntryJourney> _home(
       ),
       home: AppShell(
         settings: h.settings,
-        navigationMallStore: () async => h.store,
+        navigationMallStore: () async {
+          await beforeStoreOpen?.call();
+          return h.store;
+        },
         recordingMallJournal: () async => h.journal,
         openOutdoorStore: () async => outdoor,
         recordingPreview: (_) => Image.memory(h.grid, fit: BoxFit.cover),
@@ -339,12 +344,20 @@ void main() {
       'G76 real junction, door, review and authenticated save from the unfinished-draft entry ($en)',
       (t) async {
         final sem = t.ensureSemantics();
+        var pauseNextOpen = false;
+        final reopening = Completer<void>(), release = Completer<void>();
         final j = await _home(
           t,
           en ? const Size(320, 568) : const Size(430, 932),
           en ? 2 : 1,
           en,
           false,
+          beforeStoreOpen: () async {
+            if (!pauseNextOpen) return;
+            pauseNextOpen = false;
+            reopening.complete();
+            await release.future;
+          },
         );
         final h = j.h;
         try {
@@ -494,7 +507,45 @@ void main() {
           await h.expectNoPublished();
           await j.press('完成錄製，檢查路線', 'Finish recording and review route');
           await h.wait(find.byType(MallTopologyPage));
+          pauseNextOpen = true;
           await j.press('儲存路線', 'Save route');
+          // Reopening the actual encrypted catalogue after a successful save
+          // can be slow. Before it can be checked, show progress, never a
+          // confirmed receipt. A disk check is only additional evidence.
+          for (var n = 0; n < 1500 && !reopening.isCompleted; n++) {
+            await t.pump(const Duration(milliseconds: 16));
+            await t.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 2)),
+            );
+          }
+          expect(reopening.isCompleted, isTrue);
+          // Wait out the actual pop transition, not the ongoing loading spinner.
+          for (
+            var n = 0;
+            n < 150 && find.byType(MallRecordPage).evaluate().isNotEmpty;
+            n++
+          ) {
+            await t.pump(const Duration(milliseconds: 16));
+            await t.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 2)),
+            );
+          }
+          expect(find.byType(MallRecordPage), findsNothing);
+          expect(find.byType(CircularProgressIndicator), findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('mall-after-publication')),
+            findsNothing,
+          );
+          final checking = h.l(
+            '正在核對儲存結果，唔好重複儲存。',
+            'Checking the save result. Do not save again.',
+          );
+          expect((await disk(t, h.store.list)).single.id, graph.id);
+          await j.shot('g76-delayed-save-recheck-${j.locale}');
+          expect(find.text(checking).hitTestable(), findsOneWidget);
+          expect(find.bySemanticsLabel(checking), findsOneWidget);
+          release.complete();
+          await t.pump();
           // Receipt must survive the unfinished-list filter and must come from
           // an actually saved/authenticated current version, not a UI flag.
           await h.wait(find.byKey(const ValueKey('mall-after-publication')));
@@ -535,6 +586,7 @@ void main() {
             'G76_RESUMED_SAVE ${j.locale} map=${saved.map.id} version=${saved.version} revision=${saved.revision} passages=${saved.map.segments.length} shops=${saved.map.shops.length} cloud=0',
           );
         } finally {
+          if (!release.isCompleted) release.complete();
           sem.dispose();
           await h.close();
         }

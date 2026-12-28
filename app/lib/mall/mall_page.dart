@@ -1503,6 +1503,35 @@ class _MallPageState extends State<MallPage> {
         future: _library,
         builder: (context, snapshot) {
           if (snapshot.connectionState != ConnectionState.done) {
+            if (_publishedReceipt != null &&
+                widget.management &&
+                !widget.planning) {
+              // Saving may return before the encrypted catalogue and media
+              // have been re-opened. The user must know why this page is
+              // waiting without receiving an unverified success indication.
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const CircularProgressIndicator(),
+                      const SizedBox(height: 16),
+                      Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          t(
+                            '正在核對儲存結果，唔好重複儲存。',
+                            'Checking the save result. Do not save again.',
+                          ),
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
             return const Center(child: CircularProgressIndicator());
           }
           final library = snapshot.data;
