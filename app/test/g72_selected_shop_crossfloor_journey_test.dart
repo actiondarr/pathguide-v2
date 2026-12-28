@@ -938,7 +938,22 @@ void main() {
         expect(steps, greaterThanOrEqualTo(beforeSteps));
         if (steps > beforeSteps) {
           expect(mustStandStill(instruction), isFalse);
+          expect(
+            instruction,
+            anyOf(
+              contains('直行'),
+              contains('繼續行'),
+              contains('準備左轉'),
+              contains('準備右轉'),
+              contains('喺呢度左轉'),
+              contains('喺呢度右轉'),
+            ),
+            reason: 'Every new step in the indoor role requires a current walking cue',
+          );
           movedFrames++;
+          debugPrintSynchronously(
+            'ROLE-WALK scene=$frame steps=$beforeSteps->$steps cue=$instruction',
+          );
         }
         lastIndoorSteps = steps;
         final prior = compared,
@@ -1572,7 +1587,7 @@ void main() {
         await see(11, 9);
         expect(
           card(),
-          isNot(contains('請搭 West 升降機')),
+          isNot(contains('升降機')),
           reason: 'Waiting at approach is not arrival at the lift',
         );
       }
@@ -1625,7 +1640,7 @@ void main() {
       await see(31, 3, still: false);
       for (var i = 0; i < 3; i++) {
         await see(31, 3);
-        expect(card(), isNot(contains('請搭 West 升降機')));
+        expect(card(), isNot(contains('升降機')));
       }
       await shot('21a-obey-return-approach-wait');
       await see(32, 6, still: false);
