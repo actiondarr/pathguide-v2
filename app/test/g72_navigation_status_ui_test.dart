@@ -46,6 +46,7 @@ WalkingRoute _realLeft() => WalkingRoute(
 class _Harness {
   _Harness(this.t, this.service, this.cfg, {this.compactNormal = false});
   final bool compactNormal;
+  late final readerMode = ValueNotifier<bool>(cfg.reader);
   late AppSettings settings;
   final WidgetTester t;
   final _RouteService service;
@@ -143,13 +144,17 @@ class _Harness {
         child: MaterialApp(
           debugShowCheckedModeBanner: false,
           theme: theme,
-          builder: (ctx, child) => MediaQuery(
-            data: MediaQuery.of(ctx).copyWith(
-              textScaler: TextScaler.linear(cfg.large ? 2 : 1),
-              accessibleNavigation: cfg.reader,
-              supportsAnnounce: cfg.announce,
+          builder: (ctx, child) => ValueListenableBuilder<bool>(
+            valueListenable: readerMode,
+            child: child,
+            builder: (ctx, reader, child) => MediaQuery(
+              data: MediaQuery.of(ctx).copyWith(
+                textScaler: TextScaler.linear(cfg.large ? 2 : 1),
+                accessibleNavigation: reader,
+                supportsAnnounce: cfg.announce,
+              ),
+              child: child!,
             ),
-            child: child!,
           ),
           home: Scaffold(
             body: NavigationPage(
@@ -234,6 +239,49 @@ class _Harness {
 
 void main() {
   _g74Cases();
+  for (final mode in [(false, true), (true, true), (false, false)]) {
+    final (stale, announce) = mode;
+    testWidgets(
+      'G74 output mode switch during native setup stale=$stale announce=$announce',
+      (t) async {
+        final h = _Harness(t, _G74Compass(), (
+          english: false,
+          large: false,
+          reader: false,
+          announce: announce,
+        ));
+        final semantics = t.ensureSemantics();
+        try {
+          await h.open(methodChannelVoice: true);
+          await h.fix(0);
+          await h.fix(0);
+          for (int x = 1; x <= 50; x++) {
+            await h.walk(x.toDouble(), 0, heading: 90);
+          }
+          h.delayNextAudio = true;
+          await h.walk(51, 0, heading: 90);
+          final held = h.nativeDelay!;
+          h.readerMode.value = true;
+          await t.pump();
+          if (stale) h.service.now += const Duration(seconds: 11);
+          held.complete();
+          await t.pumpAndSettle();
+          expect(h.words.where((w) => w.contains('左轉進入測試路')), isEmpty);
+          expect(
+            h.ax.where((w) => w.contains('左轉進入測試路')),
+            hasLength(stale || !announce ? 0 : 1),
+          );
+          if (!announce) {
+            expect(h.card, contains('左轉進入測試路'));
+          }
+        } finally {
+          semantics.dispose();
+          await h.close();
+        }
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
   testWidgets(
     'G72 direct repeat reads waiting status before any walking evidence',
     (t) async {
@@ -511,7 +559,14 @@ class _G74Compass extends _RouteService
 }
 
 void _g74Cases() {
-  for (final scenario in ['recheck', 'feedback', 'stationary', 'label']) {
+  for (final scenario in [
+    'recheck',
+    'feedback',
+    'stationary',
+    'label',
+    'stale-optical',
+    'wrong-request',
+  ]) {
     for (final reader in [false, true]) {
       testWidgets('G74 $scenario reader=$reader', (t) async {
         final service = _G74Compass();
@@ -564,9 +619,43 @@ void _g74Cases() {
             expect(service.calculations, plans);
           } else {
             service.aim(90);
-            await t.pumpAndSettle();
+            if (scenario == 'stale-optical') {
+              await t.pump();
+            } else {
+              await t.pumpAndSettle();
+            }
             expect(h.card, contains('鏡頭已對準路線'));
-            if (scenario == 'feedback') {
+            if (scenario == 'stale-optical') {
+              // No new GPS or camera messages. At exactly one second optically
+              // valid; one microsecond later screen and accessible cue revoke it.
+              service.now += const Duration(seconds: 1);
+              await t.pump(const Duration(seconds: 1));
+              expect(h.nav.currentCameraAlignment, CameraAlignment.aligned);
+              service.now += const Duration(microseconds: 1);
+              await t.pump(const Duration(microseconds: 1));
+              await t.pumpAndSettle();
+              expect(h.nav.currentCameraAlignment, isNull);
+              expect(h.card, isNot(contains('鏡頭已對準路線')));
+              expect(h.nav.hasDirection, isFalse);
+            } else if (scenario == 'wrong-request') {
+              final oldRequest = service.id;
+              await tapFacing();
+              expect(service.id, isNot(oldRequest));
+              service.now += const Duration(milliseconds: 100);
+              // Late native payload arrives on the new subscription.
+              service.streams.last.add(
+                CameraFacingReading(
+                  requestId: oldRequest,
+                  degrees: 270,
+                  sampledAt: _epoch.add(service.now),
+                  receivedAt: service.now,
+                ),
+              );
+              await t.pumpAndSettle();
+              expect(h.nav.currentCameraAlignment, isNull);
+              expect(h.card, isNot(contains('與路線相反')));
+              expect(out().where((w) => w.contains('與路線相反')), isEmpty);
+            } else if (scenario == 'feedback') {
               service.aim(90);
               await t.pumpAndSettle();
               expect(out().where((w) => w.contains('鏡頭已對準路線')), hasLength(1));

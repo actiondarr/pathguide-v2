@@ -530,20 +530,27 @@ class NavigationController extends ChangeNotifier {
       _facingFence = reading.sampledAt.toUtc();
       _cameraFacing = reading;
       _opticalExpiry?.cancel();
-      final wallAge = wallNow.difference(reading.sampledAt);
-      final receiptAge = clock() - reading.receivedAt;
-      final age = wallAge > receiptAge ? wallAge : receiptAge;
-      _opticalExpiry = Timer(
-        CameraFacingReading.maximumAge - age + const Duration(microseconds: 1),
-        () {
-          if (valid() &&
-              identical(_cameraFacing, reading) &&
-              currentCameraAlignment == null) {
-            _cameraFacing = null;
-            _publishFacing();
-          }
-        },
-      );
+      void expireAtBoundary() {
+        if (!valid() || !identical(_cameraFacing, reading)) return;
+        if (currentCameraAlignment == null) {
+          _cameraFacing = null;
+          _publishFacing();
+          return;
+        }
+        final wallAge = wallClock().toUtc().difference(reading.sampledAt);
+        final receiptAge = clock() - reading.receivedAt;
+        final age = wallAge > receiptAge ? wallAge : receiptAge;
+        final remains = CameraFacingReading.maximumAge - age;
+        // Relative Dart timers and the camera clocks need not tick together.
+        // If this fires just before expiry, re-arm it rather than abandoning
+        // the last visible direction until some unrelated new sensor event.
+        _opticalExpiry = Timer(
+          remains + const Duration(microseconds: 1),
+          expireAtBoundary,
+        );
+      }
+
+      expireAtBoundary();
       _publishFacing();
     }
 

@@ -946,6 +946,27 @@ void main() {
       }
       await gpsFix(200, 0);
       await gpsFix(200, 0);
+      // Model the same outdoor GPS subscription continuing while a stationary
+      // person frames the recorded entrance and reads the shop picker.
+      // Use the real receipt clock. Do not forge course, reuse timestamps,
+      // renew a frozen handoff after pause, or reuse the pictures in the mall.
+      var lastStationary = DateTime.now();
+      final sentAtEntrance = Timer.periodic(const Duration(milliseconds: 250), (
+        _,
+      ) {
+        final now = DateTime.now();
+        if (now.difference(lastStationary) <
+            const Duration(milliseconds: 450)) {
+          return;
+        }
+        lastStationary = now;
+        ServicesBinding.instance.channelBuffers.push(
+          locationWire.name,
+          const StandardMethodCodec().encodeSuccessEnvelope(fixMap(200, 0, 5)),
+          (_) {},
+        );
+      });
+      addTearDown(sentAtEntrance.cancel);
       final page = t.widget<NavigationPage>(find.byType(NavigationPage));
       expect(
         page.openMallStore,
@@ -964,6 +985,7 @@ void main() {
       showingRealEntrance = false;
       await tap(find.text('書店'));
       await wait(find.byType(MallGuidancePage));
+      sentAtEntrance.cancel();
       await shot('g69-16-entrance-not-yet-verified');
       await see(1, 0);
       await see(1, 0);

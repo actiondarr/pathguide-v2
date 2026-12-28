@@ -328,6 +328,7 @@ void main() {
     'compact shop',
     'stale GPS',
     'closure while choosing',
+    'camera lost while choosing',
     'G69 R10 closure during replay',
     'G69 R09 first entrance fix expires',
     'second map paired during choice',
@@ -597,7 +598,17 @@ void main() {
             t,
             '66-pick-shop-${en ? 'en-compact' : 'zh-normal'}',
           );
-          if (scenario == 'stale GPS') {
+          if (scenario == 'camera lost while choosing') {
+            matchingFrames = false;
+            await waitFor(t, find.textContaining('入口暫時未能確認。可以先揀店舖'));
+            expect(find.bySemanticsLabel(RegExp('已確認.*入口')), findsNothing);
+            expect(find.text('書店'), findsOneWidget);
+            await tapLabel(t, '書店');
+            await waitFor(t, find.byType(MallGuidancePage));
+            expect(nav.state, NavigationState.paused);
+            expect(completed, 0);
+            expect(nav.hasDirection, isFalse);
+          } else if (scenario == 'stale GPS') {
             service.now += const Duration(seconds: 11);
             service.emit(200, accuracy: 55);
             await t.pumpAndSettle();

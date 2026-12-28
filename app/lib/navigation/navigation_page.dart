@@ -542,7 +542,7 @@ class _NavigationPageState extends State<NavigationPage>
 
   RecordedMallArrival? _visualOffer;
   MallGateWitness? _entranceWitness;
-  Timer? _gateSampleTimer, _gateDeadline;
+  Timer? _gateSampleTimer, _gateDeadline, _gateProofExpiry;
   bool _gateRetry = false, _shownVerified = false;
   int _visualEpoch = 0;
 
@@ -554,6 +554,7 @@ class _NavigationPageState extends State<NavigationPage>
   void _forgetGateScan({bool keepCamera = false}) {
     ++_visualEpoch;
     _gateSampleTimer?.cancel();
+    _gateProofExpiry?.cancel();
     _gateDeadline?.cancel();
     _entranceWitness?.reset();
     _entranceWitness = null;
@@ -632,26 +633,36 @@ class _NavigationPageState extends State<NavigationPage>
       );
       _entranceWitness = witness;
       var busy = false;
+      void refreshProof() {
+        if (!valid()) return;
+        _gateProofExpiry?.cancel();
+        final remaining = witness.remainingValidity;
+        final verified = remaining != null;
+        if (remaining != null) {
+          _gateProofExpiry = Timer(
+            remaining + const Duration(microseconds: 1),
+            refreshProof,
+          );
+        }
+        if (verified == _shownVerified) return;
+        _shownVerified = verified;
+        _gateDeadline?.cancel();
+        // The retry window bounds a missing proof, not a continuously renewed one.
+        if (!verified) {
+          _gateDeadline = Timer(const Duration(seconds: 30), expired);
+        }
+        _arrivalNotified = false;
+        _arrivalEvents.value++;
+        setState(() {});
+        _announceArrivalIfReady();
+      }
+
       Future<void> sample() async {
         if (!valid() || busy) return;
         busy = true;
         try {
           await witness.sample();
-          if (!valid()) return;
-          final verified = witness.current;
-          if (verified != _shownVerified) {
-            _shownVerified = verified;
-            _gateDeadline?.cancel();
-            // The retry window bounds a missing proof, not a continuously
-            // renewed valid one. A lost proof starts a new bounded check.
-            if (!verified) {
-              _gateDeadline = Timer(const Duration(seconds: 30), expired);
-            }
-            _arrivalNotified = false;
-            _arrivalEvents.value++;
-            setState(() {});
-            _announceArrivalIfReady();
-          }
+          refreshProof();
         } finally {
           busy = false;
         }
@@ -830,21 +841,29 @@ class _NavigationPageState extends State<NavigationPage>
             content: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  valid()
-                      ? _text(
-                          '揀店舖後，會先核對你身處嘅入口同面向。',
-                          'After choosing a shop, the app checks your entrance and facing.',
-                        )
-                      : !identical(offered, _arrivalOffer)
-                      ? _text(
-                          '商場路網已更改。返回戶外導航，再按「重新檢查已錄商場」。',
-                          'The mall map changed. Return to outdoor navigation and choose Retry recorded mall check.',
-                        )
-                      : _text(
-                          '入口位置未能核對。返回戶外導航，等新定位再試。',
-                          'Entrance position is not confirmed. Return to outdoor navigation and wait for a new position.',
-                        ),
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    valid()
+                        ? _gateCurrentlyVerified(offered)
+                              ? _text(
+                                  '揀店舖後，會再核對入口同面向。',
+                                  'After you choose a shop, the entrance and facing will be checked again.',
+                                )
+                              : _text(
+                                  '入口暫時未能確認。可以先揀店舖；重新核對前唔會指路。',
+                                  'The entrance is no longer confirmed. You can choose a shop; directions wait for a new check.',
+                                )
+                        : !identical(offered, _arrivalOffer)
+                        ? _text(
+                            '商場路網已更改。返回戶外導航，再按「重新檢查已錄商場」。',
+                            'The mall map changed. Return to outdoor navigation and choose Retry recorded mall check.',
+                          )
+                        : _text(
+                            '入口位置未能核對。返回戶外導航，等新定位再試。',
+                            'Entrance position is not confirmed. Return to outdoor navigation and wait for a new position.',
+                          ),
+                  ),
                 ),
                 if (valid())
                   for (final item in _rankArrivalShops(current))
@@ -1706,16 +1725,20 @@ class _NavigationPageState extends State<NavigationPage>
         _pendingStartSpeech == text &&
         trip != null;
     final readerAtStart = MediaQuery.accessibleNavigationOf(context);
-    bool current() =>
+    bool taskCurrent() =>
         mounted &&
-        readerAtStart == MediaQuery.accessibleNavigationOf(context) &&
         generation == _backendGeneration &&
         (navigationCurrent?.call() ?? true) &&
         !_blocked &&
         // A starting prefix names the selected destination, not a verified
         // position. The per-utterance proof above governs movement cues.
         (!start || (identical(trip, _nav.destination) && _nav.hasTask));
+    bool current() =>
+        taskCurrent() &&
+        readerAtStart == MediaQuery.accessibleNavigationOf(context);
+    var didSubmit = false;
     void submitted(bool voiceOver, String actualText) {
+      didSubmit = true;
       automaticTurn?.submitted();
       if (automaticTurn != null && automaticTurn.sent) {
         _submittedTurnIdentities.add(automaticTurn.identity);
@@ -1803,6 +1826,47 @@ class _NavigationPageState extends State<NavigationPage>
         }
       }
       if (mounted) setState(() => _speechStatus = '未能朗讀，可用讀屏或畫面查看指示。');
+    } finally {
+      // A valid navigation cue must not disappear if VoiceOver switches on
+      // while the TTS plugin awaits the native audio session. If TTS already
+      // submitted, never duplicate it (even when playback isn't acknowledged).
+      if (!didSubmit &&
+          !readerAtStart &&
+          navigationCurrent != null &&
+          taskCurrent() &&
+          mounted &&
+          MediaQuery.accessibleNavigationOf(context)) {
+        final latest = latestWords();
+        if (latest != null && taskCurrent()) {
+          if (!context.needsLiveRegion) {
+            _voiceOutput.protectScreenReaderCue(latest);
+            submitted(true, latest);
+            await context.announceToScreenReader(latest);
+          } else {
+            // A visible live card is the single source on platforms without
+            // announce support. It is already updated by the MediaQuery change.
+            // Announcing that card again would speak over the screen reader.
+            if (start) {
+              final target = _target;
+              final label = target == null
+                  ? trip.name
+                  : '${target.shop.name} · ${target.map.name}';
+              final floor = target?.map.floors[target.shop.floorId]?.label;
+              setState(() {
+                _liveStartPrefix = navigationStartText(
+                  label,
+                  floor: floor,
+                  language: widget.settings.language,
+                );
+                _liveStartReceipt = _nav.announcementId;
+                _liveStartProof = navigationCurrent;
+                _announcedTrip = trip;
+              });
+            }
+            automaticTurn?.end(_TurnOutputState.completed);
+          }
+        }
+      }
     }
   }
 
@@ -3218,12 +3282,6 @@ class _NavigationPageState extends State<NavigationPage>
               },
               child: Text(_text('重新檢查已錄商場', 'Retry recorded mall check')),
             ),
-          if (_currentArrival case final offer?) ...[
-            Semantics(
-              liveRegion: context.needsLiveRegion,
-              child: Text(_arrivalWords(offer)),
-            ),
-          ],
           if (_canManuallyCheckGate) ...[
             OutlinedButton(
               key: const ValueKey('manual-entrance-check'),
