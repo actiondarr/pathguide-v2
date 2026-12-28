@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/mall/mall_guidance_page.dart';
@@ -598,6 +599,82 @@ class Journey {
     Icons.turn_right_rounded,
     Icons.arrow_upward_rounded,
   ].contains(status.icon);
+  // The active cue's short, visible action and its full landmark/evidence
+  // are one instruction. Large text may move evidence into scrollable detail,
+  // but may not drop it from visual reading or the actual semantics node.
+  Future<void> requireRecordedStartCue() async {
+    const landmark = '萬寧';
+    final forward = l('直行', 'Go straight');
+    final primary = status.message;
+    final full = status.semanticMessage ?? primary;
+    expect(full, contains(landmark));
+    expect(full, contains(forward));
+    expect(primary, contains(forward));
+
+    final viewport = find.byKey(const ValueKey('guide-camera-scroll'));
+    final primaryText = find.descendant(
+      of: find.byType(GuideStatus),
+      matching: find.text(primary),
+    );
+    expect(primaryText, findsOneWidget);
+    expect(t.getSemantics(primaryText).getSemanticsData().label, contains(full));
+
+    bool textVisible(Finder text, String whole, String fragment) {
+      final rich = find.descendant(of: text, matching: find.byType(RichText));
+      expect(rich, findsOneWidget);
+      final paragraph = t.renderObject<RenderParagraph>(rich);
+      expect(paragraph.didExceedMaxLines, isFalse);
+      final start = whole.indexOf(fragment);
+      expect(start, isNonNegative);
+      final boxes = paragraph.getBoxesForSelection(TextSelection(
+        baseOffset: start,
+        extentOffset: start + fragment.length,
+      ));
+      expect(boxes, isNotEmpty);
+      final screen = Offset.zero & t.view.physicalSize / t.view.devicePixelRatio;
+      final bounds = t.getRect(viewport).intersect(screen).inflate(.5);
+      return boxes.every((box) {
+        final rect = Rect.fromPoints(
+          paragraph.localToGlobal(box.toRect().topLeft),
+          paragraph.localToGlobal(box.toRect().bottomRight),
+        );
+        return bounds.contains(rect.topLeft) &&
+            bounds.contains(rect.bottomRight);
+      });
+    }
+
+    expect(textVisible(primaryText, primary, primary), isTrue,
+        reason: 'The primary walking action must fit the first viewport');
+    if (h.english && h.compact) {
+      expect(status.semanticMessage, full);
+      expect(primary, isNot(contains(landmark)));
+      final detail = find.text(full);
+      expect(detail, findsOneWidget);
+      // Exercise the real scroll viewport, rather than merely checking the
+      // off-screen widget exists. The landmark must become readable without
+      // authorizing another turn or changing the current cue.
+      final scrolling = find.descendant(
+        of: viewport,
+        matching: find.byType(Scrollable),
+      );
+      final position = t.state<ScrollableState>(scrolling).position;
+      final initial = position.pixels;
+      await t.drag(viewport, const Offset(0, -120));
+      await t.pump();
+      expect(position.pixels, greaterThan(initial));
+      for (var i = 0; i < 3 && !textVisible(detail, full, landmark); i++) {
+        await t.drag(viewport, const Offset(0, -55));
+        await t.pump();
+      }
+      expect(textVisible(detail, full, landmark), isTrue,
+          reason: 'The verified start landmark must be readable after scrolling');
+      expect(status.message, primary);
+      expect(status.semanticMessage, full);
+      await t.drag(viewport, const Offset(0, 300));
+      await t.pump();
+    }
+  }
+
   Future<void> frame(
     String view, {
     bool stationary = true,
@@ -711,7 +788,7 @@ class Journey {
     );
     attachNavigationReplies();
     if (openFromHome!=null) { await openFromHome(this); } else {
-    final theme = await g15CaptureTheme(t);
+    final theme = await g15CaptureTheme(t, measureRealLayout: true);
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = h.compact
         ? const Size(320, 568)
@@ -762,7 +839,7 @@ class Journey {
     await frame(startView);
     expect(directional, isFalse);
     await frame(startView);
-    expect(status.message, contains('萬寧'));
+    await requireRecordedStartCue();
     final path = map.itinerary(initial, selected.id)!;
     expect(path.liftLegs, hasLength(2));
     for (var i = 0; i < path.legs.length; i++) {
