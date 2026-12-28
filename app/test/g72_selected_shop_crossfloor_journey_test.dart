@@ -732,13 +732,52 @@ void main() {
       var observedText = <String>[];
       final requestedOcr = <List<String>>[];
       var ref = 0, sequence = 0, compared = 0;
+      var captureRequests = 0, sampleAttempts = 0, analyzed = 0;
+      int? comparedRequest;
+      bool dropNextCapture = false;
+      bool sendExpiredPhoto = false;
+      String? stagedImageSha, analyzedImageSha, comparedImageSha;
+      int? analyzedSequence, comparedSequence;
+      int? droppedBeforeAnalysis, droppedBeforeCompare;
+      int staleAttempts = 0;
+      // The real camera offers a new frame on the next poll after a stale or
+      // undeliverable frame. Keep the scene, not an old image, available until
+      // that exact scene has reached the landmark comparison boundary.
       routeNative.changeCapture = (incoming) {
+        captureRequests++;
         final obs = next;
-        if (obs == null) return {'status': 'no_frame'};
-        next = null;
+        if (obs == null || sampleAttempts >= 5) return {'status': 'no_frame'};
+        sampleAttempts++;
+        if (dropNextCapture) {
+          dropNextCapture = false;
+          staleAttempts++;
+          droppedBeforeAnalysis = analyzed;
+          droppedBeforeCompare = compared;
+          // The stale frame must not reach Vision. Another poll may obtain
+          // a NEW frame from the same physical scene.
+          return {'status': 'stale_frame'};
+        }
+        if (sendExpiredPhoto) {
+          sendExpiredPhoto = false;
+          // Native returned a well-formed JPEG, not an error. Its coherent
+          // timestamps prove that the image itself is already 2,001 ms old.
+          final expired = photoReply(incoming, jpeg, ++sequence, steps: obs.$2);
+          final header = expired['header'] as Map;
+          header['ageMs'] = 2001.0;
+          header['capturedHostSeconds'] =
+              (header['nativeNowHostSeconds'] as num).toDouble() - 2.001;
+          header.remove('stationaryHostSeconds');
+          return expired;
+        }
+        if (droppedBeforeAnalysis != null) {
+          expect(analyzed, droppedBeforeAnalysis);
+          expect(compared, droppedBeforeCompare);
+          droppedBeforeAnalysis = droppedBeforeCompare = null;
+        }
         ref = obs.$1;
         observedText = obs.$4;
         final reply = photoReply(incoming, jpeg, ++sequence, steps: obs.$2);
+        stagedImageSha = reply['sha256'] as String;
         final h = reply['header'] as Map;
         if (obs.$3) {
           h['stationaryHostSeconds'] = 100.0 + sequence - .05;
@@ -752,6 +791,10 @@ void main() {
         if (c.method == 'cancel') return null;
         final a = Map<String, Object?>.from(c.arguments as Map);
         if (c.method == 'analyze') {
+          analyzed++;
+          expect(a['inputSha'], stagedImageSha);
+          analyzedImageSha = a['inputSha'] as String;
+          analyzedSequence = sequence;
           if (a['includeText'] != false) {
             requestedOcr.add(List.of(observedText));
           }
@@ -761,7 +804,15 @@ void main() {
             text: observedText,
           );
         }
+        expect(c.method, 'compare');
+        expect(analyzedSequence, sequence);
+        expect(analyzedImageSha, stagedImageSha);
+        comparedSequence = analyzedSequence;
+        comparedImageSha = analyzedImageSha;
         compared++;
+        expect(utf8.decode(a['query'] as Uint8List), 'feature $ref');
+        comparedRequest = captureRequests;
+        next = null;
         return {
           ...a,
           'status': 'ok',
@@ -778,12 +829,30 @@ void main() {
         bool still = true,
         List<String> text = const [],
       }) async {
-        final prior = compared;
+        expect(
+          next,
+          isNull,
+          reason: 'A previous scene must not still be staged',
+        );
+        final prior = compared,
+            priorAnalyses = analyzed,
+            priorSequence = sequence;
+        final priorStops = routeNative.calls.where((c) => c == 'stop').length;
+        sampleAttempts = 0;
+        comparedRequest = null;
+        stagedImageSha = analyzedImageSha = comparedImageSha = null;
+        analyzedSequence = comparedSequence = null;
         next = (frame, steps, still, text);
+        final elapsed = Stopwatch()..start();
         await t.pump(const Duration(milliseconds: 801));
-        for (var i = 0; i < 170 && compared == prior; i++) {
+        // Bound the test's wait, not the captured frame's validity. If the
+        // app rejects a capture before comparing it, only a newly captured
+        // identical scene (new JPEG and sequence) may be offered at the next
+        // native capture request. No fake clock change bypasses age checks.
+        while (compared == prior &&
+            elapsed.elapsed < const Duration(seconds: 6)) {
           await t.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 3)),
+            () => Future<void>.delayed(const Duration(milliseconds: 5)),
           );
           await t.pump(const Duration(milliseconds: 20));
         }
@@ -791,14 +860,36 @@ void main() {
           compared,
           greaterThan(prior),
           reason:
-              'actual reference matcher did not receive frame $frame / $steps',
+              'actual reference matcher did not receive frame $frame/$steps; attempts=$sampleAttempts, analyzed=${analyzed - priorAnalyses}, sceneId=$sequence, ui=${find.byType(GuideStatus).evaluate().map((e) => (e.widget as GuideStatus).message).join(" | ")}',
         );
-        for (var i = 0; i < 28; i++) {
+        expect(next, isNull);
+        expect(sequence, greaterThan(priorSequence));
+        expect(comparedRequest, isNotNull);
+        expect(comparedSequence, sequence);
+        expect(comparedImageSha, isNotNull);
+        expect(comparedImageSha, stagedImageSha);
+        // The next actual native poll tells us the prior asynchronous
+        // compare, current-view verification, storage check and UI update
+        // have returned. A final exit can stop the camera instead.
+        while (captureRequests <= comparedRequest! &&
+            routeNative.calls.where((c) => c == 'stop').length == priorStops &&
+            elapsed.elapsed < const Duration(seconds: 6)) {
           await t.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 3)),
+            () => Future<void>.delayed(const Duration(milliseconds: 5)),
           );
-          await t.pump(const Duration(milliseconds: 10));
+          await t.pump(const Duration(milliseconds: 20));
         }
+        expect(
+          captureRequests > comparedRequest! ||
+              routeNative.calls.where((c) => c == 'stop').length > priorStops,
+          isTrue,
+          reason:
+              'landmark comparison did not finish/release camera for $frame/$steps: ${card()}',
+        );
+        debugPrintSynchronously(
+          'SCENE-ACK ref=$frame/$steps attempts=$sampleAttempts seq=$sequence compares=${compared - prior}',
+        );
+        await t.pump();
       }
 
       addTearDown(() {
@@ -1208,18 +1299,54 @@ void main() {
       expect(plannedDestinations, everyElement(preselected));
       expect(navCalls.where((c) => c == 'searchPlaces'), hasLength(1));
       await shot('15-cafe-auto-continuation-no-shop-reselection');
+      // Check initialization before advancing the widget clock through the
+      // landmark journey. Real asset I/O is allowed to finish independently.
+      final initWait = Stopwatch()..start();
+      while ((sharedModel == null ||
+              find.text('等候最新辨識畫面').evaluate().isEmpty) &&
+          initWait.elapsed < const Duration(seconds: 10)) {
+        await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await t.pump();
+      }
+      expect(find.text('等候最新辨識畫面'), findsOneWidget);
+      expect(find.text('物件辨識運作中'), findsNothing);
+      expect(find.text('辨識畫面已過期'), findsNothing);
+      final owner = sharedModel!;
+      expect(owner['session'], routeNative.current!['session']);
+      // No object events at all during the real three-second product timer.
+      // Route-landmark captures use another channel and cannot renew it.
+      await t.pump(const Duration(seconds: 3));
+      await t.pump();
+      expect(find.text('辨識畫面已過期'), findsOneWidget);
+      expect(find.text('等候最新辨識畫面'), findsNothing);
+      expect(find.text('物件辨識運作中'), findsNothing);
       await see(13, 0, text: ['L7']); // wrong floor, NOT the entry image
       expect(card(), isNot(contains('沿已錄通道直行')));
+      // Prove a temporarily stale native observation cannot silently count
+      // as the first positive entrance image under load.
+      dropNextCapture = true;
+      sendExpiredPhoto = true;
+      final beforeEntrance = sequence;
       await see(1, 0);
+      expect(staleAttempts, 1);
+      expect(sequence, greaterThan(beforeEntrance));
+      expect(sampleAttempts, greaterThanOrEqualTo(3));
+      expect(sendExpiredPhoto, isFalse);
       expect(card(), isNot(contains('沿已錄通道直行')));
       await see(1, 0);
+      expect(sequence, greaterThanOrEqualTo(beforeEntrance + 2));
       expect(card(), contains('直行'));
       // Native inference is a fixture, but the actual recorded-camera session,
       // object-owner token, evidence time, UI and subscriber all remain real.
-      await waitFor(t, find.text('等候最新辨識畫面'));
-      final owner = sharedModel!;
-      expect(owner['session'], routeNative.current!['session']);
-      Future<void> sharedIndoorFrame(int sequence, {int? evidenceAgeMs}) async {
+      expect(find.text('辨識畫面已過期'), findsOneWidget);
+      expect(sharedModel!['objectId'], owner['objectId']);
+      Future<void> sharedIndoorFrame(
+        int sequence, {
+        int? evidenceAgeMs,
+        int ageMs = 0,
+      }) async {
         ServicesBinding.instance.channelBuffers.push(
           RouteNativeFixture.events.name,
           const StandardMethodCodec().encodeSuccessEnvelope({
@@ -1228,7 +1355,7 @@ void main() {
             'objectId': owner['objectId'],
             'sequence': sequence,
             'rotationDegrees': 90,
-            'observedAtMs': DateTime.now().millisecondsSinceEpoch,
+            'observedAtMs': DateTime.now().millisecondsSinceEpoch - ageMs,
             'frameWidth': 1280,
             'frameHeight': 720,
             'inferenceMs': 0.0,
@@ -1257,8 +1384,12 @@ void main() {
       }
       // Swift supplies the capture-to-capture offset independently of the
       // newest observation timestamp. A single mixed10 capture has zero offset.
-      await sharedIndoorFrame(2, evidenceAgeMs: 0);
+      await sharedIndoorFrame(2, evidenceAgeMs: 0, ageMs: 3100);
+      expect(find.text('辨識畫面已過期'), findsOneWidget);
+      expect(find.text('物件辨識運作中'), findsNothing);
+      await sharedIndoorFrame(3, evidenceAgeMs: 0);
       expect(find.text('物件辨識運作中'), findsOneWidget);
+      expect(find.text('辨識畫面已過期'), findsNothing);
       expect(card(), contains('直行'));
       await shot('16-entrance-two-fresh-images');
       await see(2, 3, still: false);
