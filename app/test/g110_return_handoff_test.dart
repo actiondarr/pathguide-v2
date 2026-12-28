@@ -47,7 +47,10 @@ class _FinalExitReadBarrier implements MallStore {
   int _afterStopReads = 0;
   bool reject = false;
   @override
-  Future<MallSavedMap> readCurrent(String id) => real.readCurrent(id);
+  Future<MallSavedMap> readCurrent(
+    String id, {
+    MallCloudAccountScope? accountScope,
+  }) => real.readCurrent(id, accountScope: accountScope);
   @override
   Stream<void> invalidations(MallSavedMap saved) => real.invalidations(saved);
   @override

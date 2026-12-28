@@ -160,6 +160,7 @@ class MallReturnPage extends StatefulWidget {
     required this.store,
     required this.saved,
     this.initialShopId,
+    this.parentAccountScope,
     this.onFinished,
     this.previewBuilder,
     this.destinationStore,
@@ -173,6 +174,9 @@ class MallReturnPage extends StatefulWidget {
   final MallStore store;
   final MallSavedMap saved;
   final String? initialShopId;
+  // Borrow the active guidance presentation's cloud account generation. It
+  // belongs to that presentation and must not be disposed by the picker.
+  final MallCloudAccountScope? parentAccountScope;
   final VoidCallback? onFinished;
   final WidgetBuilder? previewBuilder;
   final DestinationStore? destinationStore;
@@ -197,7 +201,8 @@ class MallReturnPage extends StatefulWidget {
   State<MallReturnPage> createState() => _MallReturnPageState();
 }
 
-class _MallReturnPageState extends State<MallReturnPage> {
+class _MallReturnPageState extends State<MallReturnPage>
+    with WidgetsBindingObserver {
   late final List<MallShop> _shops = widget.saved.map.shops.values
       .where((shop) => mallHasReturnFrom(widget.saved.map, shop.id))
       .toList();
@@ -210,12 +215,78 @@ class _MallReturnPageState extends State<MallReturnPage> {
   String? _notice;
   int _loadEpoch = 0;
   OutdoorRouteStore? _outdoor;
+  MallCloudAccountScope? _accountScope;
+  bool _pickerInvalid = false, _guidanceOpen = false;
+  int _presentationEpoch = 0;
+  bool get _shared => widget.saved.shareOrigin?.isCloud == true;
+  bool get _canBrowse =>
+      !_shared ||
+      (!_pickerInvalid &&
+          _accountScope?.valid == true &&
+          widget.parentAccountScope?.valid != false &&
+          widget.store.sameCloudReader(widget.saved));
+  bool _current(int epoch) =>
+      mounted &&
+      _canBrowse &&
+      _presentationEpoch == epoch &&
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+  void _identityChanged() {
+    if (!_canBrowse) _invalidatePicker();
+  }
+
+  void _invalidatePicker() {
+    if (!mounted || _pickerInvalid) return;
+    setState(() {
+      _pickerInvalid = true;
+      _presentationEpoch++;
+      _loadEpoch++;
+      _shopId = null;
+      _target = null;
+      _path = null;
+      _targets = [];
+      _outdoor = null;
+      _loading = false;
+      _targetsComplete = false;
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!_shared || state == AppLifecycleState.resumed) return;
+    _presentationEpoch++;
+    // A return selection awaiting a response cannot survive a background
+    // round trip. Once actually walking, the guidance page owns recovery;
+    // retain the account generation but invalidate any in-flight transfer.
+    if (!_guidanceOpen) _invalidatePicker();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    widget.parentAccountScope?.removeListener(_identityChanged);
+    _accountScope?.removeListener(_identityChanged);
+    _accountScope?.dispose();
+    _loadEpoch++;
+    _presentationEpoch++;
+    super.dispose();
+  }
+
   String t(String zh, String en) =>
       widget.settings.language == AppLanguage.english ? en : zh;
 
   @override
   void initState() {
     super.initState();
+    if (_shared) {
+      WidgetsBinding.instance.addObserver(this);
+      _accountScope = widget.store.cloudAccountScope()
+        ..addListener(_identityChanged);
+      widget.parentAccountScope?.addListener(_identityChanged);
+      if (!_canBrowse) {
+        _invalidatePicker();
+        return;
+      }
+    }
     _shopId = _shops.any((s) => s.id == widget.initialShopId)
         ? widget.initialShopId
         : null;
@@ -224,11 +295,14 @@ class _MallReturnPageState extends State<MallReturnPage> {
 
   Future<void> _loadTargets() async {
     final epoch = ++_loadEpoch;
+    bool current() => mounted && _canBrowse && epoch == _loadEpoch;
+    if (!current()) return;
     final targets = <MallReturnTarget>[];
     bool unavailable = false;
     try {
       final saved = await (widget.destinationStore ?? SecureDestinationStore())
           .load();
+      if (!current()) return;
       final seen = <String>{};
       for (final d in [...saved.favorites, ...saved.recent]) {
         final place = d.applePlace;
@@ -246,15 +320,21 @@ class _MallReturnPageState extends State<MallReturnPage> {
       unavailable = true;
     }
     try {
-      final outdoor = _outdoor =
+      if (!current()) return;
+      final outdoor =
           await (widget.openOutdoorStore ?? OutdoorRouteStore.open)();
-      for (final entry in (await outdoor.list()).routes) {
+      if (!current()) return;
+      _outdoor = outdoor;
+      final listed = await outdoor.list();
+      if (!current()) return;
+      for (final entry in listed.routes) {
         if (entry.problem != null || entry.activeVersion == null) continue;
         try {
           final snapshot = await outdoor.store.read(
             entry.id,
             version: entry.activeVersion,
           );
+          if (!current()) return;
           final track = snapshot.document.outdoor;
           if (track != null && track.replayable) {
             final originalStart = track.segments.first.first;
@@ -299,7 +379,7 @@ class _MallReturnPageState extends State<MallReturnPage> {
     } catch (_) {
       unavailable = true;
     }
-    if (!mounted || epoch != _loadEpoch) return;
+    if (!current()) return;
     setState(() {
       _targets = targets;
       _targetsComplete = !unavailable;
@@ -363,14 +443,26 @@ class _MallReturnPageState extends State<MallReturnPage> {
 
   Future<void> _startReturn() async {
     final selected = _target, path = _path, shop = _shopId;
-    if (_busy || selected == null || path == null || shop == null) return;
+    if (!_canBrowse ||
+        _busy ||
+        selected == null ||
+        path == null ||
+        shop == null) {
+      return;
+    }
+    final epoch = _presentationEpoch;
+    bool current() =>
+        _current(epoch) && ModalRoute.of(context)?.isCurrent == true;
     setState(() {
       _busy = true;
       _notice = null;
     });
     try {
-      final saved = await widget.store.readCurrent(widget.saved.map.id);
-      if (!mounted) return;
+      final saved = await widget.store.readCurrent(
+        widget.saved.map.id,
+        accountScope: _accountScope,
+      );
+      if (!current()) return;
       if (saved.revision != widget.saved.revision ||
           saved.version != widget.saved.version ||
           !mallReturnPaths(saved.map, shop, selected).any(
@@ -382,120 +474,145 @@ class _MallReturnPageState extends State<MallReturnPage> {
           (_outdoor == null || await selected.refresh(_outdoor!) == null)) {
         throw StateError('Return approval changed');
       }
-      if (!mounted ||
-          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
-          ModalRoute.of(context)?.isCurrent != true) {
-        return;
+      if (!current()) return;
+      if (_shared) {
+        // The approved recorded return might have taken time to load.
+        // Recheck the exact shared map once at this explicit transition.
+        await widget.store.recheckSharedTrip(saved, stillCurrent: current);
       }
+      if (!mounted || !current()) return;
+      final outdoorStore = _outdoor;
       var completed = false;
+      bool? launchAllowed;
+      _guidanceOpen = true;
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
-          builder: (_) => MallGuidancePage(
-            settings: widget.settings,
-            store: widget.store,
-            saved: saved,
-            startId: path.startId,
-            exitId: path.exit.id,
-            previewBuilder: widget.previewBuilder,
-            sharedCamera: widget.exitCameraFactory?.call(),
-            onExitVerified: (exitContext, actual, claimTransfer) async {
-              if (completed) return;
-              if (actual.id != path.exit.id ||
-                  actual.gateStartId != path.exit.gateStartId ||
-                  actual.arrivalSegmentId != path.exit.arrivalSegmentId ||
-                  !exitContext.mounted ||
-                  ModalRoute.of(exitContext)?.isCurrent != true) {
-                throw StateError('Verified exit changed');
-              }
-              final gate = saved.map.gates[actual.gateStartId]!;
-              if (!await widget.store.isCurrent(saved)) {
-                throw StateError('Mall exit changed before outdoor launch');
-              }
-              RouteSnapshot? actualRoute;
-              if (selected.recorded) {
-                actualRoute = await selected.refresh(_outdoor!);
-                if (actualRoute == null || !selected.acceptsGate(gate)) {
-                  throw StateError('Outdoor return changed');
-                }
-                // File reads for the linked recording may take time. The
-                // mall's path-scoped synchronous invalidations withdraw the
-                // exit proof; read the authenticated active mall again last.
-                if (!await widget.store.isCurrent(saved)) {
-                  throw StateError('Mall exit changed during return read');
-                }
-                // OutdoorReplayPage independently reopens this exact reverse
-                // approval before GPS can start, so no old track directs.
-              }
-              if (!exitContext.mounted ||
-                  ModalRoute.of(exitContext)?.isCurrent != true ||
-                  !claimTransfer()) {
-                throw StateError('Exit proof expired before outdoor launch');
-              }
-              // No await between claiming the original exit proof and push.
-              // The next phase still has to acquire and verify fresh GPS.
-              var finalArrival = false;
-              if (actualRoute != null) {
-                final snapshot = actualRoute;
-                Future<RouteSnapshot?> refresh() => selected.refresh(_outdoor!);
-                await Navigator.of(exitContext).push<void>(
-                  MaterialPageRoute(
-                    builder: (_) =>
-                        widget.recordedPageBuilder?.call(
-                          snapshot,
-                          refresh,
-                          () => finalArrival = true,
-                        ) ??
-                        OutdoorReplayPage(
-                          settings: widget.settings,
-                          snapshot: snapshot,
-                          coveredStore: _outdoor,
-                          direction: OutdoorReplayDirection.reverse,
-                          startImmediately: true,
-                          refreshReverseApproval: refresh,
-                          onFinished: () => finalArrival = true,
+          // Recheck even at route construction: account or foreground can
+          // change between push and the first build. Once built, the actual
+          // guidance page owns pause/recovery rather than rebuilding a trip.
+          builder: (_) => !(launchAllowed ??= _current(epoch))
+              ? _unavailable()
+              : MallGuidancePage(
+                  settings: widget.settings,
+                  store: widget.store,
+                  saved: saved,
+                  startId: path.startId,
+                  exitId: path.exit.id,
+                  previewBuilder: widget.previewBuilder,
+                  sharedCamera: widget.exitCameraFactory?.call(),
+                  onExitVerified: (exitContext, actual, claimTransfer) async {
+                    if (completed) return;
+                    final transferEpoch = _presentationEpoch;
+                    bool transferCurrent() =>
+                        _current(transferEpoch) &&
+                        exitContext.mounted &&
+                        ModalRoute.of(exitContext)?.isCurrent == true;
+                    if (!transferCurrent()) {
+                      throw StateError('Shared return selection expired');
+                    }
+                    if (actual.id != path.exit.id ||
+                        actual.gateStartId != path.exit.gateStartId ||
+                        actual.arrivalSegmentId != path.exit.arrivalSegmentId ||
+                        !exitContext.mounted ||
+                        ModalRoute.of(exitContext)?.isCurrent != true) {
+                      throw StateError('Verified exit changed');
+                    }
+                    final gate = saved.map.gates[actual.gateStartId]!;
+                    if (!await widget.store.isCurrent(saved)) {
+                      throw StateError(
+                        'Mall exit changed before outdoor launch',
+                      );
+                    }
+                    RouteSnapshot? actualRoute;
+                    if (selected.recorded) {
+                      actualRoute = await selected.refresh(outdoorStore!);
+                      if (actualRoute == null || !selected.acceptsGate(gate)) {
+                        throw StateError('Outdoor return changed');
+                      }
+                      // File reads for the linked recording may take time. The
+                      // mall's path-scoped synchronous invalidations withdraw the
+                      // exit proof; read the authenticated active mall again last.
+                      if (!await widget.store.isCurrent(saved)) {
+                        throw StateError(
+                          'Mall exit changed during return read',
+                        );
+                      }
+                      // OutdoorReplayPage independently reopens this exact reverse
+                      // approval before GPS can start, so no old track directs.
+                    }
+                    if (!exitContext.mounted ||
+                        !transferCurrent() ||
+                        !claimTransfer()) {
+                      throw StateError(
+                        'Exit proof expired before outdoor launch',
+                      );
+                    }
+                    // No await between claiming the original exit proof and push.
+                    // The next phase still has to acquire and verify fresh GPS.
+                    var finalArrival = false;
+                    if (actualRoute != null) {
+                      final snapshot = actualRoute;
+                      Future<RouteSnapshot?> refresh() =>
+                          selected.refresh(outdoorStore!);
+                      await Navigator.of(exitContext).push<void>(
+                        MaterialPageRoute(
+                          builder: (_) =>
+                              widget.recordedPageBuilder?.call(
+                                snapshot,
+                                refresh,
+                                () => finalArrival = true,
+                              ) ??
+                              OutdoorReplayPage(
+                                settings: widget.settings,
+                                snapshot: snapshot,
+                                coveredStore: outdoorStore,
+                                direction: OutdoorReplayDirection.reverse,
+                                startImmediately: true,
+                                refreshReverseApproval: refresh,
+                                onFinished: () => finalArrival = true,
+                              ),
                         ),
-                  ),
-                );
-              } else {
-                final place = selected.place!;
-                await Navigator.of(exitContext).push<void>(
-                  MaterialPageRoute(
-                    builder: (outdoorContext) {
-                      void finish() {
-                        finalArrival = true;
-                        Navigator.of(outdoorContext).pop();
-                      }
+                      );
+                    } else {
+                      final place = selected.place!;
+                      await Navigator.of(exitContext).push<void>(
+                        MaterialPageRoute(
+                          builder: (outdoorContext) {
+                            void finish() {
+                              finalArrival = true;
+                              Navigator.of(outdoorContext).pop();
+                            }
 
-                      void cancel() {
-                        Navigator.of(outdoorContext).pop();
-                      }
+                            void cancel() {
+                              Navigator.of(outdoorContext).pop();
+                            }
 
-                      return widget.mapPageBuilder?.call(
-                            place,
-                            finish,
-                            cancel,
-                          ) ??
-                          Scaffold(
-                            body: NavigationPage(
-                              settings: widget.settings,
-                              initialDestination: place,
-                              returnNavigation: true,
-                              onFinished: finish,
-                              onReturnCancelled: cancel,
-                              onBack: cancel,
-                            ),
-                          );
-                    },
-                  ),
-                );
-              }
-              if (finalArrival && !completed && mounted) {
-                completed = true;
-                // Only the confirmed final outdoor arrival completes the whole trip.
-                widget.onFinished?.call();
-              }
-            },
-          ),
+                            return widget.mapPageBuilder?.call(
+                                  place,
+                                  finish,
+                                  cancel,
+                                ) ??
+                                Scaffold(
+                                  body: NavigationPage(
+                                    settings: widget.settings,
+                                    initialDestination: place,
+                                    returnNavigation: true,
+                                    onFinished: finish,
+                                    onReturnCancelled: cancel,
+                                    onBack: cancel,
+                                  ),
+                                );
+                          },
+                        ),
+                      );
+                    }
+                    if (finalArrival && !completed && mounted) {
+                      completed = true;
+                      // Only the confirmed final outdoor arrival completes the whole trip.
+                      widget.onFinished?.call();
+                    }
+                  },
+                ),
         ),
       );
     } catch (_) {
@@ -508,12 +625,32 @@ class _MallReturnPageState extends State<MallReturnPage> {
         );
       }
     } finally {
+      _guidanceOpen = false;
       if (mounted) setState(() => _busy = false);
     }
   }
 
+  Widget _unavailable() => Scaffold(
+    appBar: AppBar(title: Text(t('商場返程', 'Mall return'))),
+    body: SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Semantics(
+          liveRegion: true,
+          child: Text(
+            t(
+              '共享帳號或返程核對已改變。請返回商場列表再核對。',
+              'The sharing account or return verification changed. Reopen the mall to check again.',
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
+    if (!_canBrowse) return _unavailable();
     final map = widget.saved.map;
     final paths = _shopId == null || _target == null
         ? <MallReturnPath>[]
