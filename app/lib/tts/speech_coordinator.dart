@@ -24,7 +24,14 @@ enum SceneSpeechEvent {
 /// one current scene may wait briefly for an alert to finish. Generations also
 /// invalidate requests waiting for a slow native stop call.
 class SpeechCoordinator {
-  SpeechCoordinator(this.output);
+  SpeechCoordinator(this.output, {Duration Function()? elapsed})
+    : _elapsed = elapsed ?? _monotonicClock();
+  static Duration Function() _monotonicClock() {
+    final watch = Stopwatch()..start();
+    return () => watch.elapsed;
+  }
+
+  final Duration Function() _elapsed;
   final Speaker output;
   final _operations = SerialQueue();
   SpeechChannel? _owner;
@@ -34,7 +41,9 @@ class SpeechCoordinator {
   int _sceneRequest = 0;
   Completer<void> _ownerChanged = Completer<void>();
   SpeechChannel? get owner => _owner;
-  final _clock = Stopwatch()..start();
+  bool Function()? _activeNavigationProof;
+  bool Function()? _readerProof;
+  NavigationSpeechPriority? _readerPriority;
   Duration _quietUntil = Duration.zero;
 
   // VoiceOver acknowledges submission, not playback. Leave time for the
@@ -42,7 +51,9 @@ class SpeechCoordinator {
   void protectScreenReaderCue(String message) {
     if (_owner != SpeechChannel.navigation) return;
     final milliseconds = (message.runes.length * 160).clamp(3000, 10000);
-    _quietUntil = _clock.elapsed + Duration(milliseconds: milliseconds);
+    _quietUntil = _elapsed() + Duration(milliseconds: milliseconds);
+    _readerProof = _activeNavigationProof;
+    _readerPriority = _navigationPriority;
   }
 
   void _changed() {
@@ -100,10 +111,24 @@ class SpeechCoordinator {
   Future<void> speakStatus(String text, {required bool Function() isCurrent}) =>
       _speak(SpeechChannel.sceneStatus, text, isCurrent: isCurrent);
 
-  bool canSpeakNavigation(NavigationSpeechPriority priority) =>
-      !_suspended &&
-      (_owner != SpeechChannel.navigation ||
-          (_navigationPriority?.index ?? 0) <= priority.index);
+  bool canSpeakNavigation(NavigationSpeechPriority priority) {
+    if (_suspended) return false;
+    if (_owner == SpeechChannel.navigation &&
+        (_navigationPriority?.index ?? 0) > priority.index &&
+        (_activeNavigationProof?.call() ?? true)) {
+      return false;
+    }
+    // The platform does not tell us when a VoiceOver announcement finishes.
+    // Only suppress incidental automatic status, never a deliberate replay
+    // or fresh action/stop based on an estimated audio duration.
+    if (_readerPriority != null &&
+        (_elapsed() >= _quietUntil || _readerProof?.call() == false)) {
+      _readerPriority = null;
+      _readerProof = null;
+    }
+    return priority != NavigationSpeechPriority.status ||
+        (_readerPriority?.index ?? 0) <= priority.index;
+  }
 
   Future<void> speakNavigation(
     String text, {
@@ -142,6 +167,11 @@ class SpeechCoordinator {
       return Future<void>.value();
     }
     ++_generation;
+    if (channel == null || channel == SpeechChannel.navigation) {
+      _readerProof = null;
+      _readerPriority = null;
+    }
+    _activeNavigationProof = null;
     _owner = null;
     _navigationPriority = null;
     _changed();
@@ -160,7 +190,7 @@ class SpeechCoordinator {
         (channel == SpeechChannel.navigation &&
             !canSpeakNavigation(navigationPriority)) ||
         isCurrent?.call() == false ||
-        (channel != SpeechChannel.navigation && _clock.elapsed < _quietUntil) ||
+        (channel != SpeechChannel.navigation && _elapsed() < _quietUntil) ||
         (_owner != null &&
             channel.index <= _owner!.index &&
             channel != SpeechChannel.navigation)) {
@@ -169,6 +199,9 @@ class SpeechCoordinator {
     }
     final generation = ++_generation;
     _owner = channel;
+    _activeNavigationProof = channel == SpeechChannel.navigation
+        ? isCurrent
+        : null;
     _navigationPriority = channel == SpeechChannel.navigation
         ? navigationPriority
         : null;
@@ -202,6 +235,7 @@ class SpeechCoordinator {
       if (generation == _generation) {
         _owner = null;
         _navigationPriority = null;
+        _activeNavigationProof = null;
         _changed();
       }
     }

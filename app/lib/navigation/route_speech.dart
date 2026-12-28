@@ -37,25 +37,44 @@ mixin RouteSpeech<T extends StatefulWidget> on State<T> {
         ticket == _speechEpoch &&
         (isCurrent?.call() ?? true);
     String? words() => latestText == null ? message : latestText();
+    bool usingReader() => mounted && MediaQuery.accessibleNavigationOf(context);
+    Future<void> submitToReader() async {
+      if (!current() ||
+          !usingReader() ||
+          !MediaQuery.supportsAnnounceOf(context)) {
+        return;
+      }
+      final actual = words();
+      if (actual == null || !current()) return;
+      onSpeechSubmitted(actual, voiceOver: true);
+      await context.announceToScreenReader(actual);
+    }
+
     try {
-      if (MediaQuery.accessibleNavigationOf(context)) {
-        if (MediaQuery.supportsAnnounceOf(context) && current()) {
-          final actual = words();
-          if (actual == null || !current()) return;
-          onSpeechSubmitted(actual, voiceOver: true);
-          await context.announceToScreenReader(actual);
-        }
+      if (usingReader()) {
+        await submitToReader();
         return;
       }
       await routeSpeaker.stop();
       if (!current()) return;
+      if (usingReader()) {
+        await submitToReader();
+        return;
+      }
       final speaker = routeSpeaker;
       if (speaker is FlutterTtsSpeaker) {
+        var submitted = false;
         await speaker.speakLatestIfCurrent(
           words,
-          isCurrent: current,
-          onSubmit: (actual) => onSpeechSubmitted(actual, voiceOver: false),
+          isCurrent: () => current() && !usingReader(),
+          onSubmit: (actual) {
+            submitted = true;
+            onSpeechSubmitted(actual, voiceOver: false);
+          },
         );
+        // VoiceOver can turn on while the plugin initializes native audio.
+        // Change lanes only before native submission, never replay both.
+        if (!submitted && current() && usingReader()) await submitToReader();
       } else {
         final actual = words();
         if (actual == null || !current()) return;
