@@ -20,7 +20,7 @@ class RouteNativeFixture {
   Completer<Object?>? startReply, captureReply;
   Map<String, Object?>? capturedResponse;
   Duration latestDelay = Duration.zero;
-  Future<void> Function()? beforeLatest;
+  Future<void> Function()? beforeLatest, beforeStop;
   int? latestViewEpoch;
   String? latestViewHealth;
   Map<String, Object?> Function(Map<String, Object?>)? changeCapture;
@@ -44,6 +44,7 @@ class RouteNativeFixture {
           }
           return {...args, 'status': startStatus};
         case 'stop':
+          if (beforeStop != null) await beforeStop!();
           return {...args, 'status': stopStatus};
         case 'cancelKeyframe':
           return {...args, 'status': 'cancelled'};

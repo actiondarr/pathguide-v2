@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/l10n/app_language.dart';
 import 'package:pathguide/mall/mall_guidance_page.dart';
+import 'package:pathguide/mall/mall_camera.dart';
 import 'package:pathguide/mall/mall_map.dart';
 import 'package:pathguide/mall/mall_return_page.dart';
 import 'package:pathguide/mall/mall_recording.dart';
@@ -39,9 +40,13 @@ typedef _Photo = ({
 
 /// The same real guidance page, encrypted map, camera lease and native
 /// comparison protocol as a live trip. Only the platform evidence is synthetic.
-class _IndoorUi {
-  _IndoorUi(this.t, {required this.english, required this.compact, bool? large})
-    : large = large ?? compact;
+class IndoorSafetyUi {
+  IndoorSafetyUi(
+    this.t, {
+    required this.english,
+    required this.compact,
+    bool? large,
+  }) : large = large ?? compact;
   final WidgetTester t;
   final bool english, compact, large;
   String get layout =>
@@ -52,10 +57,11 @@ class _IndoorUi {
   late final MallFork fork;
   late final RouteNativeFixture native;
   late MallShop shop;
-  _Photo? next;
-  late _Photo current;
+  _Photo? _next;
+  late _Photo _current;
   int sequence = 0, compared = 0, completed = 0;
   bool delayReplay = false;
+  Future<void> Function()? beforeVoiceStop;
   Completer<void>? audioGate;
   final ax = <String>[], tts = <String>[];
   final grid = File('test/fixtures/route_camera/synthetic-detail-grid.jpg')
@@ -86,6 +92,9 @@ class _IndoorUi {
     bool lifts = false,
     bool reader = true,
     vision.Camera? detector,
+    MallCamera Function()? createCamera,
+    TestVault? vault,
+    NavigatorObserver? observer,
   }) async {
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     settings = AppSettings.memory(
@@ -103,7 +112,7 @@ class _IndoorUi {
     final fixture = lifts ? null : ReturnFixture();
     fork = fixture?.fork ?? MallFork();
     final data = (await t.runAsync(() async {
-      final s = await MallStore.open(root: temp, vault: TestVault());
+      final s = await MallStore.open(root: temp, vault: vault ?? TestVault());
       if (!lifts) return (s, await s.saveRecording(fork.recording));
       final upper = await recordLift(s, fork);
       final mid = MallRecording(
@@ -148,17 +157,17 @@ class _IndoorUi {
     if (!lifts) expect(mallHasReturnFrom(saved.map, shop.id), isTrue);
     native = RouteNativeFixture()
       ..changeCapture = (initial) {
-        if (next == null) return {'status': 'no_frame'};
-        current = next!;
-        next = null;
+        if (_next == null) return {'status': 'no_frame'};
+        _current = _next!;
+        _next = null;
         final frame = photoReply(
           initial,
-          current.wrongLayout ? alt : grid,
+          _current.wrongLayout ? alt : grid,
           ++sequence,
-          steps: current.steps,
+          steps: _current.steps,
         );
         final header = frame['header'] as Map;
-        if (current.still) {
+        if (_current.still) {
           header['stationaryHostSeconds'] = 100.0 + sequence - .05;
         } else {
           header.remove('stationaryHostSeconds');
@@ -175,8 +184,8 @@ class _IndoorUi {
       if (call.method == 'analyze') {
         return analyzeReply(
           args,
-          Uint8List.fromList(utf8.encode('feature ${current.feature}')),
-          text: current.signs,
+          Uint8List.fromList(utf8.encode('feature ${_current.feature}')),
+          text: _current.signs,
         );
       }
       expect(call.method, 'compare');
@@ -188,8 +197,8 @@ class _IndoorUi {
           for (final r in (args['references'] as List).cast<Uint8List>())
             if (listEquals(r, args['query'] as Uint8List))
               2.0
-            else if (current.rival != null &&
-                utf8.decode(r) == 'feature ${current.rival}')
+            else if (_current.rival != null &&
+                utf8.decode(r) == 'feature ${_current.rival}')
               3.0
             else
               20.0,
@@ -198,6 +207,9 @@ class _IndoorUi {
     });
     const voice = MethodChannel('flutter_tts');
     messenger.setMockMethodCallHandler(voice, (call) async {
+      if (call.method == 'stop' && beforeVoiceStop != null) {
+        await beforeVoiceStop!();
+      }
       if (delayReplay && call.method == 'setSharedInstance') {
         delayReplay = false;
         await (audioGate = Completer<void>()).future;
@@ -243,9 +255,11 @@ class _IndoorUi {
     if (large) t.platformDispatcher.textScaleFactorTestValue = 2;
     addTearDown(t.view.reset);
     addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    final camera = createCamera?.call();
     await t.pumpWidget(
       MaterialApp(
         theme: theme,
+        navigatorObservers: [?observer],
         debugShowCheckedModeBanner: false,
         builder: (_, child) =>
             AppLanguageScope(language: settings.language, child: child!),
@@ -257,6 +271,7 @@ class _IndoorUi {
                   MaterialPageRoute(
                     builder: (_) => MallGuidancePage(
                       settings: settings,
+                      sharedCamera: camera,
                       store: store,
                       saved: saved,
                       startId: fork.start.id,
@@ -299,7 +314,7 @@ class _IndoorUi {
     List<String> signs = const [],
   }) async {
     final expected = compared + 1;
-    next = (
+    _next = (
       feature: feature,
       steps: steps,
       still: still,
@@ -508,7 +523,7 @@ void main() {
               const VisionSourceStatus(ok: true, message: 'ready'),
             );
           addTearDown(detector.events.close);
-          final h = _IndoorUi(t, english: false, compact: false);
+          final h = IndoorSafetyUi(t, english: false, compact: false);
           await h.ready(reader: false, detector: detector);
           try {
             await h.toFork();
@@ -582,7 +597,7 @@ void main() {
       testWidgets(
         'G75 door contradiction and complete/return en=$english narrow=$compact large=$large',
         (t) async {
-          final h = _IndoorUi(
+          final h = IndoorSafetyUi(
             t,
             english: english,
             compact: compact,
@@ -666,7 +681,7 @@ void main() {
     testWidgets(
       'G75 actual queued door replay is revoked before TTS/AX submission readerSwitch=$switchToReader',
       (t) async {
-        final h = _IndoorUi(t, english: false, compact: false);
+        final h = IndoorSafetyUi(t, english: false, compact: false);
         await h.ready(reader: false);
         try {
           await h.atDoor();
@@ -717,7 +732,7 @@ void main() {
       testWidgets(
         'G75 original real multi-lift exit expiry proof en=$english narrow=$compact large=$large',
         (t) async {
-          final h = _IndoorUi(
+          final h = IndoorSafetyUi(
             t,
             english: english,
             compact: compact,
@@ -854,15 +869,21 @@ void main() {
   testWidgets(
     'G75 expired or backgrounded arrival does not retain completion, then recovery requires fresh door pair',
     (t) async {
-      final h = _IndoorUi(t, english: false, compact: false);
+      final h = IndoorSafetyUi(t, english: false, compact: false);
       await h.ready();
       try {
         await h.atDoor();
         h.ax.clear();
-        await t.runAsync(
-          () => Future<void>.delayed(const Duration(seconds: 6)),
-        );
-        await t.pump(const Duration(seconds: 6));
+        // As in the multi-lift expiry probe above: age the monotonic real
+        // camera clock AND the widget clock by six seconds in lockstep.
+        // One fake 6 s jump also expires an outstanding 5 s storage timer
+        // before a normal, real encrypted catalogue read can finish.
+        for (var i = 0; i < 30; i++) {
+          await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 200)),
+          );
+          await t.pump(const Duration(milliseconds: 200));
+        }
         h.noArrival();
         await h.frame(6, steps: 12);
         h.noArrival();

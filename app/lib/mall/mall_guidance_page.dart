@@ -313,7 +313,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   bool _viewBlocked = false;
   bool get _recognize => settings.recognitionForTrip(widget.recognize);
   bool _foreground = true;
-  int _poseEpoch = 0;
+  int _poseEpoch = 0, _arrivalEpoch = 0;
   late final StreamSubscription<void> _mapEvents;
   StreamSubscription<void>? _entryCatalogEvents;
   bool get _entryCatalogCurrent =>
@@ -600,7 +600,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       !_helpOpen &&
       !_ending &&
       !_exitTransferring &&
-      !_planningReturn &&
+      !_committingArrival &&
       !_choosingAnchor &&
       !_choosingDestination &&
       _foreground;
@@ -619,7 +619,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       ? _saved.map.anchorNode(_exit!.arrivalSegmentId)!.floorId
       : _saved.map.shops[_navigation.shopId]!.floorId;
   bool _exitTransferring = false;
-  String? _exitNotice;
+  String? _exitNotice, _arrivalActionNotice;
   String t(String zh, String en) => mallText(settings, zh, en);
 
   @override
@@ -836,7 +836,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       return;
     }
     if (!await _verifyEntryProof() || !_guardSharedAction()) return;
-    _exitNotice = null;
+    _exitNotice = _arrivalActionNotice = null;
     await _camera.start(_saved.map.id, _saved.version, walking: true);
     if (!mounted ||
         _ending ||
@@ -911,6 +911,9 @@ class _MallGuidancePageState extends State<MallGuidancePage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Even if iOS returns directly from inactive to resumed, an arrival
+    // action started before the interruption cannot commit afterwards.
+    if (state != AppLifecycleState.resumed) ++_arrivalEpoch;
     if (state == AppLifecycleState.inactive) return;
     _foreground = state == AppLifecycleState.resumed;
     if (!_foreground) {
@@ -1206,11 +1209,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     _cancelShareCheck();
     _dismissSharedChoices();
     _mapStopNeedsSpeech = true;
-    if (_ending) {
-      _arrivalCompletion = false;
-      return;
-    }
-    _arrivalCompletion = false;
+    if (_ending) return;
     _guideAnswer = null;
     _initialLocator?.reset();
     _navigation.cameraPaused();
@@ -1651,6 +1650,10 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     _feedback.event('state');
     ++_guideCueEpoch;
     final oldCue = _displayCue;
+    // The notice describes one cue only. Do not let a rechecked-door notice
+    // survive another recheck, pause, or withdrawal into the accessible tree.
+    if (oldCue != next) _arrivalActionNotice = null;
+    if (oldCue.kind == MallCueKind.arrived && oldCue != next) ++_arrivalEpoch;
     final oldDirection = oldCue.direction;
     setState(() {
       _displayCue = next;
@@ -2180,7 +2183,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     }
   }
 
-  bool _planningReturn = false;
+  bool _committingArrival = false;
   bool _shopArrivalCurrent(MallCue expected) =>
       mounted &&
       !_outward &&
@@ -2195,96 +2198,178 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       expected == _displayCue &&
       _navigation.committedCueCurrentAt(expected, _camera.now);
 
-  Future<void> _planReturnFromArrival() async {
-    if (!_guardSharedAction()) return;
-    final departureShop = _navigation.shopId;
+  /// Both buttons consume the same bound receipt. The camera must be running
+  /// to *obtain* it. Once intentionally stopped, only that exact stopped
+  /// generation can finish the pending action, within the original deadline.
+  Future<void> _commitShopArrival({required bool returnTrip}) async {
+    if (_ending || _committingArrival || !_guardSharedAction()) return;
     final arrival = _displayCue;
-    if (_outward ||
-        _invalidRoute ||
-        departureShop == null ||
-        _planningReturn ||
-        _ending ||
+    final nav = _navigation, shop = nav.shopId;
+    final observed = nav.shopArrivalObservedAt(arrival, _camera.now);
+    if (observed == null ||
+        shop == null ||
         !_shopArrivalCurrent(arrival) ||
-        !mallHasReturnFrom(_saved.map, departureShop)) {
-      return;
-    }
-    setState(() => _planningReturn = true);
-    try {
-      await Future.wait([_voice.stop(), _vision.setRunning(false)]);
-      if (!_guardSharedAction() ||
-          _ending ||
-          !_shopArrivalCurrent(arrival) ||
-          !await _verifyPublishedMap() ||
-          !_shopArrivalCurrent(arrival)) {
-        if (mounted && !_invalidRoute) {
-          _navigation.tick(_camera.now);
-          _refresh();
-        }
-        return;
-      }
-      _navigation.cameraPaused();
-      _refresh();
-      if (!await _camera.stop(reason: RouteCaptureStatus.paused) ||
-          !mounted ||
-          !_foreground ||
-          ModalRoute.of(context)?.isCurrent != true) {
-        return;
-      }
-      if (!await _verifyPublishedMap() ||
-          !mounted ||
-          !_foreground ||
-          !_guardSharedAction()) {
-        return;
-      }
-      await Navigator.of(context).push<void>(
-        MaterialPageRoute(
-          builder: (_) => MallReturnPage(
-            parentAccountScope: _borrowedAccount ?? _tripCloudAccount,
-            settings: settings,
-            store: widget.store,
-            saved: _saved,
-            initialShopId: departureShop,
-            previewBuilder: widget.previewBuilder,
-            onFinished: widget.onFinished,
-          ),
-        ),
-      );
-    } finally {
-      if (mounted) {
-        setState(() => _planningReturn = false);
-        _syncVision();
-        _announceMapStopIfReady();
-        focusGuidanceRecovery(_recoveryFocus);
-      }
-    }
-  }
-
-  bool _arrivalCompletion = false;
-  Future<void> _end() async {
-    if (_ending || _planningReturn) return;
-    final arrival = _displayCue;
-    if (!_invalidRoute &&
-        arrival.kind == MallCueKind.arrived &&
-        !_guardSharedAction()) {
-      return;
-    }
-    final finishing =
-        _shareSessionOK &&
-        !_invalidRoute &&
-        !_outward &&
-        arrival.kind == MallCueKind.arrived;
-    if (finishing &&
-        (!_shopArrivalCurrent(arrival) ||
-            !await _verifyPublishedMap() ||
-            !_shopArrivalCurrent(arrival))) {
+        (returnTrip && !mallHasReturnFrom(_saved.map, shop))) {
       if (mounted && !_invalidRoute) {
-        _navigation.tick(_camera.now);
+        nav.tick(_camera.now);
         _refresh();
       }
       return;
     }
-    if (!mounted || _ending) return;
-    _arrivalCompletion |= finishing;
+    final deadline = observed + MallNavigation.positionValidity;
+    final pose = _poseEpoch, camera = _camera.generation;
+    final origin = ModalRoute.of(context);
+    final saved = _saved;
+    final version = saved.version,
+        revision = saved.revision,
+        mapId = saved.map.id;
+    final anchor = nav.anchorId, start = nav.startId;
+    var arrivalEpoch = _arrivalEpoch;
+    bool bound({bool onOrigin = true}) {
+      final now = _camera.now;
+      return mounted &&
+          !_disposed &&
+          !_ending &&
+          !_invalidRoute &&
+          !_helpOpen &&
+          !_stationaryScene &&
+          _foreground &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+          origin?.isActive == true &&
+          (!onOrigin || origin!.isCurrent) &&
+          _shareSessionOK &&
+          _entranceProofCurrent &&
+          _entryCatalogCurrent &&
+          _navigation == nav &&
+          nav.startId == start &&
+          nav.shopId == shop &&
+          nav.anchorId == anchor &&
+          identical(saved, widget.saved) &&
+          widget.saved.map.id == mapId &&
+          widget.saved.version == version &&
+          widget.saved.revision == revision &&
+          pose == _poseEpoch &&
+          arrivalEpoch == _arrivalEpoch &&
+          now >= observed &&
+          now <= deadline;
+    }
+
+    bool live() =>
+        bound() && _camera.generation == camera && _shopArrivalCurrent(arrival);
+    if (!live()) return;
+    setState(() {
+      _committingArrival = true;
+      _arrivalActionNotice = null;
+    });
+    var committed = false;
+    try {
+      await Future.wait([_voice.stop(), _vision.setRunning(false)]);
+      if (!live() || !await _verifyPublishedMap() || !live()) return;
+
+      // Withdraw visible, AX and replay arrival immediately, not after native
+      // stop replies. This intentional transition is the only epoch change
+      // allowed. Later contradictions, background trips or restarts fail.
+      nav.cameraPaused();
+      _refresh();
+      arrivalEpoch = _arrivalEpoch;
+      final stop = _camera.stop(reason: RouteCaptureStatus.paused);
+      final stoppedGeneration = _camera.generation;
+      bool stopped({bool onOrigin = true}) =>
+          bound(onOrigin: onOrigin) &&
+          stoppedGeneration == camera + 1 &&
+          _camera.generation == stoppedGeneration &&
+          _camera.status == RouteCaptureStatus.paused &&
+          !_camera.running &&
+          nav.cue.kind == MallCueKind.cameraPaused;
+      if (!await stop ||
+          !stopped() ||
+          !await _verifyPublishedMap() ||
+          !stopped() ||
+          !mounted) {
+        return;
+      }
+
+      if (!returnTrip) {
+        // No asynchronous gap from the final check through pop/callback.
+        committed = true;
+        nav.end();
+        Navigator.of(context).pop(_saved);
+        widget.onFinished?.call();
+        return;
+      }
+
+      // push registers the page synchronously but its first build may arrive
+      // a frame later. Refuse to render the picker if the original proof
+      // expired in between. Once admitted, this is not a new ongoing grant.
+      final navigator = Navigator.of(context);
+      bool? admitted;
+      late final MaterialPageRoute<void> picker;
+      picker = MaterialPageRoute<void>(
+        builder: (_) {
+          admitted ??= picker.isCurrent && stopped(onOrigin: false);
+          if (!admitted!) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (navigator.mounted && picker.isActive) {
+                navigator.removeRoute(picker);
+              }
+            });
+            return const SizedBox.shrink();
+          }
+          committed = true;
+          return MallReturnPage(
+            parentAccountScope: _borrowedAccount ?? _tripCloudAccount,
+            settings: settings,
+            store: widget.store,
+            saved: saved,
+            initialShopId: shop,
+            previewBuilder: widget.previewBuilder,
+            onFinished: widget.onFinished,
+          );
+        },
+      );
+      await navigator.push<void>(picker);
+    } finally {
+      if (mounted && !_disposed) {
+        setState(() => _committingArrival = false);
+        _syncVision();
+        _announceMapStopIfReady();
+        if (!committed &&
+            !_invalidRoute &&
+            identical(_navigation, nav) &&
+            nav.shopId == shop &&
+            origin?.isCurrent == true) {
+          if (_camera.running) {
+            nav.tick(_camera.now);
+            _refresh();
+          }
+          // A corrected pair of new independent door images cannot renew the
+          // old tap, but need not be thrown away. Only a fresh tap may use it.
+          final renewed = _shopArrivalCurrent(nav.cue);
+          final message = renewed
+              ? t(
+                  '上次操作已取消。店門已重新核對，請再揀下一步。',
+                  'Previous action cancelled. Entrance rechecked. Choose your next action again.',
+                )
+              : _camera.running && nav.cue.hold == MallHoldReason.floorConflict
+              ? _message(nav.cue)
+              : t(
+                  '未確認到店。請停低，重新核對店門。你亦可以結束導航。',
+                  'Arrival not confirmed. Stop and recheck the shop entrance, or end guidance.',
+                );
+          setState(() => _arrivalActionNotice = message);
+          if (_foreground && speechAllowed) {
+            unawaited(say(message, priority: NavigationSpeechPriority.safety));
+          }
+        }
+        if (origin?.isCurrent == true) focusGuidanceRecovery(_recoveryFocus);
+      }
+    }
+  }
+
+  // Explicit exit is always a cancellation, even from the arrival screen.
+  // Only the separate Finish action can submit verified shop arrival.
+  Future<void> _end() async {
+    if (_ending || _committingArrival) return;
     setState(() => _ending = true);
     _syncVision();
     _navigation.end();
@@ -2292,18 +2377,9 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     final stopped = await _camera.stop();
     if (!mounted) return;
     if (!stopped) {
-      _arrivalCompletion = false;
       setState(() => _ending = false);
       return;
     }
-    if (_arrivalCompletion && (!await _mapStillCurrent() || !_shareSessionOK)) {
-      if (!mounted) return;
-      _arrivalCompletion = false;
-      setState(() => _ending = false);
-      await _stopForChangedMap();
-      return;
-    }
-    if (!mounted) return;
     if (_invalidRoute) {
       if (_navigation.shopId case final shop?) {
         widget.onMapInvalidatedExit?.call(shop);
@@ -2312,7 +2388,6 @@ class _MallGuidancePageState extends State<MallGuidancePage>
       return;
     }
     Navigator.of(context).pop(_saved);
-    if (_arrivalCompletion && !_invalidRoute) widget.onFinished?.call();
   }
 
   Widget _activeCameraStage({
@@ -2667,9 +2742,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     ].contains(_camera.status);
     final cameraStatus = mallCameraStatus(settings, _camera.status);
     final arrived =
-        _shareSessionOK &&
-        !_outward &&
-        (_arrivalCompletion || _displayCue.kind == MallCueKind.arrived);
+        _shareSessionOK && !_outward && _displayCue.kind == MallCueKind.arrived;
     final outwardReady =
         _shareSessionOK && _outward && _displayCue.kind == MallCueKind.arrived;
     final recoverWithCamera =
@@ -2697,6 +2770,45 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                 !waitingForCamera &&
                 _displayCue.kind != MallCueKind.ended &&
                 !arrived));
+    final fixedArrivalRecovery =
+        recoverWithoutCamera &&
+        !_invalidRoute &&
+        _camera.status == RouteCaptureStatus.paused &&
+        _arrivalActionNotice != null;
+    Widget recoveryControl() => FilledButton(
+      focusNode: _recoveryFocus,
+      onPressed: recoverWithCamera
+          ? () {
+              _seekPosition();
+              _refresh(force: true);
+            }
+          : _camera.status == RouteCaptureStatus.stopUnconfirmed
+          ? _camera.stop
+          : _camera.supported
+          ? _start
+          : null,
+      child: Text(
+        recoverWithCamera
+            ? t('重新確認位置', 'Recheck my location')
+            : _camera.status == RouteCaptureStatus.stopUnconfirmed
+            ? t('重試停止相機', 'Retry stopping camera')
+            : fixedArrivalRecovery
+            ? t('重新核對店門', 'Recheck shop entrance')
+            : t('重新定位並繼續', 'Recheck position and resume'),
+      ),
+    );
+    Widget endControl({bool secondary = false}) {
+      final action = _ending ? null : _end;
+      final label = Text(
+        !_entered && widget.onEntranceVerified != null
+            ? t('返回原本戶外路線', 'Resume original outdoor route')
+            : t('結束導航', 'End guidance'),
+      );
+      return secondary
+          ? OutlinedButton(onPressed: action, child: label)
+          : FilledButton(onPressed: action, child: label);
+    }
+
     if (_camera.running &&
         !arrived &&
         !outwardReady &&
@@ -2750,18 +2862,34 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     FilledButton(
-                      onPressed: _ending ? null : _end,
+                      onPressed: _ending || _committingArrival
+                          ? null
+                          : () => _commitShopArrival(returnTrip: false),
                       child: Text(t('完成導航', 'Finish guidance')),
                     ),
                     if (!_outward &&
                         _navigation.shopId != null &&
                         mallHasReturnFrom(_saved.map, _navigation.shopId!))
                       OutlinedButton(
-                        onPressed: _planningReturn || _ending
+                        onPressed: _committingArrival || _ending
                             ? null
-                            : _planReturnFromArrival,
+                            : () => _commitShopArrival(returnTrip: true),
                         child: Text(t('開始回程', 'Start return trip')),
                       ),
+                  ],
+                ),
+              )
+            : fixedArrivalRecovery
+            ? SafeArea(
+                top: false,
+                minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    recoveryControl(),
+                    const SizedBox(height: 8),
+                    endControl(secondary: true),
                   ],
                 ),
               )
@@ -2770,7 +2898,20 @@ class _MallGuidancePageState extends State<MallGuidancePage>
           child: ListView(
             padding: const EdgeInsets.all(16),
             children: [
-              if (cameraStatus != null) Text(cameraStatus),
+              if (cameraStatus != null && !fixedArrivalRecovery)
+                Text(cameraStatus),
+              if (_arrivalActionNotice case final notice? when !_invalidRoute)
+                Semantics(
+                  liveRegion: context.needsLiveRegion,
+                  label: notice,
+                  excludeSemantics: true,
+                  child: Text(
+                    fixedArrivalRecovery
+                        ? t('未確認到店。請停低。', 'Stop. Arrival not confirmed.')
+                        : notice,
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ),
               if (_exitNotice != null)
                 Semantics(liveRegion: true, child: Text(_exitNotice!)),
               if (_exitTransferring || outwardReady)
@@ -2788,34 +2929,17 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                 ),
                 const SizedBox(height: 16),
               ],
-              Semantics(
-                liveRegion: context.needsLiveRegion,
-                child: Text(
-                  _message(_displayCue),
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-              ),
-              if (recoverWithCamera || recoverWithoutCamera)
-                FilledButton(
-                  focusNode: _recoveryFocus,
-                  onPressed: recoverWithCamera
-                      ? () {
-                          _seekPosition();
-                          _refresh(force: true);
-                        }
-                      : _camera.status == RouteCaptureStatus.stopUnconfirmed
-                      ? _camera.stop
-                      : _camera.supported
-                      ? _start
-                      : null,
+              if (!fixedArrivalRecovery)
+                Semantics(
+                  liveRegion: context.needsLiveRegion,
                   child: Text(
-                    recoverWithCamera
-                        ? t('重新確認位置', 'Recheck my location')
-                        : _camera.status == RouteCaptureStatus.stopUnconfirmed
-                        ? t('重試停止相機', 'Retry stopping camera')
-                        : t('重新定位並繼續', 'Recheck position and resume'),
+                    _message(_displayCue),
+                    style: Theme.of(context).textTheme.titleLarge,
                   ),
                 ),
+              if ((recoverWithCamera || recoverWithoutCamera) &&
+                  !fixedArrivalRecovery)
+                recoveryControl(),
               if (arrived && !_ending)
                 OutlinedButton.icon(
                   onPressed: _repeatGuidance,
@@ -2917,15 +3041,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                     ),
                   ),
               ],
-              if (!arrived)
-                FilledButton(
-                  onPressed: _ending ? null : _end,
-                  child: Text(
-                    !_entered && widget.onEntranceVerified != null
-                        ? t('返回原本戶外路線', 'Resume original outdoor route')
-                        : t('結束導航', 'End guidance'),
-                  ),
-                ),
+              if (!arrived && !fixedArrivalRecovery) endControl(),
             ],
           ),
         ),

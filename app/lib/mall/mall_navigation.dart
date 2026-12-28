@@ -326,6 +326,16 @@ class MallNavigation {
             exitConfirmed(now));
   }
 
+  /// Original door evidence, not the time the user pressed the button. A
+  /// pending action must never gain a fresh five-second window at submission.
+  Duration? shopArrivalObservedAt(MallCue expected, Duration now) =>
+      !isOutward &&
+          _atDoor &&
+          expected.kind == MallCueKind.arrived &&
+          committedCueCurrentAt(expected, now)
+      ? _lastSeenAt
+      : null;
+
   MallNode? get lastConfirmed =>
       _incomingId == null ? null : _map.anchorNode(_incomingId!);
   List<MallSegment>? get plan =>
