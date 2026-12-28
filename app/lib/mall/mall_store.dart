@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show compute;
+import 'package:flutter/foundation.dart' show ChangeNotifier, compute;
 
 import '../route_memory/encrypted_route_store.dart';
 import '../route_memory/route_localizer.dart';
@@ -46,10 +46,48 @@ class MallRollbackClosureConflict extends RouteStoreFailure {
   const MallRollbackClosureConflict() : super(RouteProblem.conflict);
 }
 
+/// A short-lived account generation for one read, import or browsing
+/// presentation. A -> B -> A is a new generation, not the original grant.
+class MallCloudAccountScope extends ChangeNotifier {
+  MallCloudAccountScope._(this._cloud) : uid = _cloud.currentUid {
+    _subscription = _cloud.accountChanges.listen((value) {
+      if (value != uid || _cloud.currentUid != uid) _invalidate();
+    }, onError: (Object _) => _invalidate());
+  }
+  final MallShareCloud _cloud;
+  final String? uid;
+  StreamSubscription<String?>? _subscription;
+  bool _invalidated = false, _closed = false;
+  bool get valid =>
+      !_closed && !_invalidated && uid != null && uid == _cloud.currentUid;
+  void _invalidate() {
+    if (_closed || _invalidated) return;
+    _invalidated = true;
+    notifyListeners();
+  }
+
+  void require() {
+    if (!valid) {
+      throw const MallSharedAccessFailure(MallSnapshotAccess.unverified);
+    }
+  }
+
+  @override
+  void dispose() {
+    _closed = true;
+    unawaited(_subscription?.cancel());
+    super.dispose();
+  }
+}
+
 class MallStore {
   MallStore._(this._store, this._cloud);
   final MallShareCloud _cloud;
   String? get cloudUserId => _cloud.currentUid;
+  MallCloudAccountScope cloudAccountScope() => MallCloudAccountScope._(_cloud);
+  bool sameCloudReader(MallSavedMap saved) =>
+      saved.shareOrigin?.isCloud != true ||
+      (saved.cloudReaderUid != null && saved.cloudReaderUid == cloudUserId);
   final _grantEpoch = <String, int>{};
   final EncryptedRouteStore _store;
 
@@ -74,12 +112,15 @@ class MallStore {
 
   Future<List<String>> activeIds() => _store.activeMallIds();
 
-  Future<bool> isCurrent(MallSavedMap saved) => _store.isActive(
-    saved.map.id,
-    saved.version,
-    saved.revision,
-    saved.catalogClosures,
-  );
+  Future<bool> isCurrent(MallSavedMap saved) async =>
+      sameCloudReader(saved) &&
+      await _store.isActive(
+        saved.map.id,
+        saved.version,
+        saved.revision,
+        saved.catalogClosures,
+      ) &&
+      sameCloudReader(saved);
 
   int get catalogGeneration => _store.mallCatalogGeneration;
   Stream<void> get catalogChanges => _store.mallCatalogChanges;
@@ -92,7 +133,10 @@ class MallStore {
     saved.catalogClosures,
   );
 
-  Future<MallSavedMap> read(RouteLibraryEntry entry) => readCurrent(entry.id);
+  Future<MallSavedMap> read(
+    RouteLibraryEntry entry, {
+    MallCloudAccountScope? accountScope,
+  }) => readCurrent(entry.id, accountScope: accountScope);
 
   Future<void> rename(RouteLibraryEntry entry, String name) => _store.rename(
     entry.id,
@@ -107,37 +151,53 @@ class MallStore {
     expectedName: entry.name,
   );
 
-  Future<MallSavedMap> readCurrent(String id) async {
-    final state = await _store.readActiveMall(id);
-    final origin = state.shareOrigin;
-    if (origin != null && origin.isCloud) {
-      await _requireCloudAccess(origin, remember: true);
-      if (!await _store.isActive(
-        id,
-        state.snapshot.version,
-        state.revision,
-        state.passages,
-      )) {
-        throw const RouteStoreFailure(RouteProblem.conflict);
+  Future<MallSavedMap> readCurrent(
+    String id, {
+    MallCloudAccountScope? accountScope,
+  }) async {
+    final scope = accountScope ?? cloudAccountScope();
+    try {
+      final state = await _store.readActiveMall(id);
+      final origin = state.shareOrigin;
+      void Function()? requireReceipt;
+      if (origin != null && origin.isCloud) {
+        requireReceipt = await _requireCloudAccess(
+          origin,
+          scope: scope,
+          remember: true,
+        );
+        if (!await _store.isActive(
+          id,
+          state.snapshot.version,
+          state.revision,
+          state.passages,
+        )) {
+          throw const RouteStoreFailure(RouteProblem.conflict);
+        }
+        requireReceipt();
       }
+      final snapshot = state.snapshot;
+      var map = snapshot.document.mall!;
+      if (map.name != snapshot.displayName) {
+        map = MallMap.fromMap(map.id, snapshot.displayName, map.toMap());
+      }
+      for (final passage in state.passages.entries) {
+        map = map.withPassageStatus(passage.key, blocked: passage.value);
+      }
+      requireReceipt?.call();
+      return MallSavedMap(
+        map,
+        snapshot.version,
+        state.revision,
+        snapshot.document.views,
+        state.media,
+        catalogClosures: state.passages,
+        shareOrigin: origin,
+        cloudReaderUid: origin?.isCloud == true ? scope.uid : null,
+      );
+    } finally {
+      if (accountScope == null) scope.dispose();
     }
-    final snapshot = state.snapshot;
-    var map = snapshot.document.mall!;
-    if (map.name != snapshot.displayName) {
-      map = MallMap.fromMap(map.id, snapshot.displayName, map.toMap());
-    }
-    for (final passage in state.passages.entries) {
-      map = map.withPassageStatus(passage.key, blocked: passage.value);
-    }
-    return MallSavedMap(
-      map,
-      snapshot.version,
-      state.revision,
-      snapshot.document.views,
-      state.media,
-      catalogClosures: state.passages,
-      shareOrigin: state.shareOrigin,
-    );
   }
 
   /// Only published, compatible and authenticated versions are eligible.
@@ -244,35 +304,45 @@ class MallStore {
     throw const RouteStoreFailure(RouteProblem.outcomeUnknown);
   }
 
-  Future<void> _requireCloudAccess(
+  Future<void Function()> _requireCloudAccess(
     MallShareOrigin origin, {
+    required MallCloudAccountScope scope,
     bool remember = false,
     bool Function()? stillCurrent,
   }) async {
+    if (!identical(scope._cloud, _cloud)) {
+      throw const MallSharedAccessFailure(MallSnapshotAccess.unverified);
+    }
+    scope.require();
     final ticket = (_grantEpoch[origin.localId] ?? 0) + 1;
     _grantEpoch[origin.localId] = ticket;
-    final user = _cloud.currentUid;
+    void requireReceipt() {
+      scope.require();
+      if (stillCurrent?.call() == false ||
+          _grantEpoch[origin.localId] != ticket) {
+        throw const MallSharedAccessFailure(MallSnapshotAccess.unverified);
+      }
+    }
+
     final result = await _cloud.checkSnapshot(
       ownerUid: origin.ownerUid!,
       shareId: origin.shareId!,
       version: origin.cloudVersion!,
       digest: origin.digest,
     );
-    if (stillCurrent?.call() == false ||
-        _grantEpoch[origin.localId] != ticket ||
-        user != _cloud.currentUid) {
-      throw const MallSharedAccessFailure(MallSnapshotAccess.unverified);
-    }
+    requireReceipt();
     if (remember && result != MallSnapshotAccess.unverified) {
       await _store.noteCloudAccess(
         origin.localId,
         origin,
         result == MallSnapshotAccess.allowed,
       );
+      requireReceipt();
     }
     if (result != MallSnapshotAccess.allowed) {
       throw MallSharedAccessFailure(result);
     }
+    return requireReceipt;
   }
 
   Stream<MallSnapshotAccess> watchSharedTrip(MallSavedMap saved) {
@@ -313,13 +383,23 @@ class MallStore {
   }) async {
     final origin = saved.shareOrigin;
     if (origin == null || !origin.isCloud) return;
-    await _requireCloudAccess(
-      origin,
-      remember: true,
-      stillCurrent: stillCurrent,
-    );
-    if (!await isCurrent(saved)) {
-      throw const RouteStoreFailure(RouteProblem.conflict);
+    final scope = cloudAccountScope();
+    try {
+      if (!sameCloudReader(saved)) {
+        throw const MallSharedAccessFailure(MallSnapshotAccess.unverified);
+      }
+      final requireReceipt = await _requireCloudAccess(
+        origin,
+        scope: scope,
+        remember: true,
+        stillCurrent: stillCurrent,
+      );
+      if (!await isCurrent(saved)) {
+        throw const RouteStoreFailure(RouteProblem.conflict);
+      }
+      requireReceipt();
+    } finally {
+      scope.dispose();
     }
   }
 
@@ -366,54 +446,70 @@ class MallStore {
     if (input.length > MallShareCodec.maxBytes) {
       throw const RouteStoreFailure(RouteProblem.capacity);
     }
-    final owned = Uint8List.fromList(input);
-    final package = owned.length < 2 * 1024 * 1024
-        ? MallShareCodec.decode(owned)
-        : await compute(MallShareCodec.decode, owned);
-    final preview = package.preview;
-    if (preview.digest != confirmedDigest) {
-      throw const RouteStoreFailure(RouteProblem.conflict);
-    }
-    final origin = MallShareOrigin(
-      preview.sourceId,
-      preview.version,
-      preview.revision,
-      preview.digest,
-      ownerUid: cloudOwnerUid,
-      shareId: cloudShareId,
-      cloudVersion: cloudVersion,
-    );
-    final id = origin.localId;
-    if (origin.isCloud) await _requireCloudAccess(origin);
-    if ((await activeIds()).contains(id)) {
-      throw const RouteStoreFailure(RouteProblem.conflict);
-    }
-    final analyzer = analyzeOnReceiver == null ? RouteLandmarkClient() : null;
+    final scope = cloudAccountScope();
     try {
-      final copy = await package.localCopy(
-        id,
-        analyzeOnReceiver ??
-            (frame) => analyzer!.analyze(frame, includeText: false),
-      );
-      // Keep the source name visible while distinguishing explicit snapshots
-      // in a destination/recording list, including two independently sent maps.
-      final suffix =
-          ' · v${preview.version}.r${preview.revision} · ${preview.digest.substring(0, 6)}';
-      var prefix = '';
-      for (final r in preview.name.runes) {
-        final ch = String.fromCharCode(r);
-        if (prefix.length + ch.length + suffix.length > 120) break;
-        prefix += ch;
+      final owned = Uint8List.fromList(input);
+      final package = owned.length < 2 * 1024 * 1024
+          ? MallShareCodec.decode(owned)
+          : await compute(MallShareCodec.decode, owned);
+      final preview = package.preview;
+      if (preview.digest != confirmedDigest) {
+        throw const RouteStoreFailure(RouteProblem.conflict);
       }
-      final named = MallMap.fromMap(
-        id,
-        '${prefix.trimRight()}$suffix',
-        copy.map.toMap(),
+      final origin = MallShareOrigin(
+        preview.sourceId,
+        preview.version,
+        preview.revision,
+        preview.digest,
+        ownerUid: cloudOwnerUid,
+        shareId: cloudShareId,
+        cloudVersion: cloudVersion,
       );
-      if (origin.isCloud) await _requireCloudAccess(origin);
-      return await _save(named, 0, copy.views, copy.media, shareOrigin: origin);
+      final id = origin.localId;
+      if (origin.isCloud) await _requireCloudAccess(origin, scope: scope);
+      if ((await activeIds()).contains(id)) {
+        throw const RouteStoreFailure(RouteProblem.conflict);
+      }
+      final analyzer = analyzeOnReceiver == null ? RouteLandmarkClient() : null;
+      try {
+        final copy = await package.localCopy(
+          id,
+          analyzeOnReceiver ??
+              (frame) => analyzer!.analyze(frame, includeText: false),
+        );
+        // Keep the source name visible while distinguishing explicit snapshots
+        // in a destination/recording list, including two independently sent maps.
+        final suffix =
+            ' · v${preview.version}.r${preview.revision} · ${preview.digest.substring(0, 6)}';
+        var prefix = '';
+        for (final r in preview.name.runes) {
+          final ch = String.fromCharCode(r);
+          if (prefix.length + ch.length + suffix.length > 120) break;
+          prefix += ch;
+        }
+        final named = MallMap.fromMap(
+          id,
+          '${prefix.trimRight()}$suffix',
+          copy.map.toMap(),
+        );
+        final requireReceipt = origin.isCloud
+            ? await _requireCloudAccess(origin, scope: scope)
+            : null;
+        final saved = await _save(
+          named,
+          0,
+          copy.views,
+          copy.media,
+          shareOrigin: origin,
+          cloudReaderUid: origin.isCloud ? scope.uid : null,
+        );
+        requireReceipt?.call();
+        return saved;
+      } finally {
+        analyzer?.dispose();
+      }
     } finally {
-      analyzer?.dispose();
+      scope.dispose();
     }
   }
 
@@ -459,6 +555,7 @@ class MallStore {
     Iterable<CapturedRouteView> views,
     Map<String, Uint8List> media, {
     MallShareOrigin? shareOrigin,
+    String? cloudReaderUid,
   }) async {
     final document = RouteDocument(
       id: map.id,
@@ -491,6 +588,7 @@ class MallStore {
         views,
         media,
         shareOrigin: shareOrigin,
+        cloudReaderUid: cloudReaderUid,
       );
     } on RouteStoreFailure catch (error) {
       if (error.problem != RouteProblem.outcomeUnknown &&

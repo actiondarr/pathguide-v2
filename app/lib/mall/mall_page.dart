@@ -85,6 +85,7 @@ typedef _LocalShop = ({
   MallShop shop,
   String floor,
   bool available,
+  MallCloudAccountScope? accountScope,
 });
 
 // Presentation-only familiar destinations: stable IDs are resolved against the
@@ -168,9 +169,57 @@ class _IndoorShortcutSection extends StatelessWidget {
   }
 }
 
+// Retain the original browsing account generation across asynchronous reads,
+// route animation and displayed map contents. Never reveal a decrypted shop
+// or topology from an earlier presentation after an identity change.
+Widget _sharedBrowse(
+  MallCloudAccountScope? scope,
+  AppSettings settings,
+  Widget Function() content,
+) {
+  if (scope == null) return content();
+  return ListenableBuilder(
+    listenable: scope,
+    builder: (context, _) {
+      if (scope.valid) return content();
+      return Scaffold(
+        appBar: AppBar(title: Text(mallText(settings, '商場路網', 'Mall map'))),
+        body: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Semantics(
+              liveRegion: true,
+              child: Text(
+                mallText(
+                  settings,
+                  '共享帳號已更改。請返回商場列表，重新核對共享路網。',
+                  'The sharing account changed. Return to the mall list and verify the shared map again.',
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
 class _MallPageState extends State<MallPage> {
   Future<List<_LocalShop>>? _matches, _shortcuts;
   String _query = '';
+  MallCloudAccountScope? _browseScope;
+  bool _visibleShop(_LocalShop result) => result.accountScope?.valid != false;
+  void _browseAccountChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _browseScope?.removeListener(_browseAccountChanged);
+    _browseScope?.dispose();
+    super.dispose();
+  }
+
   bool get _regularSearch =>
       !widget.planning && !widget.management && !widget.fromOutdoor;
 
@@ -185,9 +234,13 @@ class _MallPageState extends State<MallPage> {
     };
     if (query.isEmpty && savedKeys.isEmpty) return [];
     final results = <_LocalShop>[];
+    final originalScope = _browseScope;
     for (final entry in entries.where((row) => row.problem == null)) {
       try {
-        final saved = await store.read(entry);
+        final scope = entry.isCloudShare ? originalScope : null;
+        if (entry.isCloudShare && scope?.valid != true) continue;
+        final saved = await store.read(entry, accountScope: scope);
+        if (scope?.valid == false) continue;
         final map = saved.map;
         for (final shop in map.search(query, includeMallOnly: true)) {
           if (query.isEmpty && !savedKeys.contains(_shopKey(map.id, shop.id))) {
@@ -197,6 +250,7 @@ class _MallPageState extends State<MallPage> {
             entry: entry,
             shop: shop,
             floor: map.floors[shop.floorId]!.label,
+            accountScope: scope,
             available: map.startingApproaches.any(
               (start) => map.route(start, shop.id) != null,
             ),
@@ -206,7 +260,7 @@ class _MallPageState extends State<MallPage> {
         // One unreadable map must not block the other local results.
       }
     }
-    return results;
+    return results.where(_visibleShop).toList();
   }
 
   String _label(_LocalShop result) =>
@@ -214,7 +268,7 @@ class _MallPageState extends State<MallPage> {
 
   List<_LocalShop> _orderedShortcuts(List<_LocalShop> results) {
     final byKey = {
-      for (final result in results)
+      for (final result in results.where(_visibleShop))
         _shopKey(result.entry.id, result.shop.id): result,
     };
     final keys = <String>{
@@ -232,31 +286,39 @@ class _MallPageState extends State<MallPage> {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (sheetContext) => FractionallySizedBox(
-        heightFactor: .75,
-        child: ListView(
-          children: [
-            for (final result in items)
-              _shopTile(store, result, sheet: sheetContext),
-          ],
-        ),
-      ),
+      builder: (sheetContext) => _browseScope == null
+          ? const SizedBox()
+          : ListenableBuilder(
+              listenable: _browseScope!,
+              builder: (_, _) => FractionallySizedBox(
+                heightFactor: .75,
+                child: ListView(
+                  children: [
+                    for (final result in items.where(_visibleShop))
+                      _shopTile(store, result, sheet: sheetContext),
+                  ],
+                ),
+              ),
+            ),
     );
   }
 
   Widget _shopTile(MallStore store, _LocalShop result, {BuildContext? sheet}) =>
-      ListTile(
-        title: Text(_label(result)),
-        subtitle: result.available
-            ? null
-            : Text(t('未有已核實開放路線。', 'No verified open route.')),
-        onTap: !_opening && result.available
-            ? () {
-                if (sheet != null) Navigator.of(sheet).pop();
-                _open(store, result.entry, shopId: result.shop.id);
-              }
-            : null,
-      );
+      !_visibleShop(result)
+      ? const SizedBox.shrink()
+      : ListTile(
+          title: Text(_label(result)),
+          subtitle: result.available
+              ? null
+              : Text(t('未有已核實開放路線。', 'No verified open route.')),
+          onTap: !_opening && result.available
+              ? () {
+                  if (!_visibleShop(result)) return;
+                  if (sheet != null) Navigator.of(sheet).pop();
+                  _open(store, result.entry, shopId: result.shop.id);
+                }
+              : null,
+        );
 
   late Future<(MallStore, List<RouteLibraryEntry>)> _library = _load();
   late MallPlan? _pending = widget.initialPlan;
@@ -882,6 +944,12 @@ class _MallPageState extends State<MallPage> {
 
   Future<(MallStore, List<RouteLibraryEntry>)> _load() async {
     final store = await (widget.openStore?.call() ?? MallStore.open());
+    if (mounted) {
+      _browseScope?.removeListener(_browseAccountChanged);
+      _browseScope?.dispose();
+      _browseScope = store.cloudAccountScope()
+        ..addListener(_browseAccountChanged);
+    }
     final listed = await store.list();
     final entries = <RouteLibraryEntry>[];
     for (final entry in listed) {
@@ -1083,8 +1151,10 @@ class _MallPageState extends State<MallPage> {
       _opening = true;
       _notice = null;
     });
+    final scope = entry.isCloudShare ? store.cloudAccountScope() : null;
     try {
-      final saved = await store.read(entry);
+      final saved = await store.read(entry, accountScope: scope);
+      scope?.require();
       if (!mounted) return;
       if (widget.management &&
           saved.shareOrigin?.isCloud != true &&
@@ -1146,28 +1216,38 @@ class _MallPageState extends State<MallPage> {
       _handoffPending = false;
       final selection = await Navigator.of(context).push<MallPlan>(
         MaterialPageRoute(
-          builder: (_) => _MallSearchPage(
-            planning: widget.planning,
-            takeRecognitionPreference: _takeRecognitionPreference,
-            initialPlan: plan,
-            preferredShopId: shopId,
-            familiar: _regularSearch,
-            changeOnly:
-                widget.management &&
-                !widget.planning &&
-                saved.shareOrigin?.isCloud != true &&
-                widget.companionTask == MallCompanionTask.update,
-            management: widget.management && saved.shareOrigin?.isCloud != true,
-            settings: widget.settings,
-            store: store,
-            initial: saved,
-            previewBuilder: widget.previewBuilder,
-            openJournal: _journalOpener,
-            onFinished: widget.onFinished,
+          builder: (_) => _sharedBrowse(
+            scope,
+            widget.settings,
+            () => _MallSearchPage(
+              accountScope: scope,
+              planning: widget.planning,
+              takeRecognitionPreference: _takeRecognitionPreference,
+              initialPlan: plan,
+              preferredShopId: shopId,
+              familiar: _regularSearch,
+              changeOnly:
+                  widget.management &&
+                  !widget.planning &&
+                  saved.shareOrigin?.isCloud != true &&
+                  widget.companionTask == MallCompanionTask.update,
+              management:
+                  widget.management && saved.shareOrigin?.isCloud != true,
+              settings: widget.settings,
+              store: store,
+              initial: saved,
+              previewBuilder: widget.previewBuilder,
+              openJournal: _journalOpener,
+              onFinished: widget.onFinished,
+            ),
           ),
         ),
       );
       if (!mounted) return;
+      if (scope?.valid == false) {
+        _refreshLibrary();
+        return;
+      }
       if (widget.planning && selection != null) {
         Navigator.of(context).pop(selection);
       } else {
@@ -1183,6 +1263,7 @@ class _MallPageState extends State<MallPage> {
         );
       }
     } finally {
+      scope?.dispose();
       if (mounted) setState(() => _opening = false);
     }
   }
@@ -1190,15 +1271,20 @@ class _MallPageState extends State<MallPage> {
   Future<void> _trialRecorded(
     BuildContext requestContext,
     MallStore store,
-    MallSavedMap expected,
-  ) async {
+    MallSavedMap expected, {
+    MallCloudAccountScope? accountScope,
+  }) async {
     bool active() =>
         mounted &&
         requestContext.mounted &&
+        accountScope?.valid != false &&
         ModalRoute.of(requestContext)?.isCurrent == true;
     if (!requestContext.mounted || !active()) return;
     try {
-      final current = await store.readCurrent(expected.map.id);
+      final current = await store.readCurrent(
+        expected.map.id,
+        accountScope: accountScope,
+      );
       if (!requestContext.mounted || !active()) return;
       if (current.version != expected.version ||
           current.revision != expected.revision ||
@@ -1208,16 +1294,21 @@ class _MallPageState extends State<MallPage> {
       if (!requestContext.mounted || !active()) return;
       await Navigator.of(requestContext).push<MallPlan>(
         MaterialPageRoute(
-          builder: (_) => _MallSearchPage(
-            planning: false,
-            familiar: false,
-            management: false,
-            settings: widget.settings,
-            takeRecognitionPreference: _takeRecognitionPreference,
-            store: store,
-            initial: current,
-            previewBuilder: widget.previewBuilder,
-            openJournal: _journalOpener,
+          builder: (_) => _sharedBrowse(
+            accountScope,
+            widget.settings,
+            () => _MallSearchPage(
+              accountScope: accountScope,
+              planning: false,
+              familiar: false,
+              management: false,
+              settings: widget.settings,
+              takeRecognitionPreference: _takeRecognitionPreference,
+              store: store,
+              initial: current,
+              previewBuilder: widget.previewBuilder,
+              openJournal: _journalOpener,
+            ),
           ),
         ),
       );
@@ -1248,42 +1339,53 @@ class _MallPageState extends State<MallPage> {
       _opening = true;
       _notice = null;
     });
+    final scope = entry.isCloudShare ? store.cloudAccountScope() : null;
     try {
-      final saved = await store.read(entry);
+      final saved = await store.read(entry, accountScope: scope);
+      scope?.require();
       if (!mounted) return;
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
-          builder: (previewContext) => MallTopologyPage(
-            map: saved.map,
-            settings: widget.settings,
-            verifiedViewIds: {for (final v in saved.views) v.viewId},
-            version: saved.version,
-            revision: saved.revision,
-            snapshotInvalidated: store.invalidations(saved),
-            onTrial: widget.management && !widget.planning
-                ? () => _trialRecorded(previewContext, store, saved)
-                : null,
-            onRepairTarget:
-                widget.management &&
-                    !widget.planning &&
-                    !entry.isCloudShare &&
-                    !entry.sharedUnavailable
-                ? (item) async {
-                    final updated = await _recordTargeted(
+          builder: (previewContext) => _sharedBrowse(
+            scope,
+            widget.settings,
+            () => MallTopologyPage(
+              map: saved.map,
+              settings: widget.settings,
+              verifiedViewIds: {for (final v in saved.views) v.viewId},
+              version: saved.version,
+              revision: saved.revision,
+              snapshotInvalidated: store.invalidations(saved),
+              onTrial: widget.management && !widget.planning
+                  ? () => _trialRecorded(
                       previewContext,
-                      widget.settings,
                       store,
-                      widget.previewBuilder,
-                      saved: saved,
-                      item: item,
-                      openJournal: _journalOpener,
-                    );
-                    if (updated != null && previewContext.mounted) {
-                      Navigator.pop(previewContext);
-                      if (mounted) _refreshLibrary();
+                      saved,
+                      accountScope: scope,
+                    )
+                  : null,
+              onRepairTarget:
+                  widget.management &&
+                      !widget.planning &&
+                      !entry.isCloudShare &&
+                      !entry.sharedUnavailable
+                  ? (item) async {
+                      final updated = await _recordTargeted(
+                        previewContext,
+                        widget.settings,
+                        store,
+                        widget.previewBuilder,
+                        saved: saved,
+                        item: item,
+                        openJournal: _journalOpener,
+                      );
+                      if (updated != null && previewContext.mounted) {
+                        Navigator.pop(previewContext);
+                        if (mounted) _refreshLibrary();
+                      }
                     }
-                  }
-                : null,
+                  : null,
+            ),
           ),
         ),
       );
@@ -1297,6 +1399,7 @@ class _MallPageState extends State<MallPage> {
         );
       }
     } finally {
+      scope?.dispose();
       if (mounted) setState(() => _opening = false);
     }
   }
@@ -1524,7 +1627,9 @@ class _MallPageState extends State<MallPage> {
                       if (results.connectionState != ConnectionState.done) {
                         return const LinearProgressIndicator();
                       }
-                      final matches = results.data ?? const <_LocalShop>[];
+                      final matches = (results.data ?? const <_LocalShop>[])
+                          .where(_visibleShop)
+                          .toList();
                       return Column(
                         children: [
                           if (matches.isEmpty)
@@ -2340,6 +2445,7 @@ class _MallSetupDialogState extends State<_MallSetupDialog> {
 class _MallSearchPage extends StatefulWidget {
   const _MallSearchPage({
     required this.planning,
+    this.accountScope,
     required this.familiar,
     this.changeOnly = false,
     required this.takeRecognitionPreference,
@@ -2355,6 +2461,7 @@ class _MallSearchPage extends StatefulWidget {
   });
   final AppSettings settings;
   final MallStore store;
+  final MallCloudAccountScope? accountScope;
   final MallSavedMap initial;
   final bool planning, management, familiar, changeOnly;
   final String? preferredShopId;
@@ -2504,6 +2611,15 @@ class _MallSearchPageState extends State<_MallSearchPage> {
     if (_checkingMap || _mapUnavailable || _managementBusy) return false;
     setState(() => _checkingMap = true);
     try {
+      if (_saved.shareOrigin?.isCloud == true) {
+        widget.accountScope?.require();
+        await widget.store.recheckSharedTrip(
+          _saved,
+          stillCurrent: () => mounted && widget.accountScope?.valid != false,
+        );
+        widget.accountScope?.require();
+        return mounted;
+      }
       if (await widget.store.isCurrent(_saved)) return mounted;
       final latest = await widget.store.readCurrent(_saved.map.id);
       if (!mounted) return false;
@@ -3312,13 +3428,17 @@ class _MallSearchPageState extends State<_MallSearchPage> {
                         }
                         await Navigator.of(context).push<void>(
                           MaterialPageRoute(
-                            builder: (_) => MallReturnPage(
-                              settings: widget.settings,
-                              store: widget.store,
-                              saved: _saved,
-                              initialShopId: shop?.id,
-                              previewBuilder: widget.previewBuilder,
-                              onFinished: widget.onFinished,
+                            builder: (_) => _sharedBrowse(
+                              widget.accountScope,
+                              widget.settings,
+                              () => MallReturnPage(
+                                settings: widget.settings,
+                                store: widget.store,
+                                saved: _saved,
+                                initialShopId: shop?.id,
+                                previewBuilder: widget.previewBuilder,
+                                onFinished: widget.onFinished,
+                              ),
                             ),
                           ),
                         );

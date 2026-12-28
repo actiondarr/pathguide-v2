@@ -79,6 +79,7 @@ class MallSavedMap {
     Map<String, Uint8List> media, {
     Map<String, bool> catalogClosures = const {},
     this.shareOrigin,
+    this.cloudReaderUid,
   }) : views = List.unmodifiable(views),
        media = Map.unmodifiable(media),
        catalogClosures = Map.unmodifiable(catalogClosures);
@@ -87,6 +88,9 @@ class MallSavedMap {
   // map's built-in closed segments. Memory only; no document format change.
   final Map<String, bool> catalogClosures;
   final MallShareOrigin? shareOrigin;
+  // In-memory identity of the independently verified cloud read; never stored
+  // in the route package or treated as a new authorization.
+  final String? cloudReaderUid;
   final MallMap map;
   final int version, revision;
   final List<CapturedRouteView> views;
