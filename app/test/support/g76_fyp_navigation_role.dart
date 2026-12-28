@@ -126,6 +126,7 @@ class FypNavigationRole {
   Map<String, Object?>? sharedObject;
   bool sceneEnabled = false;
   bool disposed = false;
+  bool autoHandoffEntered = false;
 
   Map<String, Object> fallback({required bool loaded}) {
     if (!dualModelTrialEnabled ||
@@ -985,6 +986,7 @@ class FypNavigationRole {
     expect(indoor.entranceProofCurrent, isNotNull);
     expect(indoor.entranceProofCurrent!.call(), isTrue);
     expect(locationSubscribed, isFalse);
+    autoHandoffEntered = true;
     await checkpoint('D05-auto-entry-check-selected-store-retained');
   }
 
@@ -1124,14 +1126,28 @@ class FypNavigationRole {
     );
     if (wrongFirst) {
       await observe(entryView, similar: path.walkingSegments.first.endViewId);
-      await noDirection('D06-similar-entry-rejected', indoor: true);
+      await noDirection(
+        autoHandoffEntered
+            ? 'D06-similar-entry-rejected'
+            : 'indoor-only-similar-entry-rejected',
+        indoor: true,
+      );
     }
     await observe(entryView);
-    await noDirection('D05-first-image-not-entry-authority', indoor: true);
+    await noDirection(
+      autoHandoffEntered
+          ? 'D05-first-image-not-entry-authority'
+          : 'indoor-only-first-image-not-entry-authority',
+      indoor: true,
+    );
     await observe(entryView);
     expect(walkingText(instruction(indoor: true)), isTrue);
     expect(pendingStop(instruction(indoor: true)), isFalse);
-    await checkpoint('D05-two-fresh-entry-views-authorized');
+    await checkpoint(
+      autoHandoffEntered
+          ? 'D05-two-fresh-entry-views-authorized'
+          : 'indoor-only-two-fresh-entry-views-authorized',
+    );
   }
 
   Future<void> injectObject({int ageMs = 0, int classId = 7}) async {
@@ -1224,6 +1240,18 @@ class FypNavigationRole {
         debugPrintSynchronously(
           'G76-TURN-RECOGNITION ${speech.skip(beforeSpeech).where((c) => c.method == "speak").map((c) => c.arguments).join(" | ")} | ${axAnnouncements.skip(beforeAx).join(" | ")}',
         );
+        expect(find.text('物件辨識運作中'), findsOneWidget);
+        expect(
+          [
+            ...speech
+                .skip(beforeSpeech)
+                .where((c) => c.method == 'speak')
+                .map((c) => c.arguments.toString()),
+            ...axAnnouncements.skip(beforeAx),
+          ].any((m) => m.contains('行人') || m.contains('垃圾桶')),
+          isFalse,
+          reason: 'Normal object speech must yield to a current critical turn',
+        );
         await checkpoint('D08-actual-turn-$index-$name');
       } else {
         // A stationary role is allowed to wait, but never manufactures
@@ -1267,7 +1295,11 @@ class FypNavigationRole {
       );
     }
     expect(providerDestinations.every((id) => id == targetId), isTrue);
-    await checkpoint('D01-verified-destination-door');
+    await checkpoint(
+      autoHandoffEntered
+          ? 'D01-verified-destination-door'
+          : 'indoor-only-verified-destination-door',
+    );
     // A fresh arrived state can be followed by a deliberate completion.
     // Keep the completion case separate from the delayed-proof negative.
     await label('完成導航');
@@ -1275,7 +1307,9 @@ class FypNavigationRole {
       () => find.byType(MallGuidancePage).evaluate().isEmpty,
       reason: 'Actual completion',
     );
-    await checkpoint('D01-finished');
+    await checkpoint(
+      autoHandoffEntered ? 'D01-finished' : 'indoor-only-finished',
+    );
     expect(recording.host.cloud, isEmpty);
   }
 
@@ -1328,11 +1362,11 @@ class FypNavigationRole {
     await replayHeld('D09-old-fork-withdraws-straight');
     expect(steps, before);
     await observe(oldFork);
-    // At most a rechecked turn, never the old passage's straight instruction.
-    final cue = instruction(indoor: true);
-    expect(pendingStop(cue) || cue.contains('右轉'), isTrue);
+    // Two old-fork images still do not establish the true current incoming
+    // path. Do not grant a new right turn just because a geometrically old
+    // feature matches twice. Remain stopped until an explicit lawful anchor.
     expect(steps, before);
-    await checkpoint('D09-new-stationary-old-fork-proof');
+    await replayHeld('D09-second-old-fork-image-still-holds');
   }
 
   Future<void> skippedAnchorCounterexample() async {
@@ -1347,7 +1381,7 @@ class FypNavigationRole {
     await observe(skipped);
     expect(steps, before);
     expect(find.text('完成導航'), findsNothing);
-    await checkpoint('D10-stationary-recheck-not-skipped-turn');
+    await noDirection('D10-stationary-recheck-not-skipped-turn', indoor: true);
   }
 
   Future<void> occlusionAndWrongFloor() async {
@@ -1371,6 +1405,13 @@ class FypNavigationRole {
           'D11 adequate current stationarity must recover or expose a blocker',
     );
     await checkpoint('D11-recovered-without-new-steps');
+  }
+
+  Future<void> wrongFloorCounterexample() async {
+    await enterThroughRecordedStart();
+    await walkSegment(0);
+    final anchor = path.walkingSegments[0].endViewId;
+    final before = steps;
     // Use actual wall time, not a fabricated fresh sample or extended TTL.
     await t.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 2050)),
