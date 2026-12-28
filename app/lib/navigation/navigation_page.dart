@@ -1489,7 +1489,7 @@ class _NavigationPageState extends State<NavigationPage>
             ? _statusMessage(view)
             : guiding && _nav.nextInstruction() == text
             ? _nav.describeTransition(
-                _nav.nextInstruction(language: lang),
+                _nav.nextInstruction(language: lang, automatic: true),
                 lang,
               )
             : guiding && _nav.progress?.turnPrompt == text
@@ -2970,6 +2970,7 @@ class _NavigationPageState extends State<NavigationPage>
     );
   }
 
+  ({LocationFix fix, String words})? _positionReadout;
   Future<void> _position() async {
     final generation = _outputGeneration;
     final text = await _nav.currentPosition(language: widget.settings.language);
@@ -2978,6 +2979,9 @@ class _NavigationPageState extends State<NavigationPage>
       final disclosedFix = _nav.fix;
       final wasVerified = _nav.hasDirection;
       final reportsUsableFix = _nav.hasCurrentPosition;
+      if (reportsUsableFix && disclosedFix != null) {
+        setState(() => _positionReadout = (fix: disclosedFix, words: text));
+      }
       // The status can describe an unverified fix, but an old position or
       // remaining distance must not leave a delayed speech queue.
       await _say(
@@ -3317,6 +3321,24 @@ class _NavigationPageState extends State<NavigationPage>
             ),
           ],
           if (location.data?.isNotEmpty == true) location,
+          if (nav.progress case final progress? when guiding)
+            Text(
+              _text(
+                '路線剩餘約 ${progress.remaining.round()} 米。',
+                'About ${progress.remaining.round()} metres remaining.',
+              ),
+              key: const ValueKey('outdoor-current-remaining'),
+              textAlign: TextAlign.center,
+            ),
+          if (_positionReadout case final readout?
+              when guiding &&
+                  nav.hasCurrentPosition &&
+                  identical(readout.fix, nav.fix))
+            Text(
+              readout.words,
+              key: const ValueKey('outdoor-current-address'),
+              textAlign: TextAlign.center,
+            ),
           if (_linkNotice != null)
             Semantics(liveRegion: true, child: Text(_linkNotice!)),
           if (_familiarAvailable &&
@@ -3625,7 +3647,21 @@ class _NavigationPageState extends State<NavigationPage>
             Navigator.pop(sheetContext);
             unawaited(_readDuringTrip());
           }),
-          _button('目前位置', _nav.busy ? null : _position),
+          if (_nav.destination?.address case final address?
+              when address.trim().isNotEmpty)
+            Text(
+              _text('目的地地址：$address', 'Destination address: $address'),
+              key: const ValueKey('outdoor-destination-address'),
+            ),
+          _button(
+            '目前位置',
+            _nav.busy
+                ? null
+                : () {
+                    Navigator.pop(sheetContext);
+                    unawaited(_position());
+                  },
+          ),
           _button('關閉', () => Navigator.of(sheetContext).pop()),
         ],
       ),

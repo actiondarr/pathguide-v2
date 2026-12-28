@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:pathguide/navigation/navigation_models.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/l10n/app_language.dart';
@@ -41,6 +44,16 @@ void requireVisibleCue(WidgetTester t, String cue) {
   }
 }
 
+class _DetailLocation extends TestLocation {
+  int addressReads = 0;
+  Completer<String?>? gate;
+  @override
+  Future<String?> address(Coordinate coordinate) async {
+    addressReads++;
+    return gate?.future ?? '九龍測試大廈';
+  }
+}
+
 void main() {
   for (final config in [
     (english: true, compact: false),
@@ -63,7 +76,7 @@ void main() {
         final tag = config.english
             ? (config.compact ? 'en-2x' : 'en')
             : 'zh-2x';
-        final loc = TestLocation(), speaker = RecordingSpeaker();
+        final loc = _DetailLocation(), speaker = RecordingSpeaker();
         final store = TestStore()..writes = 1;
         final snapshot = await store.save(
           'fixture',
@@ -145,6 +158,12 @@ void main() {
           loc.events.add(fix(seconds, 8, 0, course: 90, courseAccuracy: 4));
           await t.pumpAndSettle();
           expect(speaker.spoken.last, contains(recognition));
+          final total = label('已錄路線剩餘約', 'of the recorded route remaining');
+          expect(
+            speaker.spoken.last,
+            isNot(contains(total)),
+            reason: 'Automatic output should give the current guidance, not trip statistics.',
+          );
           final instruction = cue();
           expect(instruction, contains(recognition));
           await captureG15(t, 'g74-familiar-ax-$tag-moving');
@@ -154,6 +173,69 @@ void main() {
           await t.tap(find.bySemanticsLabel(next));
           await t.pumpAndSettle();
           expect(speaker.spoken.last, contains(instruction));
+          expect(speaker.spoken.last, contains(total));
+          expect(loc.addressReads, 0, reason: 'No automatic address request.');
+          expect(
+            find.byKey(const ValueKey('familiar-current-remaining')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('familiar-location-accuracy')),
+            findsOneWidget,
+          );
+          Future<void> requestPosition() async {
+            await t.tap(find.byTooltip(label('更多操作', 'More actions')));
+            await t.pumpAndSettle();
+            final button = find.text(label('目前位置', 'Current location'));
+            final sheetScroll = find
+                .descendant(
+                  of: find.byType(BottomSheet),
+                  matching: find.byType(Scrollable),
+                )
+                .first;
+            if (button.evaluate().isEmpty) {
+              await t.scrollUntilVisible(button, 110, scrollable: sheetScroll);
+            }
+            await Scrollable.ensureVisible(t.element(button), alignment: .15);
+            await t.pumpAndSettle();
+            expect(button.hitTestable(), findsOneWidget);
+            await t.tap(button);
+            await t.pumpAndSettle();
+          }
+
+          await requestPosition();
+          expect(loc.addressReads, 1);
+          expect(speaker.spoken.last, contains('九龍測試大廈'));
+          expect(
+            speaker.spoken.last,
+            contains(label('定位誤差約', 'Location accuracy')),
+          );
+          expect(
+            speaker.spoken.last,
+            contains(label('路線剩餘約', 'metres remaining')),
+          );
+          expect(
+            find.byKey(const ValueKey('familiar-current-address')),
+            findsOneWidget,
+          );
+          loc.gate = Completer<String?>();
+          await requestPosition();
+          expect(loc.addressReads, 2);
+          // A newer measured fix must invalidate the old address receipt.
+          seconds = 41;
+          loc.events.add(fix(seconds, 12, 0, course: 90, courseAccuracy: 4));
+          await t.pumpAndSettle();
+          loc.gate!.complete('過期測試地址');
+          await t.pumpAndSettle();
+          expect(speaker.spoken.where((w) => w.contains('過期測試地址')), isEmpty);
+          expect(
+            find.byKey(const ValueKey('familiar-current-address')),
+            findsNothing,
+          );
+          expect(
+            speaker.spoken.last,
+            contains(label('定位已變更', 'Location changed')),
+          );
           // Actual help entry, not just a finder: no contact call, no resume
           // automatically when the dialog is closed.
           await t.tap(helpButton);

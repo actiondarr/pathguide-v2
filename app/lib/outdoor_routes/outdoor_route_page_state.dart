@@ -59,6 +59,32 @@ abstract class OutdoorRoutePageState<T extends OutdoorRoutePage>
   bool _closing = false;
   DateTime? _captureStartedAt;
   int _locationEpoch = 0;
+  // Read-only detail receipt, never used to grant route or walking authority.
+  LocationFix? _positionInfoFix;
+  LocationFix? get positionInfoFix {
+    final fix = _positionInfoFix;
+    return mounted &&
+            foreground &&
+            _wantLocation &&
+            _nativeStarted &&
+            fix != null &&
+            usableOutdoorFix(fix, now, wallTime)
+        ? fix
+        : null;
+  }
+
+  Future<String?> positionInfoAddress(LocationFix fix) async {
+    if (!identical(fix, positionInfoFix)) return null;
+    try {
+      return await _location
+          .address(fix.coordinate)
+          .timeout(const Duration(seconds: 5), onTimeout: () => null);
+    } catch (_) {
+      // Geocoding is optional, and only occurs after a user asks for it.
+      return null;
+    }
+  }
+
   late final Timer _heartbeat;
   Future<void> _locationQueue = Future.value();
   StreamSubscription<LocationFix>? _updates;
@@ -101,6 +127,7 @@ abstract class OutdoorRoutePageState<T extends OutdoorRoutePage>
     if (!restart && enabled == _wantLocation) return _locationQueue;
     _wantLocation = enabled;
     final ticket = ++_locationEpoch;
+    _positionInfoFix = null;
     bool current() =>
         mounted &&
         foreground &&
@@ -147,12 +174,21 @@ abstract class OutdoorRoutePageState<T extends OutdoorRoutePage>
         started != null &&
         sample != null &&
         !sample.isBefore(started.subtract(const Duration(milliseconds: 1)))) {
+      final previous = _positionInfoFix;
+      if (!usableOutdoorFix(fix, now, wallTime)) {
+        _positionInfoFix = null;
+      } else if (previous == null ||
+          (sample.isAfter(previous.sampledAt!) &&
+              fix.receivedAt > previous.receivedAt)) {
+        _positionInfoFix = fix;
+      }
       onFix(fix);
     }
   }
 
   void _locationFailed(Object error) {
     if (!mounted || !foreground || _captureStartedAt == null) return;
+    _positionInfoFix = null;
     final code = switch (error) {
       NavigationFailure() => error.code,
       PlatformException() => error.code,

@@ -2015,7 +2015,10 @@ class NavigationController extends ChangeNotifier {
             f.coordinate.distanceTo(entrance) <= rules.linkedEntranceRadius,
       );
 
-  String nextInstruction({AppLanguage language = AppLanguage.chinese}) {
+  String nextInstruction({
+    AppLanguage language = AppLanguage.chinese,
+    bool automatic = false,
+  }) {
     if (isNearDestination) {
       return appText('已接近目的地，請確認入口。確認入口後可結束導航。', language);
     }
@@ -2025,6 +2028,9 @@ class NavigationController extends ChangeNotifier {
     }
     final p = progress!;
     if (p.turnPromptFor(language) case final turn?) return turn;
+    // Automatic speech gives the current verified guidance. Detailed trip
+    // statistics are available from the screen or a deliberate request.
+    if (automatic) return p.guidanceFor(language);
     return navigationNextText(
       p.guidanceFor(language),
       p.nextDistance.round(),
@@ -2062,7 +2068,7 @@ class NavigationController extends ChangeNotifier {
     return navigationPositionText(
       address: address,
       accuracy: current.accuracy.round(),
-      remaining: progress == null || !hasDirection || !detailedGuidance
+      remaining: progress == null || !hasDirection
           ? null
           : progress!.remaining.round(),
       language: language,

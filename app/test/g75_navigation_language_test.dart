@@ -22,6 +22,13 @@ final _epoch = DateTime.utc(2030);
 class _RouteService extends gps.Services {
   _RouteService(this.path);
   final WalkingRoute path;
+  int addressReads = 0;
+  @override
+  Future<String?> address(Coordinate coordinate) async {
+    addressReads++;
+    return '九龍測試大廈';
+  }
+
   @override
   Future<WalkingRoute> calculate(Coordinate origin, Place destination) async {
     calculations++;
@@ -395,6 +402,21 @@ void main() {
               for (var i = 1; i <= 51; i++) {
                 await h.walk(i.toDouble(), 0, heading: 90);
               }
+              final confirmed = english
+                  ? 'Walking direction confirmed.'
+                  : '已確認行走方向。';
+              final firstDirection = outputs.singleWhere(
+                (word) => word.contains(confirmed),
+              );
+              expect(
+                firstDirection,
+                isNot(contains(english ? 'metres remaining' : '路線剩餘')),
+              );
+              expect(
+                firstDirection,
+                contains(english ? 'Continue along 測試街' : '沿測試街前進'),
+              );
+
               await captureG15(
                 t,
                 'g75-map-turn-${english ? "en" : "zh"}-${large ? "320x2" : "430"}-${reader ? "ax" : "voice"}',
@@ -450,6 +472,43 @@ void main() {
                 outputs.where((x) => x.contains(expectedTurn)),
                 hasLength(2),
               );
+              expect(h.service.addressReads, 0);
+              expect(
+                find.byKey(const ValueKey('outdoor-current-remaining')),
+                findsOneWidget,
+              );
+              await t.tap(find.byTooltip(english ? 'More actions' : '更多操作'));
+              await t.pumpAndSettle();
+              final query = find.text(english ? 'Current location' : '目前位置');
+              final scroll = find
+                  .descendant(
+                    of: find.byType(BottomSheet),
+                    matching: find.byType(Scrollable),
+                  )
+                  .first;
+              if (query.evaluate().isEmpty) {
+                await t.scrollUntilVisible(query, 110, scrollable: scroll);
+              }
+              await Scrollable.ensureVisible(t.element(query), alignment: .15);
+              await t.pumpAndSettle();
+              expect(query.hitTestable(), findsOneWidget);
+              await t.tap(query);
+              await t.pumpAndSettle();
+              expect(h.service.addressReads, 1);
+              expect(outputs.last, contains('九龍測試大廈'));
+              expect(
+                outputs.last,
+                contains(english ? 'Location accuracy' : '定位誤差'),
+              );
+              expect(
+                outputs.last,
+                contains(english ? 'metres remaining' : '路線剩餘'),
+              );
+              expect(
+                find.byKey(const ValueKey('outdoor-current-address')),
+                findsOneWidget,
+              );
+
               // Stale positioning revokes the same translated cue. No special
               // language can keep or recreate a maneuver after proof expires.
               h.service.now += const Duration(seconds: 11);
@@ -457,6 +516,14 @@ void main() {
               await t.pumpAndSettle();
               expect(h.nav.hasDirection, isFalse);
               expect(h.card, isNot(contains(expectedTurn)));
+              expect(
+                find.byKey(const ValueKey('outdoor-current-address')),
+                findsNothing,
+              );
+              expect(
+                find.byKey(const ValueKey('outdoor-current-remaining')),
+                findsNothing,
+              );
             } finally {
               sem.dispose();
               await h.close();

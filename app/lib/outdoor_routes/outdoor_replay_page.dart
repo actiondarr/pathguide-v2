@@ -16,6 +16,7 @@ import 'package:flutter/services.dart';
 import '../feedback/feedback_page.dart';
 import '../feedback/feedback_trace.dart';
 import '../l10n/app_language.dart';
+import '../l10n/navigation_text.dart';
 import '../scene/live_scene_controller.dart';
 import '../scene/live_scene_signal.dart';
 import '../scene/scene_backend.dart';
@@ -1219,6 +1220,69 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
     return '$message ${tr('已錄路線剩餘約 ${outdoorDistanceLabel(replay.remaining, false)}。', 'About ${outdoorDistanceLabel(replay.remaining, true)} of the recorded route remaining.')}';
   }
 
+  ({LocationFix fix, String address})? _positionAddress;
+  Future<void> _readCurrentPosition() async {
+    final replay = _replay;
+    final language = settings.language;
+    bool active() =>
+        mounted &&
+        _active &&
+        !_sceneBorrowing &&
+        identical(replay, _replay) &&
+        settings.language == language;
+    if (!active() || replay == null) return;
+    final fix = positionInfoFix;
+    if (fix == null) {
+      await say(
+        tr(
+          '定位暫時不足，無法確認目前位置。',
+          'Location is not reliable enough to confirm your current position.',
+        ),
+        priority: NavigationSpeechPriority.request,
+        isCurrent: () => active() && positionInfoFix == null,
+      );
+      return;
+    }
+    final address = await positionInfoAddress(fix);
+    if (!active()) return;
+    if (!identical(fix, positionInfoFix)) {
+      await say(
+        tr(
+          '定位已變更，請重新查詢目前位置。',
+          'Location changed. Request your current position again.',
+        ),
+        priority: NavigationSpeechPriority.request,
+        isCurrent: () => active() && !identical(fix, positionInfoFix),
+      );
+      return;
+    }
+    final remaining =
+        replay.state == OutdoorReplayState.following &&
+            replay.hasDirectionAt(now)
+        ? replay.remaining.round()
+        : null;
+    if (address != null && address.trim().isNotEmpty) {
+      setState(() => _positionAddress = (fix: fix, address: address));
+    }
+    bool current() =>
+        active() &&
+        identical(fix, positionInfoFix) &&
+        (remaining == null ||
+            (replay.state == OutdoorReplayState.following &&
+                replay.hasDirectionAt(now) &&
+                replay.remaining.round() == remaining));
+    await say(
+      navigationPositionText(
+        address: address,
+        accuracy: fix.accuracy.round(),
+        remaining: remaining,
+        language: language,
+      ),
+      priority: NavigationSpeechPriority.request,
+      isCurrent: current,
+    );
+  }
+
   void _repeat() {
     final replay = _replay!;
     const request = NavigationSpeechPriority.request;
@@ -1691,11 +1755,8 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
             'Nearby landmarks, ${currentlyNearby.map(_markName).join(', ')}. ${_crossingAdvisory(currentlyNearby)}',
           ),
       ].join(' ');
-      return text.isEmpty
-          ? null
-          : describeState
-          ? _withReplayDetail(text)
-          : text;
+      // Statistics belong to deliberate repeat/details, not automatic cues.
+      return text.isEmpty ? null : text;
     }
 
     final message = latest();
@@ -2356,6 +2417,30 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
             )
           else
             card,
+          if (!_sceneBorrowing &&
+              state == OutdoorReplayState.following &&
+              replay.hasDirectionAt(now))
+            Text(
+              tr(
+                '已錄路線剩餘約 ${outdoorDistanceLabel(replay.remaining, false)}。',
+                'About ${outdoorDistanceLabel(replay.remaining, true)} of the recorded route remaining.',
+              ),
+              key: const ValueKey('familiar-current-remaining'),
+              textAlign: TextAlign.center,
+            ),
+          if (positionInfoFix case final info? when !_sceneBorrowing)
+            Text(
+              navigationAccuracyText(info.accuracy.round(), settings.language),
+              key: const ValueKey('familiar-location-accuracy'),
+              textAlign: TextAlign.center,
+            ),
+          if (_positionAddress case final value?
+              when !_sceneBorrowing && identical(value.fix, positionInfoFix))
+            Text(
+              tr('目前地址：${value.address}', 'Current address: ${value.address}'),
+              key: const ValueKey('familiar-current-address'),
+              textAlign: TextAlign.center,
+            ),
           if (_coveredActive && _coveredCamera?.running == true && !_recognize)
             Text(
               tr(
@@ -2529,6 +2614,15 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
               ),
             ),
           NavigationDetailControl(settings: settings),
+          OutlinedButton(
+            onPressed: _active && !_sceneBorrowing
+                ? () {
+                    Navigator.pop(sheetContext);
+                    unawaited(_readCurrentPosition());
+                  }
+                : null,
+            child: Text(tr('目前位置', 'Current location')),
+          ),
           PromptSettingsButton(settings: settings),
           if (_showStartNotes) _startClues(),
           if (settings.feedbackEnabled) CaptureFeedbackButton(trace: _feedback),
