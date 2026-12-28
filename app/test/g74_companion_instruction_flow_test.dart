@@ -105,9 +105,15 @@ void main() {
             await h.wait(find.textContaining(h.l('已暫存 2 張', '2 photos held')));
             await visibleInstruction(
               '保持手機向前',
-              'Keep the phone facing forward',
+              large ? 'Phone forward.' : 'Keep the phone facing forward',
               '03-walking',
             );
+            if (large) {
+              expect(
+                label('保持手機向前。', 'Keep the phone facing forward.'),
+                findsOneWidget,
+              );
+            }
             final landmark = label('已到分叉或固定地標', 'At the junction or landmark');
             final shop = label('已到店門', 'At the shop entrance');
             final manual = label(

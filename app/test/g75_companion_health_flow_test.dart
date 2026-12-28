@@ -195,9 +195,18 @@ void main() {
             expect(t.widget<FilledButton>(liftButton).onPressed, isNotNull);
             if (g15CaptureFolder.isNotEmpty) {
               final instruction = find.textContaining(
-                h.l('保持手機向前', 'Keep the phone facing forward'),
+                h.l(
+                  '保持手機向前',
+                  large ? 'Phone forward.' : 'Keep the phone facing forward',
+                ),
               );
               expect(instruction.hitTestable(), findsOneWidget);
+              expect(
+                find.bySemanticsLabel(
+                  h.l('保持手機向前。', 'Keep the phone facing forward.'),
+                ),
+                findsOneWidget,
+              );
               expect(
                 t.getRect(instruction).bottom,
                 lessThanOrEqualTo(

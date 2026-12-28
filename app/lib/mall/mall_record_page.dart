@@ -1362,9 +1362,9 @@ class _MallRecordPageState extends State<MallRecordPage>
             style: compact
                 ? FilledButton.styleFrom(
                     minimumSize: const Size(48, 48),
-                    padding: const EdgeInsets.symmetric(
+                    padding: EdgeInsets.symmetric(
                       horizontal: 8,
-                      vertical: 6,
+                      vertical: _guidedMode && _collecting ? 4 : 6,
                     ),
                   )
                 : null,
@@ -1375,9 +1375,9 @@ class _MallRecordPageState extends State<MallRecordPage>
             style: compact
                 ? OutlinedButton.styleFrom(
                     minimumSize: const Size(48, 48),
-                    padding: const EdgeInsets.symmetric(
+                    padding: EdgeInsets.symmetric(
                       horizontal: 8,
-                      vertical: 6,
+                      vertical: _guidedMode && _collecting ? 4 : 6,
                     ),
                   )
                 : null,
@@ -2698,10 +2698,26 @@ class _MallRecordPageState extends State<MallRecordPage>
     await choice();
   }
 
-  Widget _nextStep(String zh, String en) => Semantics(
-    liveRegion: true,
-    child: Text(t(zh, en), style: Theme.of(context).textTheme.titleMedium),
-  );
+  Widget _nextStep(String zh, String en, {String? narrowEnglish}) {
+    final label = t(zh, en);
+    final narrowLarge =
+        MediaQuery.sizeOf(context).width < 360 &&
+        MediaQuery.textScalerOf(context).scale(16) > 22;
+    final visible =
+        narrowLarge &&
+            settings.language == AppLanguage.english &&
+            narrowEnglish != null
+        ? narrowEnglish
+        : label;
+    return Semantics(
+      liveRegion: true,
+      child: Text(
+        visible,
+        semanticsLabel: visible != label ? label : null,
+        style: Theme.of(context).textTheme.titleMedium,
+      ),
+    );
+  }
 
   Future<void> _beginDirection(MallDirection direction, {String? from}) async {
     if (_pendingLift != null || _returnActive || _busy) return;
@@ -3011,7 +3027,11 @@ class _MallRecordPageState extends State<MallRecordPage>
             Text(_destinationPhotoHint),
           ] else ...[
             if (_guidedMode && _collecting) ...[
-              _nextStep('保持手機向前。', 'Keep the phone facing forward.'),
+              _nextStep(
+                '保持手機向前。',
+                'Keep the phone facing forward.',
+                narrowEnglish: 'Phone forward.',
+              ),
               Text(
                 t(
                   '已選擇${mallDirection(settings, direction)}。請先面向下一段通道；沿路相片只係候選，仍要核對終點。',
@@ -3634,10 +3654,12 @@ class _MallRecordPageState extends State<MallRecordPage>
     List<Widget> actions, {
     required bool showStatus,
   }) {
-    // Reserve the live preview plus room for independently scrollable
-    // details. Candidate shortcuts can scroll without hiding the camera.
+    // Reserve at least 64 px for the live preview and 72 px for the
+    // independently scrollable details. Do not reserve extra space while
+    // walking: the three arrival choices and two photo controls must fit
+    // before less frequently used actions in the secondary scroll area.
     final reserve = showStatus && _camera.running && body.maxHeight >= 420
-        ? (_guidedMode && _compactActions && _collecting ? 184.0 : 136.0)
+        ? 136.0
         : body.maxHeight >= 240
         ? 48.0
         : 0.0;

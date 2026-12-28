@@ -1,14 +1,23 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/mall/mall_record_page.dart';
 
 import 'support/g15_capture.dart';
 import 'support/g60_guided_fixture.dart';
+import 'support/g75_guided_control_bounds.dart';
 
 void main() {
-  for (final english in [false, true]) {
+  for (final (english, realLayout) in [
+    (false, false),
+    (true, false),
+    (false, true),
+    (true, true),
+  ]) {
+    final extra = realLayout ? ' real font and AX' : '';
     testWidgets(
-      'P3 guided live status and door choices stay fixed at 320x568 2x with long floor ($english)',
+      'P3 guided live status and door choices stay fixed at 320x568 2x with long floor ($english)$extra',
       (t) async {
         final h = G60GuidedHost(
           t,
@@ -20,7 +29,7 @@ void main() {
         // Give the companion's typed setup/dialogs normal-size viewport while
         // retaining the exact 2x text. Test the actual recording dock at 320x568.
         try {
-          await h.showManagement();
+          await h.showManagement(measureRealLayout: realLayout);
           t.view.physicalSize = const Size(430, 932);
           await t.pumpAndSettle();
           await h.press(h.l('開始智能錄路', 'Start guided recording'));
@@ -70,6 +79,42 @@ void main() {
             );
             expect(stop.hitTestable(), findsOneWidget);
             expect(manual.hitTestable(), findsOneWidget);
+            if (realLayout) {
+              final note = find.text(h.l('保持手機向前。', 'Phone forward.'));
+              expect(note.hitTestable(), findsOneWidget);
+              expect(
+                find.bySemanticsLabel(
+                  h.l('保持手機向前。', 'Keep the phone facing forward.'),
+                ),
+                findsOneWidget,
+              );
+              expect(
+                t.getRect(note).top,
+                greaterThanOrEqualTo(t.getRect(preview).bottom),
+              );
+              expect(
+                t.getRect(note).bottom,
+                lessThanOrEqualTo(
+                  t
+                      .getRect(
+                        find.byKey(const ValueKey('mall-record-action-dock')),
+                      )
+                      .top,
+                ),
+              );
+              debugPrint(
+                'G75_FIXED_WALKING_INSTRUCTION ${h.l('保持手機向前。', 'Phone forward.')} rect=${t.getRect(note)}',
+              );
+              for (final (zh, en) in [
+                ('已到分叉或固定地標', 'At the junction or landmark'),
+                ('已到店門', 'At the shop entrance'),
+                ('已到升降機', 'At the lift waiting point'),
+                ('停止取景，揀沿路相片', 'Stop capture and choose route photos'),
+                ('拍攝到達前嘅畫面', 'Photograph the view before arrival'),
+              ]) {
+                expectFullyVisibleGuidedControl(t, h.l(zh, en));
+              }
+            }
             Finder buttonFor(Finder label) => find.ancestor(
               of: label,
               matching: find.byWidgetPredicate(
@@ -85,10 +130,21 @@ void main() {
             expect(t.takeException(), isNull);
             await captureG15(
               t,
-              'g60-p3-guided-compact-count-${english ? 'en' : 'zh'}',
+              'g60-p3-guided-compact-count-${english ? 'en' : 'zh'}${realLayout ? '-actual' : ''}',
             );
             h.alternate = false;
-            await t.tap(manual);
+            if (realLayout) {
+              final action = find.semantics.byPredicate((n) {
+                final d = n.getSemanticsData();
+                return d.label ==
+                        h.l('拍攝到達前嘅畫面', 'Photograph the view before arrival') &&
+                    d.hasAction(ui.SemanticsAction.tap);
+              });
+              expect(action, findsOneWidget);
+              t.semantics.performAction(action, ui.SemanticsAction.tap);
+            } else {
+              await t.tap(manual);
+            }
             await t.pump(const Duration(milliseconds: 350));
             final door = find.bySemanticsLabel(
               h.l('拍攝目的地店門', 'Capture destination entrance'),
@@ -130,7 +186,7 @@ void main() {
             expect(t.takeException(), isNull);
             await captureG15(
               t,
-              'g60-p3-guided-compact-door-${english ? 'en' : 'zh'}',
+              'g60-p3-guided-compact-door-${english ? 'en' : 'zh'}${realLayout ? '-actual' : ''}',
             );
             await h.expectNoPublished();
           } finally {

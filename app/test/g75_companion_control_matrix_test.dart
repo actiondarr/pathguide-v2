@@ -13,6 +13,7 @@ import 'g60_p4_companion_journey_test.dart' show Journey;
 import 'g60_p3_guided_extension_test.dart' show disk;
 import 'support/g15_capture.dart';
 import 'support/g60_guided_fixture.dart';
+import 'support/g75_guided_control_bounds.dart';
 
 /// Use the production Flutter semantics action for every button in the reader
 /// configuration. There is no pointer fallback if an accessibility tap is
@@ -218,7 +219,45 @@ void main() {
               await h.wait(
                 find.textContaining(h.l('已暫存 2 張', '2 photos held')),
               );
-              await visible('保持手機向前', 'Keep the phone facing forward');
+              // Assert the fixed controls in their initial position, before
+              // the generic test helper scrolls any action into view.
+              if (size.width == 320) {
+                for (final (zh, en) in [
+                  ('已到分叉或固定地標', 'At the junction or landmark'),
+                  ('已到店門', 'At the shop entrance'),
+                  ('已到升降機', 'At the lift waiting point'),
+                  ('停止取景，揀沿路相片', 'Stop capture and choose route photos'),
+                  ('拍攝到達前嘅畫面', 'Photograph the view before arrival'),
+                ]) {
+                  expectFullyVisibleGuidedControl(t, h.l(zh, en));
+                }
+              }
+              final shortInstruction = size.width < 360 && scale > 1;
+              await visible(
+                '保持手機向前',
+                shortInstruction
+                    ? 'Phone forward.'
+                    : 'Keep the phone facing forward',
+              );
+              if (shortInstruction) {
+                final note = find.text(h.l('保持手機向前。', 'Phone forward.'));
+                expect(
+                  find.bySemanticsLabel(
+                    h.l('保持手機向前。', 'Keep the phone facing forward.'),
+                  ),
+                  findsOneWidget,
+                );
+                expect(
+                  t.getRect(note).bottom,
+                  lessThanOrEqualTo(
+                    t
+                        .getRect(
+                          find.byKey(const ValueKey('mall-record-action-dock')),
+                        )
+                        .top,
+                  ),
+                );
+              }
               for (final control in [
                 ('已到分叉或固定地標', 'At the junction or landmark'),
                 ('已到店門', 'At the shop entrance'),

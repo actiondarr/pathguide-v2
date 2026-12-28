@@ -124,8 +124,11 @@ class G60GuidedHost {
     journal = result.$2;
   }
 
-  Future<void> showManagement() async {
-    final theme = await g15CaptureTheme(t);
+  Future<void> showManagement({bool measureRealLayout = false}) async {
+    final theme = await g15CaptureTheme(
+      t,
+      measureRealLayout: measureRealLayout,
+    );
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = (compact || smallNormal)
         ? const Size(320, 568)
