@@ -31,7 +31,20 @@ class _Clock extends MallCamera {
 
 class _Cloud extends MallShareCloud {
   final signals = StreamController<MallSnapshotAccess>.broadcast(sync: true);
+  final accounts = StreamController<String?>.broadcast(sync: true);
   String? user = 'recipient';
+  @override
+  Stream<String?> get accountChanges => accounts.stream;
+  void switchTo(String? uid) {
+    user = uid;
+    accounts.add(uid);
+  }
+
+  void roundTrip() {
+    switchTo('another-reader');
+    switchTo('recipient');
+  }
+
   int checks = 0;
   Completer<MallSnapshotAccess>? hold;
   @override
@@ -59,9 +72,10 @@ class _Cloud extends MallShareCloud {
 }
 
 class _Trip {
-  _Trip(this.t, {bool hasReturn = false})
+  _Trip(this.t, {bool hasReturn = false, this.shared = true})
     : fork = hasReturn ? ReturnFixture().fork : MallFork();
   final WidgetTester t;
+  final bool shared;
   final cloud = _Cloud();
   late final _Clock clock;
   final MallFork fork;
@@ -78,18 +92,27 @@ class _Trip {
   final grid = File('test/fixtures/route_camera/synthetic-detail-grid.jpg')
       .readAsBytesSync();
 
-  Future<void> open({bool defer = false, bool reader = true}) async {
+  Future<void> open({
+    bool defer = false,
+    bool reader = true,
+    bool invalidateParent = false,
+  }) async {
     await settings.setNavigationRecognition(false);
     addTearDown(settings.dispose);
     addTearDown(cloud.signals.close);
+    addTearDown(cloud.accounts.close);
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     final (dir, repo, saved) = (await t.runAsync(() async {
       final root = await Directory.systemTemp.createTemp('g75-lease-clock-');
       final publisher = await MallStore.open(
         root: Directory('${root.path}/publisher'),
         vault: TestVault(),
+        shareCloud: cloud,
       );
       await publisher.saveRecording(fork.recording);
+      if (!shared) {
+        return (root, publisher, await publisher.readCurrent(fork.map.id));
+      }
       final receiver = await MallStore.open(
         root: Directory('${root.path}/reader'),
         vault: TestVault(),
@@ -184,6 +207,15 @@ class _Trip {
     });
     setReader(reader);
     before = cloud.checks;
+    MallCloudAccountScope? parent;
+    if (invalidateParent) {
+      parent = store.cloudAccountScope();
+      addTearDown(parent.dispose);
+      expect(parent.valid, isTrue);
+      // Parent witnessed the transition before the new route's initState.
+      cloud.roundTrip();
+      expect(parent.valid, isFalse);
+    }
     if (defer) cloud.hold = Completer<MallSnapshotAccess>();
     await t.pumpWidget(
       MaterialApp(
@@ -191,6 +223,7 @@ class _Trip {
           settings: settings,
           store: store,
           saved: copy,
+          parentAccountScope: parent,
           startId: fork.start.id,
           shopId: fork.bookShop.id,
           recognize: false,
@@ -200,11 +233,17 @@ class _Trip {
         ),
       ),
     );
-    await waitForRealIo(
-      t,
-      () => cloud.checks == before + 1 && cloud.signals.hasListener,
-      description: 'both grant checks started',
-    );
+    if (invalidateParent) {
+      await drain();
+      return;
+    }
+    if (shared) {
+      await waitForRealIo(
+        t,
+        () => cloud.checks == before + 1 && cloud.signals.hasListener,
+        description: 'both grant checks started',
+      );
+    }
     if (!defer) await started();
   }
 
@@ -305,6 +344,182 @@ class _Trip {
 }
 
 void main() {
+  testWidgets(
+    'G75 trip account inherited revoked picker scope blocks new route before camera',
+    (t) async {
+      final h = _Trip(t);
+      await h.open(invalidateParent: true);
+      try {
+        expect(h.stoppedMessage, isTrue);
+        expect(h.clock.running, isFalse);
+        expect(h.cloud.checks, h.before);
+        expect(h.native.calls, isNot(contains('start')));
+        expect(find.textContaining('書店'), findsNothing);
+      } finally {
+        await h.close();
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
+    'G75 trip account A-B-A invalidates already-open destination list',
+    (t) async {
+      final h = _Trip(t);
+      await h.open();
+      try {
+        await h.nearEndTurn(startAt: 10000);
+        await h.openDestinationChooser();
+        expect(find.text('眼鏡舖 · 地下'), findsOneWidget);
+        h.cloud.roundTrip();
+        await h.drain();
+        expect(h.stoppedMessage, isTrue);
+        expect(find.text('眼鏡舖 · 地下'), findsNothing);
+        expect(h.clock.running, isFalse);
+        expect(h.finished, 0);
+      } finally {
+        await h.close();
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  for (final renewal in [false, true]) {
+    testWidgets(
+      'G75 trip account A-B-A rejects in-flight receipt immediately renewal=$renewal',
+      (t) async {
+        final h = _Trip(t);
+        await h.open(defer: !renewal);
+        try {
+          if (renewal) {
+            h.cloud.hold = Completer<MallSnapshotAccess>();
+            h.at(60000);
+            await t.pump(const Duration(seconds: 60));
+            await waitForRealIo(
+              t,
+              () => h.cloud.checks == h.before + 2,
+              description: 'renewal request held',
+            );
+          }
+          h.cloud.roundTrip();
+          await h.drain();
+          // No caller response has arrived. Stop must be independent of it.
+          expect(h.cloud.hold!.isCompleted, isFalse);
+          expect(h.stoppedMessage, isTrue);
+          expect(h.clock.running, isFalse);
+          h.cloud.hold!.complete(MallSnapshotAccess.allowed);
+          await h.drain();
+          expect(h.stoppedMessage, isTrue);
+          expect(h.clock.running, isFalse);
+          expect(
+            h.native.calls.where((c) => c == 'start'),
+            hasLength(renewal ? 1 : 0),
+          );
+        } finally {
+          await h.close();
+        }
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
+  testWidgets(
+    'G75 trip account A-B-A while background cannot reuse source on resume',
+    (t) async {
+      final h = _Trip(t);
+      await h.open();
+      try {
+        await h.nearEndTurn(startAt: 10000);
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await t.pump();
+        final checks = h.cloud.checks;
+        expect(h.cloud.signals.hasListener, isFalse);
+        h.cloud.roundTrip();
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await h.drain();
+        expect(h.cloud.checks, checks);
+        expect(h.stoppedMessage, isTrue);
+        expect(h.clock.running, isFalse);
+        expect(find.textContaining('書店'), findsNothing);
+        expect(h.finished, 0);
+      } finally {
+        await h.close();
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  for (final screenReader in [false, true]) {
+    testWidgets(
+      'G75 trip account A-B-A blocks queued native turn reader=$screenReader',
+      (t) async {
+        final h = _Trip(t);
+        await h.open(reader: false);
+        try {
+          await h.nearEndTurn(startAt: 10000);
+          h.tts.clear();
+          h.ax.clear();
+          h.delayAudio = true;
+          await t.tap(find.byTooltip('重聽下一步'));
+          await waitForRealIo(
+            t,
+            () => h.delayed != null,
+            description: 'old turn awaiting audio',
+          );
+          if (screenReader) {
+            h.setReader(true);
+            await t.pump();
+          }
+          h.cloud.roundTrip();
+          h.delayed!.complete();
+          await h.drain();
+          expect(h.tts.where((s) => s.contains('喺呢度右轉')), isEmpty);
+          expect(h.ax.where((s) => s.contains('喺呢度右轉')), isEmpty);
+          expect(h.stoppedMessage, isTrue);
+        } finally {
+          await h.close();
+        }
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
+  testWidgets(
+    'G75 trip account local-only navigation remains valid through account A-B-A',
+    (t) async {
+      final h = _Trip(t, shared: false);
+      await h.open();
+      try {
+        await h.nearEndTurn(startAt: 10000);
+        await h.openDestinationChooser();
+        h.cloud.roundTrip();
+        await h.drain();
+        expect(find.text('眼鏡舖 · 地下'), findsOneWidget);
+        await tapLabel(t, '眼鏡舖 · 地下');
+        await waitFor(t, find.textContaining('正重新核對位置去 眼鏡舖'));
+        await h.frame(h.fork.corridor.endViewId, 6);
+        expect(
+          t
+              .widget<GuideRouteHeading>(find.byType(GuideRouteHeading))
+              .destination,
+          contains('書店'),
+        );
+        await h.frame(h.fork.corridor.endViewId, 6);
+        expect(
+          t
+              .widget<GuideRouteHeading>(find.byType(GuideRouteHeading))
+              .destination,
+          contains('眼鏡舖'),
+        );
+        expect(h.clock.running, isTrue);
+        expect(h.cloud.checks, 0);
+      } finally {
+        await h.close();
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
   testWidgets(
     'G75 healthy cloud grant permits actual destination change and verified fresh replan',
     (t) async {

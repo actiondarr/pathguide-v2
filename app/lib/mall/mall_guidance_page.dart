@@ -64,6 +64,7 @@ class MallGuidancePage extends StatefulWidget {
     this.arrivalCatalogGeneration,
     this.entranceProofCurrent,
     this.onMapInvalidatedExit,
+    this.parentAccountScope,
     this.onFinished,
   }) : assert((shopId == null) != (exitId == null)),
        assert(exitId == null || onExitVerified != null),
@@ -75,6 +76,9 @@ class MallGuidancePage extends StatefulWidget {
   final AppSettings settings;
   final MallStore store;
   final MallSavedMap saved;
+  // Keep the same account generation across a picker-to-guidance push. The
+  // caller owns this optional scope; local routes never depend on it.
+  final MallCloudAccountScope? parentAccountScope;
   final String startId;
   final String? shopId, exitId;
 
@@ -148,6 +152,16 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   bool _startAnnounced = false;
   int _shareCheckTicket = 0;
   bool _shareReady = false;
+  MallCloudAccountScope? _tripCloudAccount, _borrowedAccount;
+  bool get _shareAccountCurrent =>
+      _saved.shareOrigin?.isCloud != true ||
+      (_tripCloudAccount?.valid == true &&
+          _borrowedAccount?.valid != false &&
+          widget.store.sameCloudReader(_saved));
+  void _shareAccountChanged() {
+    if (!_shareAccountCurrent) _loseShare();
+  }
+
   String? _shareVerifiedUser, _shareCheckingUser;
   Duration? _shareVerifiedAt, _shareExpires;
   Duration? _shareCheckAt, _shareCheckExpires;
@@ -176,7 +190,10 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   }
 
   void _loseShare([MallSnapshotAccess reason = MallSnapshotAccess.unverified]) {
-    if (!mounted || _disposed || _invalidRoute || !_foreground) return;
+    if (!mounted || _disposed || _invalidRoute) return;
+    // Identity can change while the watch is deliberately paused in the
+    // background. Permanently invalidate this trip now; speech waits until
+    // the foreground again, and no restored UID can reopen an old snapshot.
     _shareStop = switch (reason) {
       MallSnapshotAccess.noAccess => t(
         '請停低。共享權限已失效，方向已停止。請聯絡分享者。',
@@ -215,13 +232,15 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   }
 
   bool get _shareAttemptCurrent =>
+      _shareAccountCurrent &&
       _shareCheckingUser != null &&
       _shareCheckingUser == widget.store.cloudUserId &&
       _inShareWindow(_shareCheckAt, _shareCheckExpires);
 
   bool get _shareSessionOK =>
       _saved.shareOrigin?.isCloud != true ||
-      (_shareReady &&
+      (_shareAccountCurrent &&
+          _shareReady &&
           _shareVerifiedUser != null &&
           _shareVerifiedUser == widget.store.cloudUserId &&
           _inShareWindow(_shareVerifiedAt, _shareExpires) &&
@@ -230,7 +249,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   bool get _shareNeedsStop =>
       _saved.shareOrigin?.isCloud == true &&
       !_invalidRoute &&
-      ((_shareReady && !_shareSessionOK) ||
+      (!_shareAccountCurrent ||
+          (_shareReady && !_shareSessionOK) ||
           (_shareCheckExpires != null && !_shareAttemptCurrent));
 
   // An ordinary pending first verification is not a failed session, but an
@@ -654,6 +674,14 @@ class _MallGuidancePageState extends State<MallGuidancePage>
     settings.addListener(_settingsChanged);
     _vision.addListener(_visionChanged);
     _camera.addListener(_cameraChanged);
+    if (_saved.shareOrigin?.isCloud == true) {
+      _tripCloudAccount = widget.store.cloudAccountScope()
+        ..addListener(_shareAccountChanged);
+      _borrowedAccount = widget.parentAccountScope;
+      if (_borrowedAccount?.valid == true) {
+        _borrowedAccount!.addListener(_shareAccountChanged);
+      }
+    }
     _timer = Timer.periodic(const Duration(milliseconds: 800), (_) => _poll());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_start());
@@ -667,7 +695,12 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         widget.saved.version != _saved.version ||
         widget.saved.revision != _saved.revision ||
         !mapEquals(widget.saved.catalogClosures, _saved.catalogClosures) ||
-        !identical(oldWidget.store, widget.store)) {
+        !identical(oldWidget.store, widget.store) ||
+        (_saved.shareOrigin?.isCloud == true &&
+            !identical(
+              oldWidget.parentAccountScope,
+              widget.parentAccountScope,
+            ))) {
       unawaited(_stopForChangedMap());
     }
   }
@@ -675,6 +708,8 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   @override
   void dispose() {
     _disposed = true;
+    _borrowedAccount?.removeListener(_shareAccountChanged);
+    _tripCloudAccount?.dispose();
     _cancelShareCheck();
     unawaited(_mapEvents.cancel());
     unawaited(_entryCatalogEvents?.cancel());
@@ -700,6 +735,10 @@ class _MallGuidancePageState extends State<MallGuidancePage>
   Future<bool> _recheckSharedTrip() async {
     if (_saved.shareOrigin?.isCloud != true) return true;
     if (!_foreground || _ending || _invalidRoute || _disposed) return false;
+    if (!_shareAccountCurrent) {
+      _loseShare();
+      return false;
+    }
     _cancelShareCheck();
     if (mounted) setState(() {});
     final ticket = _shareCheckTicket;
