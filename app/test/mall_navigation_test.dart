@@ -70,27 +70,35 @@ void main() {
     final f = MallFork();
     final r = Replay(f)..toFork();
     r.see(f.book.approachViewId, 8);
-    void frame(int n, {bool wrong = false}) => r.see(
+    void frame(int n, {String? floor}) => r.see(
       f.book.endViewId,
       12,
       stationarySample: n.toDouble(),
       aligned: true,
-      text: wrong ? ['L9'] : [],
+      text: [?floor],
     );
     frame(1);
-    frame(2, wrong: true);
+    frame(2, floor: 'L9');
     expect(r.navigation.cue.kind, MallCueKind.checkingEntrance);
     expect(r.navigation.cue.hold, MallHoldReason.floorConflict);
     frame(3);
     expect(r.navigation.cue.side, isNull);
     frame(4);
-    expect(r.navigation.cue.kind, MallCueKind.arrived);
-    frame(5, wrong: true);
-    expect(r.navigation.cue.kind, MallCueKind.checkingEntrance);
+    expect(r.navigation.cue.side, isNull);
+    frame(5, floor: 'G/F');
     expect(r.navigation.cue.side, isNull);
     frame(6);
+    expect(r.navigation.cue.kind, MallCueKind.arrived);
+    frame(7, floor: 'L9');
+    expect(r.navigation.cue.kind, MallCueKind.checkingEntrance);
     expect(r.navigation.cue.side, isNull);
-    frame(7);
+    frame(8);
+    expect(r.navigation.cue.side, isNull);
+    frame(9);
+    expect(r.navigation.cue.side, isNull);
+    frame(10, floor: 'G/F');
+    expect(r.navigation.cue.side, isNull);
+    frame(11);
     expect(r.navigation.cue.kind, MallCueKind.arrived);
   });
   for (final delay in [6, 9]) {
@@ -125,6 +133,10 @@ void main() {
       r.see(f.corridor.endViewId, 6);
       expect(r.navigation.cue.kind, MallCueKind.lost);
       r.see(f.corridor.endViewId, 6);
+      expect(r.navigation.cue.direction, isNull);
+      r.see(f.corridor.endViewId, 6, aligned: true, stationarySample: 1);
+      expect(r.navigation.cue.direction, isNull);
+      r.see(f.corridor.endViewId, 6, aligned: true, stationarySample: 2);
       expect(r.navigation.cue.kind, MallCueKind.turn);
       expect(r.navigation.cue.direction, MallDirection.right);
     },
@@ -358,6 +370,11 @@ void main() {
     r.see(fork.corridor.endViewId, 9);
     expect(r.navigation.cue.kind, MallCueKind.lost);
     r.see(fork.corridor.endViewId, 9);
+    expect(r.navigation.cue.direction, isNull);
+    r.see(fork.corridor.approachViewId, 9);
+    r.see(fork.corridor.endViewId, 12, aligned: true, stationarySample: 1);
+    expect(r.navigation.cue.direction, isNull);
+    r.see(fork.corridor.endViewId, 12, aligned: true, stationarySample: 2);
     expect(r.navigation.cue.kind, MallCueKind.turn);
   });
 

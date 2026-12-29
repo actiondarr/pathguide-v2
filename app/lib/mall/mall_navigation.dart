@@ -138,6 +138,12 @@ class MallNavigation {
   // recheck must not erase a known floor conflict or a confirmed departure.
   bool _needsFloorSign = false;
   String? _departedAnchor;
+  // A late step count may disprove a turn after its display has expired.
+  // Never use this old count to prove progress or compare across cameras.
+  int? _lostTurnSteps;
+  bool get _atTurn =>
+      cue.kind == MallCueKind.turn ||
+      (cue.kind == MallCueKind.rerouted && cue.direction != null);
   ({String anchor, String edge, String view, int? mid, int steps, Duration at})?
   _recentPassage;
   MallObservation? _passageWitness;
@@ -153,9 +159,8 @@ class MallNavigation {
   })?
   _stoppedAdvance;
   MallObservation? _stoppedEndWitness;
-  // Distinct from the old generic location vote. No cue to continue through
-  // an ordinary, admitted straight-only endpoint without facing proof.
-  MallObservation? _ordinaryStraightFirst;
+  // A repeated anchor needs a fresh stationary pair with verified facing.
+  MallObservation? _anchorPoseFirst;
   MallRecoveryCandidate? _seenRecoveryCandidate;
   MallRecoveryCandidate? get recoveryCandidate => _seenRecoveryCandidate;
   Duration _observedNow = Duration.zero;
@@ -186,6 +191,7 @@ class MallNavigation {
   String? get pendingShopId => _pendingShopId;
   bool get requiresStationaryAnchor =>
       _stationaryRecheck ||
+      (_needsFloorSign && _pendingDoor == null) ||
       (_incomingId == null &&
           requireStationaryStart &&
           !verifyEntrance &&
@@ -470,6 +476,13 @@ class MallNavigation {
     if (expiredWitness(_stationaryCandidate)) _stationaryCandidate = null;
     if (expiredWitness(_exitCandidate)) _exitCandidate = null;
     if (expiredWitness(_doorCandidate)) _doorCandidate = null;
+    // Movement after a turn can precede the first recognised view on the
+    // next passage. Keep this constraint even if the frame is unmatched,
+    // incomplete or contradicts the floor. It grants no route progress.
+    final turnSteps = _atTurn ? _anchorSteps : _lostTurnSteps;
+    if (_motionSince(turnSteps, frame.walkingSteps)) {
+      _departedAnchor = _incomingId;
+    }
     // Never wait for a successful visual match to act on a fresh, explicit
     // floor contradiction. During a lift ride the target and waiting floors
     // are intentionally different; its dedicated paired-exit path owns OCR.
@@ -486,6 +499,7 @@ class MallNavigation {
       } else if (terminal) {
         // Remember only WHICH terminal must be checked. No old arrival,
         // walking lease, first image, facing or door-side approval survives.
+        _needsFloorSign = true;
         _pendingDoor = door;
         _set(
           MallCueKind.checkingEntrance,
@@ -520,9 +534,21 @@ class MallNavigation {
       _observeExit(ride, frame, now);
       return;
     }
+    // A contradiction can interrupt the pair before the terminal has
+    // become the current anchor. Never use that pair to confirm a different
+    // location or to clear the floor conflict without a matching floor.
+    if (_needsFloorSign && _pendingDoor != null) {
+      final edge = _map.segments[_pendingDoor]!;
+      if (!ambiguous && !edge.blocked && globalMatch == edge.endViewId) {
+        _checkDoorStop(edge, frame);
+      } else {
+        _doorCandidate = null;
+      }
+      return;
+    }
     if (_requiresAnchor && _incomingId != null) {
       if (ambiguous || globalMatch != _map.anchorView(_incomingId!)) {
-        _ordinaryStraightFirst = null;
+        _anchorPoseFirst = null;
       }
       _seenRecoveryCandidate = _classifyRecovery(globalMatch, ambiguous);
       if (_recoverStoppedEnd(frame, globalMatch, ambiguous, now)) return;
@@ -532,8 +558,7 @@ class MallNavigation {
       if (_departedAnchor == _incomingId &&
           globalMatch == _map.anchorView(_incomingId!) &&
           !_revisiting &&
-          _confirmedLanding == null &&
-          _pendingShopId == null) {
+          _confirmedLanding == null) {
         _revisiting = true;
         _stationaryRecheck = true;
         _set(
@@ -634,7 +659,8 @@ class MallNavigation {
       if (cue.direction != null &&
           (_motionSince(cueSteps, frame.walkingSteps) ||
               (cue.kind == MallCueKind.prepareTurn &&
-                  frame.walkingSteps == null))) {
+                  frame.walkingSteps == null) ||
+              (_atTurn && (cueSteps == null || frame.walkingSteps == null)))) {
         _stopAfterUnmatchedWalk(
           frame,
           now,
@@ -659,6 +685,9 @@ class MallNavigation {
     _lastMatchedView = match;
     final doorSide = _side(anchor);
     if (match == anchorView) {
+      if (_stepsChanged(turnSteps, frame.walkingSteps)) {
+        _departedAnchor = anchor;
+      }
       if (_departedAnchor == anchor && !_stationaryRecheck) {
         // After real progress on the next leg, a new sighting of its previous
         // junction may mean a return OR just a camera turned backwards.
@@ -701,6 +730,16 @@ class MallNavigation {
           _set(MallCueKind.checkExit);
         } else if (_validDoorFrame(anchorView, frame) &&
             !_stepsChanged(_anchorSteps, frame.walkingSteps)) {
+          _lastSeenAt = frame.capturedAt;
+        }
+      } else if (_atTurn) {
+        // A repeated view must never move the step baseline. Only a fresh
+        // stationary pose at that same step count can renew this turn.
+        if (!_validDoorFrame(anchorView, frame) ||
+            _anchorSteps == null ||
+            frame.walkingSteps == null) {
+          _losePosition();
+        } else if (_freshStationaryPassage(frame, _anchorSteps)) {
           _lastSeenAt = frame.capturedAt;
         }
       } else if (cue.kind == MallCueKind.following) {
@@ -1363,13 +1402,21 @@ class MallNavigation {
   }
 
   void _confirmAnchor(String anchor, MallObservation frame, Duration now) {
-    if (_ordinaryStraightAnchor(anchor)) {
+    // Reacquiring this exact junction after a pause needs facing proof.
+    // Do not block a separately observed approach to another legal branch.
+    final next = _plan?.firstOrNull;
+    final direction = next == null ? null : _map.turn(anchor, next.id);
+    final junction =
+        _incomingId == anchor &&
+        direction != null &&
+        _announceDirection(anchor, direction);
+    if (junction || _ordinaryStraightAnchor(anchor)) {
       final view = _map.anchorView(anchor)!;
-      final old = _ordinaryStraightFirst;
-      _ordinaryStraightFirst = null;
+      final old = _anchorPoseFirst;
+      _anchorPoseFirst = null;
       final steps = frame.walkingSteps;
       if (!_validDoorFrame(view, frame) || steps == null || steps < 0) return;
-      _ordinaryStraightFirst = frame;
+      _anchorPoseFirst = frame;
       if (old == null ||
           now - old.capturedAt > maximumFrameAge ||
           old.stationarySample! >= frame.stationarySample! ||
@@ -1379,7 +1426,7 @@ class MallNavigation {
       // Two freshly bound, aligned independent still views and an unchanged
       // *new-scope* step reading establish this pose. The previous walking
       // cue, old camera counter and old time are never used as proof here.
-      _ordinaryStraightFirst = null;
+      _anchorPoseFirst = null;
       _accept(anchor, frame);
       if (cue.kind == MallCueKind.recovered &&
           _ordinaryStraightAnchor(anchor)) {
@@ -1405,13 +1452,14 @@ class MallNavigation {
     MallSide? side,
     bool terminal = false,
   }) {
-    _ordinaryStraightFirst = null;
+    _anchorPoseFirst = null;
     _clearApproach();
     _signCandidate = null;
     final recovered = !first && _requiresAnchor && _incomingId != null;
     if (_confirmedLanding?.exitId != anchor) _confirmedLanding = null;
     _needsFloorSign = false;
     _departedAnchor = null;
+    _lostTurnSteps = null;
     _recentPassage = null;
     _seenRecoveryCandidate = null;
     _revisiting = false;
@@ -1586,7 +1634,7 @@ class MallNavigation {
     // the pedometer may go quiet while fresh images and inertial samples continue.
     _pendingDoor = edge.id;
     _approach = null;
-    _lastSeenAt = frame.capturedAt;
+    if (!_needsFloorSign) _lastSeenAt = frame.capturedAt;
     if (_doorConfirmed(edge.endViewId, frame)) {
       _accept(edge.id, frame, side: _side(edge.id), terminal: true);
     }
@@ -1603,6 +1651,7 @@ class MallNavigation {
 
   bool _doorConfirmed(String view, MallObservation frame) {
     if (MallFloorEvidence.conflicts(_map, _targetFloor, frame.text)) {
+      _needsFloorSign = true;
       _doorCandidate = null;
       _atDoor = false;
       _set(
@@ -1612,14 +1661,28 @@ class MallNavigation {
       );
       return false;
     }
-    _set(MallCueKind.checkingEntrance, landmark: _targetName);
+    // As for a stationary recheck, the first aligned frame of the
+    // fresh pair must positively identify the floor after a conflict.
+    final previous = _doorCandidate;
+    final floorVerified =
+        !_needsFloorSign ||
+        (previous != null &&
+            MallFloorEvidence.reads(
+              _map.floors[_targetFloor]!.label,
+              previous.text,
+            ));
+    _set(
+      MallCueKind.checkingEntrance,
+      landmark: _targetName,
+      hold: floorVerified ? null : MallHoldReason.floorConflict,
+    );
     if (!_validDoorFrame(view, frame)) {
       _doorCandidate = null;
       return false;
     }
-    final previous = _doorCandidate;
     _doorCandidate = frame;
-    return previous != null &&
+    return floorVerified &&
+        previous != null &&
         previous.alignedEntranceView == view &&
         frame.capturedAt - previous.capturedAt <= maximumFrameAge &&
         frame.stationarySample! > previous.stationarySample! &&
@@ -1639,6 +1702,7 @@ class MallNavigation {
     _recentPassage = null;
     _waitingSince = null;
     _requireNewAnchor();
+    _lostTurnSteps = null;
     _set(MallCueKind.cameraPaused, landmark: lastConfirmed?.name);
   }
 
@@ -1749,6 +1813,7 @@ class MallNavigation {
     _evidenceAfter = now ?? _lastFrameAt;
     _seekingSince = now;
     if (restartCamera) {
+      _lostTurnSteps = null;
       _lastFrameAt = null;
       _lastSequence = 0;
     }
@@ -1765,8 +1830,9 @@ class MallNavigation {
   }
 
   void _requireNewAnchor() {
+    if (_atTurn && !_stationaryRecheck) _lostTurnSteps = _anchorSteps;
     _clearStoppedAdvance();
-    _ordinaryStraightFirst = null;
+    _anchorPoseFirst = null;
     _otherLanding = null;
     _otherFloorFirstAt = null;
     _revisitIncoming = null;

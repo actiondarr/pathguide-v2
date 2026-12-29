@@ -137,6 +137,16 @@ void main() {
         r.see(f.book.endViewId, 12, stationarySample: 6, aligned: true);
         expect(nav.cue.side, isNull);
         r.see(f.book.endViewId, 12, stationarySample: 7, aligned: true);
+        expect(nav.cue.side, isNull);
+        r.see(
+          f.book.endViewId,
+          12,
+          stationarySample: 8,
+          aligned: true,
+          text: ['G/F'],
+        );
+        expect(nav.cue.side, isNull);
+        r.see(f.book.endViewId, 12, stationarySample: 9, aligned: true);
         expect(nav.cue.side, MallSide.right);
         expect(nav.committedCueCurrentAt(nav.cue, r.now), isTrue);
       },
@@ -166,6 +176,16 @@ void main() {
       r.see(f.book.endViewId, 12, stationarySample: 4, aligned: true);
       expect(nav.cue.side, isNull);
       r.see(f.book.endViewId, 12, stationarySample: 5, aligned: true);
+      expect(nav.cue.side, isNull);
+      r.see(
+        f.book.endViewId,
+        12,
+        stationarySample: 6,
+        aligned: true,
+        text: ['G/F'],
+      );
+      expect(nav.cue.side, isNull);
+      r.see(f.book.endViewId, 12, stationarySample: 7, aligned: true);
       expect(nav.cue.side, MallSide.right);
     },
   );

@@ -181,6 +181,10 @@ void main() {
           await h.frame(6, steps: 12);
           expect(find.text(h.finish), findsNothing);
           await h.frame(6, steps: 12);
+          expect(find.text(h.finish), findsNothing);
+          await h.frame(6, steps: 12, signs: ['G/F']);
+          expect(find.text(h.finish), findsNothing);
+          await h.frame(6, steps: 12);
           expect(find.text(h.finish), findsOneWidget);
           h.beforeVoiceStop = null;
           voice.complete();

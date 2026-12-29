@@ -431,6 +431,10 @@ class IndoorSafetyUi {
     await frame(6, steps: steps);
     noArrival();
     await frame(6, steps: steps);
+    noArrival();
+    await frame(6, steps: steps, signs: ['G/F']);
+    noArrival();
+    await frame(6, steps: steps);
     await arrival();
   }
 
@@ -635,6 +639,10 @@ void main() {
             await h.frame(6, steps: 12);
             h.noArrival();
             await h.frame(6, steps: 12);
+            h.noArrival();
+            await h.frame(6, steps: 12, signs: ['G/F']);
+            h.noArrival();
+            await h.frame(6, steps: 12);
             await h.arrival();
             // Recheck with VoiceOver off too. A different genuine position
             // or walking away invalidates the newly proven arrival.
@@ -710,6 +718,10 @@ void main() {
           );
           // The new, truly confirmed arrival can still speak from current proof.
           await h.frame(6, steps: 12);
+          h.noArrival();
+          await h.frame(6, steps: 12);
+          h.noArrival();
+          await h.frame(6, steps: 12, signs: ['G/F']);
           h.noArrival();
           await h.frame(6, steps: 12);
           await h.arrival();
@@ -919,6 +931,10 @@ void main() {
         await h.frame(6, steps: 12, signs: ['L9']);
         h.noArrival();
         await h.frame(6, steps: 12);
+        h.noArrival();
+        await h.frame(6, steps: 12);
+        h.noArrival();
+        await h.frame(6, steps: 12, signs: ['G/F']);
         h.noArrival();
         await h.frame(6, steps: 12);
         await h.arrival();

@@ -914,6 +914,7 @@ void main() {
       String? cameraHealth;
       final deliveredHealth = <(int, String)>[];
       (int, int)? next;
+      bool confirmedStill = false;
       final native = RouteNativeFixture()
         ..changeCapture = (result) {
           final sample = next;
@@ -925,6 +926,10 @@ void main() {
           activeReference = sample.$1;
           final reply = photoReply(result, grid, ++sequence, steps: sample.$2);
           (reply['header'] as Map)['walkingStatus'] = walkingStatus;
+          if (confirmedStill) {
+            (reply['header'] as Map)['stationaryHostSeconds'] =
+                100.0 + sequence - 0.05;
+          }
           if (cameraHealth != null) {
             (reply['header'] as Map)['cameraHealth'] = cameraHealth;
             deliveredHealth.add((sequence, cameraHealth!));
@@ -1148,7 +1153,8 @@ void main() {
       // Current repeat remains fixed in the shared camera footer.
       expect(find.byTooltip('重聽目前狀態').hitTestable(), findsOneWidget);
 
-      Future<void> frame(int reference, int steps) async {
+      Future<void> frame(int reference, int steps, {bool still = false}) async {
+        confirmedStill = still;
         final expected = compared + 1;
         final previousEmptyPolls = noFramePolls;
         next = (reference, steps);
@@ -1245,6 +1251,14 @@ void main() {
       await frame(3, 9);
       expect(announcements.last, isNot(contains('右轉')));
       await frame(3, 9);
+      expect(announcements.last, isNot(contains('右轉')));
+      await repeatCurrentCue(status: true);
+      expect(announcements.last, contains('請停低'));
+      // Simulate a separately verified approach, then two fresh aligned views.
+      await frame(2, 9);
+      await frame(3, 12);
+      expect(announcements.last, isNot(contains('右轉')));
+      await frame(3, 12);
       expect(announcements.last, '到 KFC 分叉，喺呢度右轉。');
       // Native bad health must interrupt the existing route without restarting hardware.
       Future<void> healthFrame(String health) async {
@@ -1252,7 +1266,7 @@ void main() {
         final previousEmptyPolls = noFramePolls;
         final previousHealthCount = deliveredHealth.length;
         cameraHealth = health;
-        next = (3, 9);
+        next = (3, 12);
         await tester.pump(const Duration(milliseconds: 801));
         // An idle poll may be doing the authenticated disk check. The fake
         // timer may skip the next poll while it is occupied. Require this
@@ -1300,9 +1314,9 @@ void main() {
         oldTurnCount,
       );
       // Camera recovery itself cannot produce the old direction: re-localization is new work.
-      await frame(3, 9);
+      await frame(3, 12);
       expect(announcements.last, isNot('到 KFC 分叉，喺呢度右轉。'));
-      await frame(3, 9);
+      await frame(3, 12);
       expect(announcements.last, '到 KFC 分叉，喺呢度右轉。');
       native.sendEvent('paused');
       await waitFor(tester, find.text('重新定位並繼續'));
@@ -1318,9 +1332,9 @@ void main() {
       await waitFor(tester, find.text('暫停室內導航'));
       expect(announcements.last, isNot(contains('右轉')));
       expect(native.current?['generation'], isNot(original?['generation']));
-      await frame(3, 6);
+      await frame(3, 6, still: true);
       expect(announcements.last, isNot(contains('右轉')));
-      await frame(3, 6);
+      await frame(3, 6, still: true);
       await tapLabel(tester, '更多操作');
       await tapLabel(tester, '導航時辨識');
       await tapLabel(tester, '關閉');
