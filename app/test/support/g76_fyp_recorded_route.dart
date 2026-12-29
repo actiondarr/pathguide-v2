@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -19,6 +20,7 @@ import 'package:pathguide/settings/app_settings.dart';
 import 'package:pathguide/ui/app_shell.dart';
 import 'package:pathguide/l10n/app_language.dart';
 
+import '../captured_route_store_test.dart' show TestVault;
 import '../g60_p3_guided_extension_test.dart' show disk;
 import '../g60_p4_companion_journey_test.dart' show Journey;
 import '../mall_page_test.dart' show field;
@@ -29,8 +31,8 @@ import 'g60_guided_fixture.dart';
 /// Names, coordinates, photographs and OCR are fictional. This specifies
 /// the companion's physical schedule, never a graph or successful result.
 class FypRouteRole {
-  FypRouteRole(this.t, {this.compact = false})
-    : host = G60GuidedHost(t, mapName: mallName, compact: compact);
+  FypRouteRole(this.t, {this.compact = false, this.gateDelayReads = 0})
+    : assert(gateDelayReads >= 0 && gateDelayReads <= 2);
   static const mallName = 'G76 合成商場';
   static const entranceName = '合成南入口';
   static const landmarkA = '普通地標 A';
@@ -56,7 +58,18 @@ class FypRouteRole {
 
   final WidgetTester t;
   final bool compact;
-  final G60GuidedHost host;
+  final int gateDelayReads;
+  late final _GateDelayVault? _gateDelayVault = gateDelayReads > 0
+      ? (_GateDelayVault()..key = List.generate(32, (index) => index + 1))
+      : null;
+  late final G60GuidedHost host = G60GuidedHost(
+    t,
+    mapName: mallName,
+    compact: compact,
+    vault: _gateDelayVault,
+  );
+  bool gateRetryUsed = false;
+  int gateAttempts = 0;
   late final Journey companion = Journey(
     host,
     typeAll: true,
@@ -124,15 +137,40 @@ class FypRouteRole {
   /// Uses the actual GPS link and explicit map-venue pairing controls.
   Future<void> linkGate() async {
     const nav = MethodChannel('hk.pathguide/navigation');
-    var fixes = 0, searches = 0;
+    const success = '已連接戶外入口。路線未儲存。';
+    const expired = '入口定位已過期，未更改入口。請企喺同一入口，再連接戶外入口。';
+    final fixes = <({DateTime at, Coordinate coordinate})>[];
+    var searches = 0;
+    final physicalGate = gate;
     host.native.messenger.setMockMethodCallHandler(nav, (call) async {
       if (call.method == 'currentLocation') {
-        fixes++;
+        // Each request receives an independent observation at the same actual
+        // synthetic physical position. Never redate an old fix, supply a
+        // future timestamp or maintain a continuously fresh cached proof.
+        final wait = Stopwatch()..start();
+        DateTime currentMillisecond() => DateTime.fromMillisecondsSinceEpoch(
+          DateTime.now().millisecondsSinceEpoch,
+          isUtc: true,
+        );
+        var observed = currentMillisecond();
+        while (fixes.isNotEmpty &&
+            !observed.isAfter(fixes.last.at) &&
+            wait.elapsed < const Duration(milliseconds: 100)) {
+          await Zone.root.run(
+            () => Future<void>.delayed(const Duration(milliseconds: 2)),
+          );
+          observed = currentMillisecond();
+        }
+        if (fixes.isNotEmpty) expect(observed.isAfter(fixes.last.at), isTrue);
+        fixes.add((at: observed, coordinate: physicalGate));
+        debugPrintSynchronously(
+          'G76-GATE-GPS fix=${fixes.length} sampled=${observed.toIso8601String()} coordinate=${physicalGate.toMap()} physicalMove=false',
+        );
         return {
-          'coordinate': gate.toMap(),
+          'coordinate': physicalGate.toMap(),
           'accuracy': 3.0,
           'ageSeconds': 0.0,
-          'sampledAtMillis': DateTime.now().toUtc().millisecondsSinceEpoch,
+          'sampledAtMillis': observed.millisecondsSinceEpoch,
         };
       }
       if (call.method == 'searchPlaces') {
@@ -149,25 +187,195 @@ class FypRouteRole {
       () => host.native.messenger.setMockMethodCallHandler(nav, null),
     );
     final before = await host.persisted();
+    final anchor = t
+        .widget<MallRecordPage>(find.byType(MallRecordPage))
+        .recording
+        .incomingId;
+    final originalLeases = host.leases, originalStops = host.stops;
+    expect(anchor, isNotNull);
     expect(before.snapshot.map!.gates, isEmpty);
-    await companion.press('更多操作', 'More actions');
-    await companion.press('連接戶外入口', 'Link outdoor entrance');
-    await host.wait(find.text('核實入口 $entranceName'));
-    await companion.press('選填：配對地圖上嘅商場', 'Optional: pair the mall on the map');
-    await companion.press('搜尋 Apple 地圖', 'Search Apple Maps');
-    await companion.press(mallName, mallName);
-    expect(searches, 1);
-    await companion.press('確認連接', 'Link entrance');
-    await host.wait(find.text('已連接戶外入口。路線未儲存。'));
+    expect(companion.walkingSteps, 0);
+
+    Future<String> actualOutcome() async {
+      // Bound waiting for a *visible terminal acknowledgement*; this never
+      // changes the real location clock or the ten-second safety lifetime.
+      final wait = Stopwatch()..start();
+      while (wait.elapsed < const Duration(seconds: 20)) {
+        await t.pump(const Duration(milliseconds: 16));
+        final successShown = find.text(success).evaluate().isNotEmpty;
+        final expiredShown = find.text(expired).evaluate().isNotEmpty;
+        if ((successShown || expiredShown) &&
+            find.byType(LinearProgressIndicator).evaluate().isEmpty) {
+          expect(successShown && expiredShown, isFalse);
+          return successShown ? success : expired;
+        }
+        await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+      }
+      fail(
+        'Actual link receipt missing; no retry without explicit same-entrance expiry: ${find.byType(Text).evaluate().map((e) => (e.widget as Text).data).whereType<String>().join(" | ")}',
+      );
+    }
+
+    Future<String> attempt({required int number}) async {
+      expect(number, gateAttempts + 1);
+      gateAttempts++;
+      final priorFixes = fixes.length, priorSearches = searches;
+      expect(companion.walkingSteps, 0);
+      await companion.press('更多操作', 'More actions');
+      await companion.press('連接戶外入口', 'Link outdoor entrance');
+      await host.wait(find.text('核實入口 $entranceName'));
+      expect(fixes.length, greaterThan(priorFixes));
+      await companion.press(
+        '選填：配對地圖上嘅商場',
+        'Optional: pair the mall on the map',
+      );
+      await companion.press('搜尋 Apple 地圖', 'Search Apple Maps');
+      await companion.press(mallName, mallName);
+      expect(searches, priorSearches + 1);
+      if (number <= gateDelayReads && _gateDelayVault != null) {
+        // Diagnostic-only: delay exactly one actual encrypted draft/base
+        // verification read after this confirmation. Real time, no clock override.
+        expect(_gateDelayVault.delayedReads, number - 1);
+        _gateDelayVault.armOneRead();
+      }
+      await companion.press('確認連接', 'Link entrance');
+      final receipt = await actualOutcome();
+      debugPrintSynchronously(
+        'G76-GATE-ATTEMPT $number fixes=${fixes.length} searches=$searches receipt=$receipt',
+      );
+      return receipt;
+    }
+
+    Future<void> assertNothingChangedAfterExpiry() async {
+      final draft = t
+          .widget<MallRecordPage>(find.byType(MallRecordPage))
+          .recording;
+      expect(draft.incomingId, anchor);
+      expect(draft.currentOutdoorGate, isNull);
+      expect(draft.direction, isNull);
+      expect(companion.walkingSteps, 0);
+      expect(host.leases, originalLeases);
+      expect(host.stops, originalStops);
+      final retained = await host.persisted();
+      expect(retained.entry.draftId, before.entry.draftId);
+      expect(retained.entry.revision, before.entry.revision);
+      expect(retained.snapshot.map!.toMap(), before.snapshot.map!.toMap());
+      expect(
+        retained.snapshot.views.map((v) => v.toMap()).toList(),
+        before.snapshot.views.map((v) => v.toMap()).toList(),
+      );
+      expect(
+        retained.snapshot.media.keys.toSet(),
+        before.snapshot.media.keys.toSet(),
+      );
+      for (final key in retained.snapshot.media.keys) {
+        expect(
+          listEquals(retained.snapshot.media[key], before.snapshot.media[key]),
+          isTrue,
+        );
+      }
+      expect(
+        fixes.every(
+          (sample) =>
+              sample.coordinate.latitude == physicalGate.latitude &&
+              sample.coordinate.longitude == physicalGate.longitude,
+        ),
+        isTrue,
+      );
+      await host.expectNoPublished();
+      debugPrintSynchronously(
+        'G76-GATE-EXPIRED-NO-WRITE anchor=$anchor draft=${retained.entry.draftId} rev=${retained.entry.revision} views=${retained.snapshot.views.length} media=${retained.snapshot.media.length} gates=0 published=0 steps=0 physicalMove=false',
+      );
+    }
+
+    var receipt = await attempt(number: 1);
+    if (gateDelayReads > 0) {
+      expect(_gateDelayVault!.delayedReads, 1);
+      expect(
+        _gateDelayVault.actualDelay,
+        greaterThan(const Duration(seconds: 10)),
+      );
+      expect(
+        receipt,
+        expired,
+        reason: 'Independent real >10s base-read latency must expose the product expiry rejection',
+      );
+    }
+    if (receipt == expired) {
+      await assertNothingChangedAfterExpiry();
+      final rejectedFix = fixes.last;
+      await companion.shot('g76-gate-expired-original-position');
+      gateRetryUsed = true;
+      receipt = await attempt(number: 2);
+      expect(fixes.last.at.isAfter(rejectedFix.at), isTrue);
+      expect(fixes.last.coordinate.toMap(), rejectedFix.coordinate.toMap());
+      if (receipt == expired) {
+        await assertNothingChangedAfterExpiry();
+      }
+      if (gateDelayReads == 2) {
+        expect(_gateDelayVault!.delayedReads, 2);
+        expect(
+          _gateDelayVault.actualDelay,
+          greaterThan(const Duration(seconds: 10)),
+        );
+        expect(
+          receipt,
+          expired,
+          reason: 'A second independent, expired verification is also rejected',
+        );
+      }
+      // Exactly one authorized retry. A second expiry remains a red role;
+      // never loop until a previously unsuccessful capture appears green.
+      expect(
+        receipt,
+        success,
+        reason: 'One explicit same-entrance retry failed; do not retry again',
+      );
+    }
+    expect(receipt, success);
+    expect(searches, gateRetryUsed ? 2 : 1);
+    if (gateDelayReads > 0) expect(gateRetryUsed, isTrue);
     final after = await host.persisted();
     expect(after.entry.draftId, before.entry.draftId);
     expect(after.snapshot.map!.gates.values.single.appleVenueId, venueId);
     expect(
       after.snapshot.map!.gates.values.single.coordinate.toMap(),
-      gate.toMap(),
+      physicalGate.toMap(),
     );
-    expect(fixes, greaterThanOrEqualTo(1));
+    expect(after.snapshot.map!.id, before.snapshot.map!.id);
+    final originalWithoutGate = before.snapshot.map!.toMap()..remove('gates');
+    final linkedWithoutGate = after.snapshot.map!.toMap()..remove('gates');
+    expect(linkedWithoutGate, originalWithoutGate);
+    expect(
+      after.snapshot.views.map((v) => v.toMap()).toList(),
+      before.snapshot.views.map((v) => v.toMap()).toList(),
+    );
+    expect(
+      after.snapshot.media.keys.toSet(),
+      before.snapshot.media.keys.toSet(),
+    );
+    for (final key in after.snapshot.media.keys) {
+      expect(
+        listEquals(after.snapshot.media[key], before.snapshot.media[key]),
+        isTrue,
+      );
+    }
+    expect(companion.walkingSteps, 0);
+    expect(fixes, isNotEmpty);
+    expect(
+      fixes.every(
+        (sample) =>
+            sample.coordinate.latitude == physicalGate.latitude &&
+            sample.coordinate.longitude == physicalGate.longitude,
+      ),
+      isTrue,
+    );
     await host.expectNoPublished();
+    debugPrintSynchronously(
+      'G76-GATE-LINKED retry=$gateRetryUsed fixes=${fixes.length} sameDraft=${after.entry.draftId} revision=${after.entry.revision} physicalMove=false published=0',
+    );
   }
 
   /// Earlier camera samples are real UI-selected captures. Each normal
@@ -295,9 +503,8 @@ class FypRouteRole {
     expect(draft.incomingId, target);
   }
 
-  /// This is the ONLY way this test creates the graph: every saved view,
-  /// link and directed segment comes through actual recording controls.
-  Future<void> recordAndPublish() async {
+  /// Real initial recording also drives the standalone gate expiry control.
+  Future<void> prepareGateRecording() async {
     FlutterSecureStorage.setMockInitialValues({});
     SharedPreferences.setMockInitialValues({});
     await host.setup();
@@ -315,6 +522,12 @@ class FypRouteRole {
     await stage('home-companion');
     await newRecording();
     await stage('entry-recorded');
+  }
+
+  /// This is the ONLY way this test creates the graph: every saved view,
+  /// link and directed segment comes through actual recording controls.
+  Future<void> recordAndPublish() async {
+    await prepareGateRecording();
     await linkGate();
     await stage('outdoor-gate-linked');
     await firstLongPassage();
@@ -511,5 +724,36 @@ class FypRouteRole {
     await host.close();
     companion.preview.dispose();
     t.view.reset();
+  }
+}
+
+/// A synthetic test vault can emulate a genuinely slow asynchronous base
+/// verification once per explicitly armed attempt. Kept off in every normal role. The product
+/// continues to use the same real Stopwatch and immutable location fix.
+class _GateDelayVault extends TestVault {
+  bool _armed = false;
+  int delayedReads = 0;
+  Duration actualDelay = Duration.zero;
+
+  void armOneRead() {
+    expect(_armed, isFalse);
+    _armed = true;
+  }
+
+  @override
+  Future<List<int>?> read() async {
+    if (_armed) {
+      _armed = false;
+      delayedReads++;
+      final wall = Stopwatch()..start();
+      await Zone.root.run(
+        () => Future<void>.delayed(const Duration(seconds: 11)),
+      );
+      actualDelay = wall.elapsed;
+      debugPrintSynchronously(
+        'G76-GATE-CONTROL delayed real verification read ${actualDelay.inMilliseconds}ms',
+      );
+    }
+    return super.read();
   }
 }
