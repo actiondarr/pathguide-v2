@@ -40,14 +40,14 @@ void main() {
       await tap('取消');
       expect(prepared, 0);
       await tap('Read during trip');
-      await tap('暫停並開啟閱讀');
+      await tap('暫停並開啟 AI 助手');
       expect(prepared, 1);
       expect(returned, 1);
       expect(find.byType(ChatPage), findsNothing);
       await tester.pump(const Duration(seconds: 5));
       safePause = true;
       await tap('Read during trip');
-      await tap('暫停並開啟閱讀');
+      await tap('暫停並開啟 AI 助手');
       expect(prepared, 2);
       expect(find.byType(ChatPage), findsOneWidget);
       await tester.pageBack();

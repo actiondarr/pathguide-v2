@@ -70,6 +70,12 @@ void main() {
       expect(loc.starts, 1);
       expect(settings.outdoorRouteRecent, isEmpty);
       final semantics = t.ensureSemantics();
+      await t.tap(find.byTooltip('AI 助手'));
+      await t.pumpAndSettle();
+      expect(find.text('暫停並開啟 AI 助手'), findsOneWidget);
+      await t.tap(find.text('取消'));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('chat-camera')), findsNothing);
       await t.tap(find.bySemanticsLabel('結束重行'));
       await t.pumpAndSettle();
       expect(find.text('結束重行？'), findsOneWidget);

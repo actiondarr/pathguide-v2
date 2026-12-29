@@ -74,7 +74,7 @@ String resultSummary(
                   CocoPolicy.queryOnly.contains(d.id) ||
                   CocoPolicy.conditional.contains(d.id),
             )
-            ? '$prefix暫未有自動提示嘅物件，可按「問目前畫面」。'
+            ? '$prefix暫未有自動提示嘅物件，可喺「更多操作」揀「問目前畫面」。'
             : '$prefix暫未辨識到支援的物件'
       : '$prefix辨識到：${sorted.map((entry) => entry.region.zh + entry.label.nameZh).join('、')}';
   return modelModeSummary(summary, modelMode);

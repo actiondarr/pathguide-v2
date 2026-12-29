@@ -79,6 +79,7 @@ void main() {
     expect(text, contains('會直接開對話'));
     expect(text, contains('按「送出」或「AI 讀相片」才會傳送'));
     expect(text, contains('無相片不能離線對話'));
+    expect(text, contains('按「AI 助手」再確認暫停導航'));
     expect(text, contains('暫停導航並求助'));
     expect(text, contains('核對成功會自動接續'));
     expect(text, contains('預選室內路線'));
@@ -111,7 +112,8 @@ void main() {
     expect(text, contains('may not include the whole page'));
     expect(text, contains('opens a chat directly'));
     expect(text, contains('Send or Read photo with AI uploads'));
-    expect(text, contains('Ask about the view'));
+    expect(text, contains('tap AI Assistant and confirm the pause'));
+    expect(text, contains('“More actions” then “Ask about the view”'));
     expect(text, contains('Read photo text offline'));
     expect(text, contains('offline chat is unavailable'));
     expect(text, contains('Pause guidance and get help'));

@@ -2566,16 +2566,14 @@ class _MallGuidancePageState extends State<MallGuidancePage>
         onClose: _closeHelp,
         resumeHint: '關閉求助後，按「重新定位並繼續」重新核對位置同面向。',
       ),
-      question: ListenableBuilder(
-        listenable: _vision,
-        builder: (_, _) => GuideRoundAction(
-          icon: Icons.mic,
-          label: t('問目前畫面', 'Ask about the view'),
-          size: GuideActionSize.camera,
-          labelPill: true,
-          boldLabel: true,
-          onPressed: _canAskGuide ? _askGuide : null,
-        ),
+      question: GuideRoundAction(
+        key: const ValueKey('guide-ai-assistant'),
+        icon: Icons.auto_awesome,
+        label: t('AI 助手', 'AI Assistant'),
+        size: GuideActionSize.camera,
+        labelPill: true,
+        boldLabel: true,
+        onPressed: _shareSessionOK && !_ending ? _readDuringTrip : null,
       ),
       scene: GuideSceneAction(
         backend: widget.sceneBackend,
@@ -2670,6 +2668,19 @@ class _MallGuidancePageState extends State<MallGuidancePage>
             shrinkWrap: true,
             padding: const EdgeInsets.all(16),
             children: [
+              ListenableBuilder(
+                listenable: _vision,
+                builder: (_, _) => OutlinedButton(
+                  key: const ValueKey('ask-guide-view'),
+                  onPressed: _canAskGuide
+                      ? () {
+                          Navigator.pop(sheetContext);
+                          unawaited(_askGuide());
+                        }
+                      : null,
+                  child: Text(t('問目前畫面', 'Ask about the view')),
+                ),
+              ),
               GuideRecognitionSettingsAction(
                 asMenuItem: true,
                 settings: settings,
@@ -2754,13 +2765,6 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                   },
                   child: Text(t('避開路段，只限今次', 'Avoid passage for this trip')),
                 ),
-              OutlinedButton(
-                onPressed: () {
-                  Navigator.pop(sheetContext);
-                  unawaited(_readDuringTrip());
-                },
-                child: Text(t('開啟AI智能助手', 'Open AI Assistant')),
-              ),
               TextButton(
                 onPressed: () => Navigator.pop(sheetContext),
                 child: Text(t('關閉', 'Close')),
@@ -3002,12 +3006,11 @@ class _MallGuidancePageState extends State<MallGuidancePage>
                   icon: const Icon(Icons.replay),
                   label: Text(t('重聽目前狀態', 'Repeat current status')),
                 ),
-                ListenableBuilder(
-                  listenable: _vision,
-                  builder: (_, _) => TextButton(
-                    onPressed: _canAskGuide ? _askGuide : null,
-                    child: Text(t('問目前畫面', 'Ask about the view')),
-                  ),
+                TextButton(
+                  onPressed: _shareSessionOK && !_ending
+                      ? _readDuringTrip
+                      : null,
+                  child: Text(t('AI 助手', 'AI Assistant')),
                 ),
                 if (_guideAnswer case final answer?
                     when _shareSessionOK && answer.isCurrent())

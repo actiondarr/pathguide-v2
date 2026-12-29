@@ -105,6 +105,8 @@ class GuideRoundAction extends StatelessWidget {
               'Recheck position and resume' ||
               'Recheck my location' => 'Locate',
               'Choose my known location' => 'My location',
+              'AI Assistant' => 'AI',
+              'AI 助手' => 'AI助手',
               'Ask about the view' => 'Ask',
               '問目前畫面' => '問畫面',
               '選擇我身處嘅位置' => '選擇位置',

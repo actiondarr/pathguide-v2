@@ -1179,6 +1179,7 @@ void main() {
       questionFrame(.15);
       await t.pump();
       await flushAsync(t);
+      await tap(find.byKey(const ValueKey('vision-settings-button')));
       await tap(find.byKey(const ValueKey('ask-recognition')));
       await t.pumpAndSettle();
       questionFrame(.15);

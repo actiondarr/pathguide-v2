@@ -1,3 +1,4 @@
+import 'guide_reading.dart';
 import 'screen_reader.dart';
 import 'recognition_question_dialog.dart';
 import 'guide_live_question.dart';
@@ -315,6 +316,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
   /// 相机与假数据都是 [VisionSource]，UI 不再需要知道用的是哪一个
   /// （只有渲染预览时按 [_mode] 决定显示相机视图还是网格背景）。
   VisionSource? _source;
+  bool _cameraReleased = true;
   PhotoController? _photos;
   Timer? _photoTimer;
   int _photoTick = 0;
@@ -595,6 +597,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     _lastModelMode = null;
     _observedModelClasses = null;
     _timestampedResult = false;
+    if (_controlsOpen) _menuFrameReady.value = false;
     _sourceReady = false;
     _resultExpired = false;
     _detections = const [];
@@ -936,6 +939,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     await cancelled;
     await sceneCancelled;
     await disposed;
+    if (source is PlatformVision) _cameraReleased = source.releaseConfirmed;
   }
 
   Future<void> _replaceSource(SourceMode mode, int generation) async {
@@ -952,6 +956,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
       if (mode == SourceMode.camera) _feedback.cameraState('starting');
       final source = _makeSource(mode);
       _source = source;
+      if (source is PlatformVision) _cameraReleased = false;
       setState(() {
         _resetSourceResults();
         _status = '正在初始化（${source.displayName}）…';
@@ -1258,6 +1263,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
       _clearAnswer();
       _questionEvidence = null;
       _timestampedResult = false;
+      if (_controlsOpen) _menuFrameReady.value = false;
       _announcer.enabled = false;
       unawaited(_voice.stopOwned(SpeechChannel.environment));
       final message = _cameraHealth.issue?.message ?? '正在重新取得新畫面。';
@@ -1319,6 +1325,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     _timestampedResult = frame.observedAtMs != null;
     _lastResultAt = now.subtract(FrameFreshness.lifetime - remaining);
     _armResultExpiry(remaining);
+    if (_controlsOpen) _menuFrameReady.value = _freshQuestionView;
     final question = _answeredQuestion;
     if (question != null &&
         (viewChanged || _answerFor(question, frame.detections) != _answer)) {
@@ -1383,6 +1390,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
       _clearAnswer();
       _questionEvidence = null;
       _timestampedResult = false;
+      if (_controlsOpen) _menuFrameReady.value = false;
       _announcer.enabled = false;
       unawaited(_voice.stopOwned(SpeechChannel.environment));
       setState(() {
@@ -1430,6 +1438,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     final stopping = _stopVision();
     _transition = _transition.then((_) => stopping);
     _scene.dispose();
+    _menuFrameReady.dispose();
     _settingsFocus.dispose();
     super.dispose();
   }
@@ -1575,11 +1584,11 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
           onPressed: widget.onBack,
         ),
         question: GuideRoundAction(
-          key: const ValueKey('ask-recognition'),
-          icon: Icons.mic,
-          label: english ? 'Ask about the view' : '問目前畫面',
+          key: const ValueKey('guide-ai-assistant'),
+          icon: Icons.auto_awesome,
+          label: english ? 'AI Assistant' : 'AI 助手',
           size: GuideActionSize.camera,
-          onPressed: _canAsk ? _ask : null,
+          onPressed: _openAssistant,
         ),
         scene: GuideRoundAction(
           key: const ValueKey('live-scene-auto'),
@@ -1947,12 +1956,63 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     );
   }
 
+  bool _assistantOpen = false;
+  final _menuFrameReady = ValueNotifier(false);
+
+  Future<void> _openAssistant() async {
+    if (_assistantOpen || !_active || _controlsOpen) return;
+    _assistantOpen = true;
+    final resume = _requestedRunning;
+    try {
+      if (resume) _pauseRecognition();
+      var stopped = false;
+      try {
+        await _transition;
+        await _speechStop;
+        stopped = _cameraReleased;
+      } catch (_) {
+        // A failed stop must not transfer control to another camera client.
+      }
+      if (!stopped) {
+        if (mounted) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            SnackBar(
+              content: Text(
+                widget.settings.language == AppLanguage.english
+                    ? 'Could not pause recognition. Return home and retry.'
+                    : '未能暫停辨識，請返回首頁再試。',
+              ),
+            ),
+          );
+        }
+        return;
+      }
+      if (!mounted ||
+          !_active ||
+          _requestedRunning ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      await openAssistantChat(context, widget.settings);
+      if (mounted &&
+          _active &&
+          resume &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        await _startRecognition(resuming: true);
+      }
+    } finally {
+      _assistantOpen = false;
+    }
+  }
+
   Future<void> _showControls() async {
     if (_controlsOpen || !mounted) return;
     _controlsOpen = true;
     _stopSpeech();
     bool replay = false;
     bool openAccount = false;
+    bool ask = false;
+    _menuFrameReady.value = _freshQuestionView;
     try {
       replay =
           await showModalBottomSheet<bool>(
@@ -1986,6 +2046,21 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
                                 : '重聽目前辨識結果',
                           ),
                         ),
+                        if (!widget.developerControls &&
+                            _mode == SourceMode.camera)
+                          ValueListenableBuilder<bool>(
+                            valueListenable: _menuFrameReady,
+                            builder: (_, ready, _) => OutlinedButton(
+                              key: const ValueKey('ask-recognition'),
+                              onPressed: ready
+                                  ? () {
+                                      ask = true;
+                                      Navigator.pop(sheetContext);
+                                    }
+                                  : null,
+                              child: Text(context.tr('問目前畫面')),
+                            ),
+                          ),
                         if (_photos != null) ...[
                           const SizedBox(height: 12),
                           FilledButton.tonalIcon(
@@ -2042,6 +2117,10 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
       _controlsOpen = false;
       _announcer.reset();
       if (mounted) _settingsFocus.requestFocus();
+    }
+    if (ask && mounted && _canAsk) {
+      await _ask();
+      return;
     }
     if (openAccount && mounted) {
       widget.onAccount?.call();

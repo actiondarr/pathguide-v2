@@ -16,7 +16,7 @@ Future<void> openReadingDuringGuidance({
   final proceed = await showDialog<bool>(
     context: context,
     builder: (dialog) => AlertDialog(
-      title: Text(t('暫停導航並開啟閱讀？', 'Pause guidance and open reading?')),
+      title: Text(t('暫停導航並開啟 AI 助手？', 'Pause guidance and open AI Assistant?')),
       content: Text(
         t(
           '請先停低。目的地會保留。返回後要重新定位，先可以繼續。',
@@ -31,7 +31,7 @@ Future<void> openReadingDuringGuidance({
         ),
         FilledButton(
           onPressed: () => Navigator.pop(dialog, true),
-          child: Text(t('暫停並開啟閱讀', 'Pause and open reading')),
+          child: Text(t('暫停並開啟 AI 助手', 'Pause and open AI Assistant')),
         ),
       ],
     ),
@@ -43,8 +43,8 @@ Future<void> openReadingDuringGuidance({
         SnackBar(
           content: Text(
             t(
-              '未能確認相機已停止，閱讀未開啟。請重試。',
-              'Camera stop could not be confirmed. Reading was not opened. Retry.',
+              '未能確認相機已停止，AI 助手未開啟。請重試。',
+              'Camera stop could not be confirmed. AI Assistant was not opened. Retry.',
             ),
           ),
         ),
@@ -54,6 +54,14 @@ Future<void> openReadingDuringGuidance({
     return;
   }
   if (!context.mounted) return;
+  await openAssistantChat(context, settings);
+  if (context.mounted) onReturn();
+}
+
+Future<void> openAssistantChat(
+  BuildContext context,
+  AppSettings settings,
+) async {
   await Navigator.of(context).push<void>(
     MaterialPageRoute(
       builder: (reading) => ChatPage(
@@ -62,5 +70,4 @@ Future<void> openReadingDuringGuidance({
       ),
     ),
   );
-  if (context.mounted) onReturn();
 }

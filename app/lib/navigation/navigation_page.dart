@@ -3603,12 +3603,15 @@ class _NavigationPageState extends State<NavigationPage>
         resumeHint: '關閉求助後，按「繼續導航」重新定位。',
       ),
       question: GuideRoundAction(
-        icon: Icons.mic,
-        label: _text('問目前畫面', 'Ask about the view'),
+        key: const ValueKey('guide-ai-assistant'),
+        icon: Icons.auto_awesome,
+        label: _text('AI 助手', 'AI Assistant'),
         size: GuideActionSize.camera,
         labelPill: true,
         boldLabel: true,
-        onPressed: _canAskGuide ? _askGuide : null,
+        onPressed: !_blocked && !_crossing && _nav.hasTask
+            ? _readDuringTrip
+            : null,
       ),
       scene: GuideSceneAction(
         onCameraStage: true,
@@ -3708,6 +3711,19 @@ class _NavigationPageState extends State<NavigationPage>
         shrinkWrap: true,
         padding: const EdgeInsets.all(16),
         children: [
+          ListenableBuilder(
+            listenable: _recognition,
+            builder: (_, _) => OutlinedButton(
+              key: const ValueKey('ask-guide-view'),
+              onPressed: _canAskGuide
+                  ? () {
+                      Navigator.pop(sheetContext);
+                      unawaited(_askGuide());
+                    }
+                  : null,
+              child: Text(_text('問目前畫面', 'Ask about the view')),
+            ),
+          ),
           GuideRecognitionSettingsAction(
             asMenuItem: true,
             settings: widget.settings,
@@ -3853,10 +3869,6 @@ class _NavigationPageState extends State<NavigationPage>
                       },
               ),
           ],
-          _button(_text('開啟AI智能助手', 'Open AI Assistant'), () {
-            Navigator.pop(sheetContext);
-            unawaited(_readDuringTrip());
-          }),
           if (_nav.destination?.address case final address?
               when address.trim().isNotEmpty)
             Text(

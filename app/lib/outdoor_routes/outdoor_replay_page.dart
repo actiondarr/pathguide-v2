@@ -2588,10 +2588,11 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
         resumeHint: '關閉求助後，按「繼續重行」重新定位。',
       ),
       question: GuideRoundAction(
-        icon: Icons.mic,
-        label: tr('問目前畫面', 'Ask about the view'),
+        key: const ValueKey('guide-ai-assistant'),
+        icon: Icons.auto_awesome,
+        label: tr('AI 助手', 'AI Assistant'),
         size: GuideActionSize.camera,
-        onPressed: _canAskGuide ? _askGuide : null,
+        onPressed: !_leaving && _replay != null ? _readDuringTrip : null,
       ),
       scene: GuideRoundAction(
         icon: _sceneRequested ? Icons.stop : Icons.center_focus_strong,
@@ -2651,6 +2652,19 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
         shrinkWrap: true,
         padding: const EdgeInsets.all(16),
         children: [
+          ListenableBuilder(
+            listenable: _vision,
+            builder: (_, _) => OutlinedButton(
+              key: const ValueKey('ask-guide-view'),
+              onPressed: _canAskGuide
+                  ? () {
+                      Navigator.pop(sheetContext);
+                      unawaited(_askGuide());
+                    }
+                  : null,
+              child: Text(tr('問目前畫面', 'Ask about the view')),
+            ),
+          ),
           GuideRecognitionSettingsAction(
             asMenuItem: true,
             settings: settings,
@@ -2688,13 +2702,6 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
           if (_audioError != null) Text(_audioError!),
           if (_sceneRequested || _scene.preparationCode != null)
             Text(_localized(_scene.status)),
-          OutlinedButton(
-            onPressed: () {
-              Navigator.pop(sheetContext);
-              unawaited(_readDuringTrip());
-            },
-            child: Text(tr('開啟AI智能助手', 'Open AI Assistant')),
-          ),
           OutlinedButton(
             onPressed: () => Navigator.pop(sheetContext),
             child: Text(tr('關閉', 'Close')),
@@ -2851,6 +2858,12 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                     ),
                   ),
                   if (_showStartNotes) _startClues(),
+                  TextButton(
+                    onPressed: !_leaving && _replay != null
+                        ? _readDuringTrip
+                        : null,
+                    child: Text(tr('AI 助手', 'AI Assistant')),
+                  ),
                   TextButton(
                     onPressed: _canAskGuide ? _askGuide : null,
                     child: Text(tr('問目前畫面', 'Ask about the view')),

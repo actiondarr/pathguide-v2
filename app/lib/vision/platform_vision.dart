@@ -91,6 +91,10 @@ class PlatformVision implements VisionSource {
 
   bool _ready = false;
   bool _disposed = false;
+  bool _releaseConfirmed = false;
+
+  /// Disposal also completes on native errors. Only hand off after success.
+  bool get releaseConfirmed => _releaseConfirmed;
   Set<int> _acceptedClassIds = const <int>{};
   String? _loadError;
   String? _modelMode;
@@ -453,6 +457,7 @@ class PlatformVision implements VisionSource {
         await routeFeed!.stop();
       } else {
         await _method.invokeMethod<void>(VisionMethods.release);
+        _releaseConfirmed = true;
       }
     } on PlatformException {
       // 释放失败不影响退出。

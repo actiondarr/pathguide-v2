@@ -480,6 +480,44 @@ class _ShiftClockCamera extends MallCamera {
 
 void main() {
   testWidgets(
+    'AI shortcut pauses indoor guidance and returns without an old turn',
+    (t) async {
+      final h = _ActualIndoorHost(t);
+      await h.setup();
+      try {
+        await h.open();
+        await h.frame(3);
+        await h.frame(3);
+        expect(h.directional, isTrue);
+        final stops = h.native.calls.where((v) => v == 'stop').length;
+        await h.tapRound('AI 助手');
+        await h.tap('暫停並開啟 AI 助手');
+        await waitFor(t, find.byKey(const ValueKey('chat-camera')));
+        await t.pumpAndSettle();
+        expect(
+          h.native.calls.where((v) => v == 'stop').length,
+          greaterThan(stops),
+        );
+        expect(find.text('離線讀相片文字'), findsNothing);
+        await t.tap(find.byType(BackButton));
+        await t.pumpAndSettle();
+        expect(find.byKey(const ValueKey('chat-camera')), findsNothing);
+        expect(find.text('重新定位並繼續'), findsOneWidget);
+        for (final icon in [
+          Icons.turn_left_rounded,
+          Icons.turn_right_rounded,
+          Icons.arrow_upward_rounded,
+        ]) {
+          expect(find.byIcon(icon), findsNothing);
+        }
+      } finally {
+        await h.close();
+      }
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
+  testWidgets(
     'G76 a fresh wrong-floor sign must stop walking even if comparison subsequently fails',
     (t) async {
       final h = _ActualIndoorHost(t, english: false, compact: false);

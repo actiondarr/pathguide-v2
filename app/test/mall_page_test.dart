@@ -13,7 +13,6 @@ import 'package:pathguide/mall/mall_record_page.dart';
 import 'package:pathguide/mall/mall_recording.dart';
 import 'package:pathguide/mall/mall_store.dart';
 import 'package:pathguide/settings/app_settings.dart';
-import 'package:pathguide/ui/guide_design.dart';
 import 'package:pathguide/vision/camera_health.dart';
 import 'package:pathguide/vision/detection.dart';
 import 'package:pathguide/vision/vision_source.dart';
@@ -1036,13 +1035,12 @@ void main() {
       await preferences.setFeedbackEnabled(false);
       await tester.pumpAndSettle();
       expect(find.text('記錄回饋'), findsNothing);
+      await tester.tap(find.byTooltip('更多操作'));
+      await tester.pumpAndSettle();
       bool askEnabled() =>
           tester
-              .widget<GuideRoundAction>(
-                find.byWidgetPredicate(
-                  (widget) =>
-                      widget is GuideRoundAction && widget.label == '問目前畫面',
-                ),
+              .widget<OutlinedButton>(
+                find.byKey(const ValueKey('ask-guide-view')),
               )
               .onPressed !=
           null;
@@ -1101,6 +1099,8 @@ void main() {
       expect(askEnabled(), isTrue);
       await tester.pump(const Duration(seconds: 4));
       expect(askEnabled(), isFalse);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
       final semantics = tester.ensureSemantics();
       for (final label in ['重聽目前狀態', '暫停室內導航']) {
         expect(find.bySemanticsLabel(label), findsOneWidget);

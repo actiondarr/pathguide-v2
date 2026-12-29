@@ -61,6 +61,7 @@ void main() {
   tearDownAll(() => models.deleteSync(recursive: true));
   final testerBinding = TestWidgetsFlutterBinding.ensureInitialized();
   final visionCalls = <String>[];
+  bool failRelease = false;
   final loadedModels = <Map<Object?, Object?>>[];
   // Legacy UI fixtures deliberately simulate a successful mixed10 fallback
   // when the pilot compile flag is enabled. Real dual-capability transitions
@@ -100,6 +101,7 @@ void main() {
   setUp(() {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     visionCalls.clear();
+    failRelease = false;
     diagnostics.clear();
     loadedModels.clear();
     simulateDual = false;
@@ -177,6 +179,9 @@ void main() {
       const MethodChannel('hk.pathguide/vision'),
       (call) async {
         visionCalls.add(call.method);
+        if (failRelease && call.method == 'release') {
+          throw PlatformException(code: 'camera_stop_unconfirmed');
+        }
         if (call.method == 'loadModel') {
           loadedModels.add(Map<Object?, Object?>.from(call.arguments as Map));
         }
@@ -251,6 +256,15 @@ void main() {
       messenger.setMockMethodCallHandler(MethodChannel(name), null);
     }
   });
+
+  Future<void> openViewQuestion(WidgetTester tester) async {
+    final question = find.byKey(const ValueKey('ask-recognition'));
+    if (question.evaluate().isEmpty) {
+      await tester.tap(find.byKey(const ValueKey('vision-settings-button')));
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(question);
+  }
 
   Future<void> flushAsync(WidgetTester tester) async {
     // PlatformVision materializes the bundled model through multiple real async
@@ -1545,7 +1559,7 @@ void main() {
             );
             questionFrame(.15);
             await flushAsync(tester);
-            final label = english ? 'Ask about the view' : '問目前畫面';
+            final label = english ? 'AI Assistant' : 'AI 助手';
             expect(find.bySemanticsLabel(label), findsOneWidget);
             final ask = find.byTooltip(label).hitTestable();
             expect(ask, findsOneWidget);
@@ -1575,8 +1589,23 @@ void main() {
               'g63-v1-live-${english ? "en" : "zh"}-${compact ? "compact" : "normal"}',
             );
             await tester.tap(ask);
+            await flushAsync(tester);
             await tester.pumpAndSettle();
-            expect(find.widgetWithText(AlertDialog, label), findsOneWidget);
+            expect(find.byKey(const ValueKey('chat-camera')), findsOneWidget);
+            await tester.tap(find.byType(BackButton));
+            await tester.pumpAndSettle();
+            await flushAsync(tester);
+            questionFrame(.15);
+            await flushAsync(tester);
+            await tester.tap(
+              find.byKey(const ValueKey('vision-settings-button')),
+            );
+            await tester.pumpAndSettle();
+            final question = english ? 'Ask about the view' : '問目前畫面';
+            expect(find.bySemanticsLabel(question), findsOneWidget);
+            await tester.tap(find.byKey(const ValueKey('ask-recognition')));
+            await tester.pumpAndSettle();
+            expect(find.widgetWithText(AlertDialog, question), findsOneWidget);
             expect(tester.takeException(), isNull);
             await tester.binding.handlePopRoute();
             await tester.pumpAndSettle();
@@ -1589,6 +1618,45 @@ void main() {
       );
     }
   }
+
+  testWidgets(
+    'AI shortcut refuses an unconfirmed camera release even on retry',
+    (tester) async {
+      await start(tester, initialSection: AppSection.explore);
+      failRelease = true;
+      for (var i = 0; i < 2; i++) {
+        await tester.tap(find.byTooltip('AI 助手'));
+        await flushAsync(tester);
+        await tester.pumpAndSettle();
+        expect(visionCalls, contains('release'));
+        expect(find.byKey(const ValueKey('chat-camera')), findsNothing);
+        expect(find.text('未能暫停辨識，請返回首頁再試。'), findsOneWidget);
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+      }
+      await close(tester);
+    },
+  );
+
+  testWidgets('AI shortcut keeps manually paused recognition paused', (
+    tester,
+  ) async {
+    await start(tester, initialSection: AppSection.explore);
+    await tester.tap(find.byTooltip('暫停辨識'));
+    await flushAsync(tester);
+    await tester.pumpAndSettle();
+    final before = visionCalls.where((c) => c == 'loadModel').length;
+    await tester.tap(find.byTooltip('AI 助手'));
+    await flushAsync(tester);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chat-camera')), findsOneWidget);
+    await tester.tap(find.byType(BackButton));
+    await flushAsync(tester);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('繼續辨識'), findsOneWidget);
+    expect(visionCalls.where((c) => c == 'loadModel').length, before);
+    await close(tester);
+  });
 
   testWidgets(
     'trial and fallback status visible on actual Flutter shared recognition screen',
@@ -1639,7 +1707,7 @@ void main() {
       questionFrame(.15);
       await flushAsync(tester);
       Future<void> ask() async {
-        await tester.tap(find.byKey(const ValueKey('ask-recognition')));
+        await openViewQuestion(tester);
         await tester.pumpAndSettle();
         speechCalls.clear();
         await tester.tap(find.text('粵語提問（離線）'));
@@ -1702,7 +1770,7 @@ void main() {
       await start(tester);
       questionFrame(.5);
       await flushAsync(tester);
-      await tester.tap(find.byKey(const ValueKey('ask-recognition')));
+      await openViewQuestion(tester);
       await tester.pumpAndSettle();
       await tester.tap(find.text('粵語提問（離線）'));
       await tester.pumpAndSettle();
@@ -1730,7 +1798,7 @@ void main() {
 
   Future<void> enterNaturalQuestion(WidgetTester tester, String text) async {
     await flushAsync(tester);
-    await tester.tap(find.byKey(const ValueKey('ask-recognition')));
+    await openViewQuestion(tester);
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), text);
     await tester.testTextInput.receiveAction(TextInputAction.send);
@@ -1877,7 +1945,7 @@ void main() {
           return personInFrame;
         },
       );
-      await tester.tap(find.text('問目前畫面'));
+      await openViewQuestion(tester);
       await tester.pumpAndSettle();
       expect(find.byType(TextField), findsNothing);
       questionFrame(.15, empty: true);
@@ -2726,7 +2794,7 @@ void main() {
               final pause = find.byKey(
                 const ValueKey('recognition-start-pause'),
               );
-              final ask = find.byKey(const ValueKey('ask-recognition'));
+              final ask = find.byKey(const ValueKey('guide-ai-assistant'));
               final more = find.byKey(const ValueKey('vision-settings-button'));
               for (final f in [pause, ask, more]) {
                 expect(f.hitTestable(), findsOneWidget);
