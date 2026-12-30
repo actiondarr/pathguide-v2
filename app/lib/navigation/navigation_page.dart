@@ -3415,7 +3415,7 @@ class _NavigationPageState extends State<NavigationPage>
             cameraFailure ??
             cameraStatus ??
             (_recognition.cameraHealthNotice == null
-                ? null
+                ? (_recognition.modelControlNotice == null ? null : appText(_recognition.modelControlNotice!, widget.settings.language))
                 : appText(
                     _recognition.cameraHealthNotice!,
                     widget.settings.language,

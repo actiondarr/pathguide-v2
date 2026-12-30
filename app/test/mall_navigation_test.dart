@@ -318,7 +318,8 @@ void main() {
       replay.see(fork.book.endViewId, 11);
       expect(nav.lastConfirmed?.name, 'KFC 分叉');
       expect(nav.cue.kind, MallCueKind.passageClosed);
-      // Closure replans only after fresh stationary aligned anchor proof.
+      // The counter changed after closure. The old fork alone no longer
+      // proves which direction we entered from.
       replay.see(
         fork.corridor.endViewId,
         11,
@@ -331,7 +332,14 @@ void main() {
         aligned: true,
         stationarySample: 2,
       );
-      replay.see(fork.glasses.approachViewId, 14);
+      expect(nav.cue.direction, isNull);
+      expect(nav.cue.hold, MallHoldReason.revisitedAnchor);
+      replay.see(fork.corridor.approachViewId, 11);
+      replay.see(fork.corridor.endViewId, 14, aligned: true, stationarySample: 3);
+      expect(nav.cue.direction, isNull);
+      replay.see(fork.corridor.endViewId, 14, aligned: true, stationarySample: 4);
+      expect(nav.cue.direction, MallDirection.straight);
+      replay.see(fork.glasses.approachViewId, 17);
       expect(nav.cue.kind, MallCueKind.prepareTurn);
       expect(nav.cue.direction, MallDirection.left);
     },
@@ -359,8 +367,11 @@ void main() {
   test('walking without a matching view withdraws the earlier direction', () {
     final fork = MallFork();
     final r = Replay(fork)..toFork();
+    final turn = r.navigation.cue;
     r.see(null, 7);
-    expect(r.navigation.cue.kind, MallCueKind.turn);
+    expect(r.navigation.cue.kind, MallCueKind.lost);
+    expect(r.navigation.cue.direction, isNull);
+    expect(r.navigation.committedCueCurrentAt(turn, r.now), isFalse);
 
     r.see(null, 9);
 

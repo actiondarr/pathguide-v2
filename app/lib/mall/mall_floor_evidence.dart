@@ -5,9 +5,12 @@ import 'mall_map.dart';
 class MallFloorEvidence {
   const MallFloorEvidence._();
 
-  static String _normal(String text) => String.fromCharCodes(
+  static String _surface(String text) => String.fromCharCodes(
     text.runes.map((r) => r >= 0xff01 && r <= 0xff5e ? r - 0xfee0 : r),
-  ).trim().toUpperCase().replaceAll(RegExp(r'\s+'), '');
+  ).trim().toUpperCase();
+
+  static String _normal(String text) =>
+      _surface(text).replaceAll(RegExp(r'\s+'), '');
 
   static String? _key(String text) {
     final token = _normal(text);
@@ -84,13 +87,93 @@ class MallFloorEvidence {
     ],
   }..remove('');
 
+  static final _fullWidth = RegExp(r'[！-～]');
+
+  // Preserve the original token boundaries for contradiction checks. Scan
+  // normalized text as well only when OCR actually emitted full-width glyphs.
+  static Iterable<String> _vetoTerms(
+    Iterable<String> lines,
+    Set<String> mentions,
+  ) sync* {
+    yield* mentions;
+    yield* _terms(lines.where(_fullWidth.hasMatch).map(_surface));
+  }
+
+  // Reads one complete sign, not a floor-code substring or a token found inside
+  // a brand. Keep only normal spacing within a floor expression, never join
+  // separated digits/words to manufacture a match.
+  static final _floorWithSpaces = RegExp(
+    r'^(?:GROUND\s+FLOOR|G\s*/\s*F|(?:LEVEL|[LFB])\s*[0-9]{1,3}(?:\s*(?:/\s*F|F|樓|層))?|(?:第\s*)?(?:[0-9]{1,3}|[一二兩三四五六七八九十零〇]{1,3})\s*(?:/\s*F|F|樓|層))$',
+  );
+  // Custom map naming remains unrestricted. Only a recognisable physical
+  // level designation may supply positive evidence from an exact OCR match.
+  static final _namedLevel = RegExp(
+    r'^(?:[UL]G[0-9]{0,2}|M(?:/F)?|R/?F|MEZZANINE|ROOF|上層|中層|下層|閣樓|平台層|地庫|天台)$',
+  );
+  static bool _wholeSign(String line, String expected, String? expectedKey) {
+    if (line.isEmpty) return false;
+    if (expectedKey == null) {
+      return line == expected && _namedLevel.hasMatch(line);
+    }
+    if (line.contains(RegExp(r'\s')) && !_floorWithSpaces.hasMatch(line)) {
+      return false;
+    }
+    return _key(line) == expectedKey;
+  }
+
+  static const _exit =
+      r'(?:[A-Z][0-9]{0,2}\s*出口|出口\s*[A-Z][0-9]{0,2}|EXIT\s+[A-Z][0-9]{0,2})';
+  static final _exitLabel = RegExp('^$_exit\$');
+  static final _adjacentExit = RegExp('^$_exit\\s+|\\s+$_exit\$');
+  static final _currentFloor = RegExp(
+    r'^(?:CURRENT FLOOR|CURRENT LEVEL|目前樓層|所在樓層|現時樓層)\s*:\s*(.+)$',
+  );
+
   static bool reads(String floorSign, Iterable<String> text) {
-    final expected = _normal(floorSign);
+    final expected = _surface(floorSign);
     if (expected.isEmpty) return false;
     final expectedKey = _key(expected);
-    final terms = _terms(text);
-    return terms.contains(expected) ||
-        (expectedKey != null && terms.any((word) => _key(word) == expectedKey));
+    final observations = text.toList(growable: false);
+    // Positive proof is a subset of previously recognised evidence. A newly
+    // understood sign format must not silently grant an extra navigation cue.
+    final mentions = _terms(observations);
+    if (!mentions.contains(_normal(expected)) &&
+        (expectedKey == null || !mentions.any((m) => _key(m) == expectedKey))) {
+      return false;
+    }
+    if (_vetoTerms(observations, mentions).any((word) {
+      final key = _key(word);
+      return key != null && key != expectedKey;
+    })) {
+      return false;
+    }
+    var witnessed = false;
+    for (final raw in observations.expand((s) => s.split(RegExp(r'[\r\n]+')))) {
+      final line = _surface(raw);
+      if (line.isEmpty || _exitLabel.hasMatch(line)) continue;
+      // A neighbouring complete exit label can be a separate observation or
+      // part of the same line. An instruction to go to an exit is not a label.
+      final sign = line.replaceFirst(_adjacentExit, '');
+      final label = _currentFloor.firstMatch(sign)?.group(1) ?? sign;
+      if (_wholeSign(label, expected, expectedKey)) {
+        witnessed = true;
+        continue;
+      }
+      // A single line can repeat one designation in two languages. Every
+      // component must mean that same floor: e.g. "G/F 地下", not "500 G".
+      final parts = label.split(RegExp(r'[\s,、;|]+'));
+      if (parts.length > 1 &&
+          parts.every((part) => _wholeSign(part, expected, expectedKey))) {
+        witnessed = true;
+        continue;
+      }
+      // Native OCR supplies strings without boxes or sign provenance. Do not
+      // detach G from 500 on a neighbouring line, or L7 from a direction,
+      // directory, advertisement or ambiguous context. Missing proof is not
+      // a contrary floor, and does not clear an earlier contradiction.
+      return false;
+    }
+    return witnessed;
   }
 
   static bool conflicts(
@@ -108,7 +191,10 @@ class MallFloorEvidence {
     // fail closed rather than choosing one of them.
     if (labelKey != null && signKey != null && labelKey != signKey) return true;
     final expectedKey = signKey ?? labelKey;
-    final words = _terms(text);
+    // Keep vetoes broader than positive witnesses, including mentions inside
+    // mixed-language or fullwidth directory text.
+    final lines = text.toList(growable: false);
+    final words = _vetoTerms(lines, _terms(lines)).toSet();
     if (map.floors.values.any(
       (floor) =>
           floor.id != floorId &&

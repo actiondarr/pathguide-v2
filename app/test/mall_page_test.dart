@@ -18,6 +18,7 @@ import 'package:pathguide/vision/detection.dart';
 import 'package:pathguide/vision/vision_source.dart';
 
 import 'support/h5_runtime_controls.dart';
+import 'support/yolo26_fixture.dart';
 
 import 'captured_route_store_test.dart' show TestVault;
 import 'recognition_session_test.dart' as vision;
@@ -1072,6 +1073,8 @@ void main() {
             cameraHealth: health,
             observedAtMs: base + at,
             modelMode: mode,
+            // This callback observed the primary group, not merely a mode change.
+            observedClassIds: y26PrimaryIds.toSet(),
             detections: const [],
             inferenceMs: 1,
             frameWidth: 640,
@@ -1080,7 +1083,7 @@ void main() {
         );
       }
 
-      emitRecognitionFrame(CameraViewIssue.clear, -800);
+      emitRecognitionFrame(CameraViewIssue.clear, -300);
       await tester.pump();
       await tester.pump();
       expect(
@@ -1092,13 +1095,13 @@ void main() {
       );
       expect(find.text('物件辨識運作中'), findsOneWidget);
       await captureG15(tester, 'g18-indoor-ask-ready');
-      emitRecognitionFrame(CameraViewIssue.viewChanged, -600);
+      emitRecognitionFrame(CameraViewIssue.viewChanged, -200);
       await tester.pump();
       expect(askEnabled(), isFalse);
       emitRecognitionFrame(
         CameraViewIssue.clear,
-        -400,
-        mode: 'mixed10_fallback',
+        -100,
+        mode: 'primary_only',
       );
       await tester.pump();
       expect(askEnabled(), isTrue);

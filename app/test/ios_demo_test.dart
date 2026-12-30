@@ -18,7 +18,9 @@ import 'package:pathguide/ui/app_theme.dart';
 import 'package:pathguide/ui/demo_page.dart';
 import 'package:pathguide/vision/vision_preview.dart';
 import 'package:pathguide/vision/question_intent.dart';
-import 'package:pathguide/vision/pilot_frame_capabilities.dart';
+
+import 'support/yolo26_fixture.dart';
+
 import 'package:pathguide/vision/platform_vision.dart'
     show dualModelTrialEnabled;
 
@@ -44,44 +46,34 @@ void main() {
     // Widgets exercise native replies rather than asset-channel scheduling.
     // Use the exact bundled bytes, loaded outside the fake widget clock;
     // production SHA-256, size, extraction and manifest checks still run.
-    // Default-mode UI tests use mixed10 only; the exact pilot bytes are
-    // mandatory when and only when the compile-time trial is enabled.
-    for (final name
-        in dualModelTrialEnabled
-            ? ['yolo26s-pathguide', 'yolo26n-coco']
-            : <String>[]) {
-      for (final suffix in ['json', 'tflite']) {
-        final key = 'assets/models/$name.$suffix';
-        modelFixtureAssets[key] = ByteData.sublistView(
-          File(key).readAsBytesSync(),
-        );
-      }
-    }
+    modelFixtureAssets.addAll(y26FixtureAssets(dual: dualModelTrialEnabled));
   });
   tearDownAll(() => models.deleteSync(recursive: true));
   final testerBinding = TestWidgetsFlutterBinding.ensureInitialized();
   final visionCalls = <String>[];
   bool failRelease = false;
   final loadedModels = <Map<Object?, Object?>>[];
-  // Legacy UI fixtures deliberately simulate a successful mixed10 fallback
-  // when the pilot compile flag is enabled. Real dual-capability transitions
-  // are exercised separately by pilot_frame_capabilities_test.
-  bool simulateDual = false;
-  Map<String, Object> fallbackMetadata({bool loaded = false}) {
-    if (loadedModels.isEmpty || loadedModels.last['dualTrialPaths'] == null) {
-      return const {};
-    }
-    final classes = simulateDual
-        ? PilotFrameCapabilities.both
-        : PilotFrameCapabilities.mixed10;
-    return {
-      'modelMode': simulateDual ? 'dual_trial' : 'mixed10_fallback',
-      'supportedClassIds': classes.toList(),
-      'observedClassIds': loaded ? <int>[] : classes.toList(),
-      'modelEvidenceAgeMs': 0,
-      if (!loaded) 'observedAtMs': DateTime.now().millisecondsSinceEpoch,
-    };
-  }
+  bool simulatePrimaryOnly = false;
+  bool simulatePaused = false;
+  bool simulateRestricted = false;
+  String getModeNotice() => simulatePaused
+      ? y26PausedNotice
+      : !simulatePrimaryOnly && dualModelTrialEnabled
+      ? y26DualNotice
+      : y26PrimaryNotice;
+  Map<String, Object> modelMetadata({
+    bool loaded = false,
+    List<int>? observed,
+  }) => {
+    ...y26Metadata(
+      dual: !simulatePrimaryOnly && y26HasAux(loadedModels.lastOrNull),
+      loaded: loaded,
+      observed: observed,
+      paused: simulatePaused,
+      restricted: simulateRestricted,
+    ),
+    if (!loaded) 'observedAtMs': DateTime.now().millisecondsSinceEpoch,
+  };
 
   final speechCalls = <MethodCall>[];
   var failSpeechSetup = false;
@@ -104,7 +96,9 @@ void main() {
     failRelease = false;
     diagnostics.clear();
     loadedModels.clear();
-    simulateDual = false;
+    simulatePrimaryOnly = false;
+    simulatePaused = false;
+    simulateRestricted = false;
     speechCalls.clear();
     failSpeechSetup = false;
     denyCamera = false;
@@ -115,8 +109,6 @@ void main() {
     scenePreparationFailures = 0;
     sceneObservationEnabled = false;
     pendingCamera = null;
-    rootBundle.evict('assets/models/detector.json');
-    rootBundle.evict('assets/models/detector.tflite');
     for (final key in modelFixtureAssets.keys) {
       rootBundle.evict(key);
     }
@@ -127,12 +119,13 @@ void main() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMessageHandler('flutter/assets', (message) {
       final key = const StringCodec().decodeMessage(message);
-      if (delayedRetryManifest && key == 'assets/models/detector.json') {
+      if (delayedRetryManifest &&
+          key == 'assets/models/yolo26s-pathguide.json') {
         // Deterministic delayed fixture, not a delay in the real app or model.
         return Future<ByteData?>.delayed(
           const Duration(milliseconds: 250),
           () => ByteData.sublistView(
-            File('assets/models/detector.json').readAsBytesSync(),
+            File('assets/models/yolo26s-pathguide.json').readAsBytesSync(),
           ),
         );
       }
@@ -207,14 +200,9 @@ void main() {
           'openCameraSettings' => settingsOpened,
           'modelDir' => models.path,
           'loadModel' => <String, Object>{
-            ...fallbackMetadata(loaded: true),
+            ...modelMetadata(loaded: true),
             'loaded': true,
-            'classes':
-                (call.arguments as Map)['model'].toString().contains(
-                  'detector-hk9',
-                )
-                ? 9
-                : 10,
+            'classes': 18,
             'inputSize': 640,
           },
           'status' => <String, Object>{
@@ -528,7 +516,8 @@ void main() {
         await flushAsync(tester);
       }
 
-      const bin = {
+      Map<String, Object> bin() => {
+        ...modelMetadata(),
         'detections': [
           {'id': 7, 'score': .95, 'cx': .5, 'cy': .5, 'w': .2, 'h': .2},
         ],
@@ -537,13 +526,13 @@ void main() {
       };
       for (var i = 0; i < 2; i++) {
         await send('scene', {'epoch': 1, 'issue': 'motion-unavailable'});
-        await send('frame', bin);
+        await send('frame', bin());
       }
       expect(messages, ['場景描述暫時未能更新。物件播報已關閉。']);
       expect(find.text(messages.single), findsOneWidget);
       await settings.setObjectSpeech(true);
       await tester.pump();
-      await send('frame', bin);
+      await send('frame', bin());
       expect(messages.last, '畫面中央，垃圾桶');
       expect(speechCalls.where((c) => c.method == 'speak'), isEmpty);
       expect(visionCalls.where((c) => c == 'captureSceneFrame'), isEmpty);
@@ -566,7 +555,7 @@ void main() {
             .handlePlatformMessage(
               'hk.pathguide/vision/frame',
               const StandardMethodCodec().encodeSuccessEnvelope({
-                ...fallbackMetadata(),
+                ...modelMetadata(),
                 'detections': [
                   {'id': 7, 'score': .95, 'cx': .5, 'cy': .5, 'w': .2, 'h': .2},
                 ],
@@ -803,7 +792,7 @@ void main() {
             .handlePlatformMessage(
               'hk.pathguide/vision/frame',
               const StandardMethodCodec().encodeSuccessEnvelope({
-                ...fallbackMetadata(),
+                ...modelMetadata(),
                 'detections': [
                   if (withObject)
                     {
@@ -991,7 +980,7 @@ void main() {
     await tester.scrollUntilVisible(find.text('模型資料'), 180);
     await tester.tap(find.text('模型資料'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('10 類 · 10.70 MB'), findsOneWidget);
+    expect(find.textContaining('18 類 · 38.21 MB'), findsOneWidget);
     expect(visionCalls, isNot(contains('startPreview')));
     await tester.scrollUntilVisible(find.text('返回設定'), -180);
     await tester.tap(find.text('返回設定'));
@@ -1129,60 +1118,25 @@ void main() {
     await close(tester);
   });
 
-  testWidgets('model selector reloads matching model and class mapping', (
-    tester,
-  ) async {
-    await start(tester);
-    expect(loadedModels.last['classIds'], <int>[
-      6,
-      11,
-      7,
-      8,
-      9,
-      24,
-      1,
-      49,
-      26,
-      18,
-    ]);
-    await openControls(tester);
-    await tester.ensureVisible(find.text('原版九類'));
-    await tester.tap(find.text('原版九類'));
-    await tester.pump();
-    await flushAsync(tester);
-    expect(
-      loadedModels.last['model'].toString(),
-      endsWith('detector-hk9.tflite'),
-    );
-    expect(loadedModels.last['classIds'], <int>[
-      11,
-      7,
-      8,
-      50,
-      49,
-      6,
-      9,
-      51,
-      24,
-    ]);
-    await tester.tap(find.text('新版十類'));
-    await tester.pump();
-    await flushAsync(tester);
-    expect(loadedModels.last['model'].toString(), endsWith('/detector.tflite'));
-    expect(loadedModels.last['classIds'], <int>[
-      6,
-      11,
-      7,
-      8,
-      9,
-      24,
-      1,
-      49,
-      26,
-      18,
-    ]);
-    await close(tester);
-  });
+  testWidgets(
+    'current model details match the actual 26s mapping and cannot activate a retired model',
+    (tester) async {
+      await start(tester);
+      final request = loadedModels.single;
+      expect(request['model'], endsWith('yolo26s-pathguide.tflite'));
+      expect(request['classIds'], orderedEquals(y26PrimaryIds));
+      expect((request['tensorContract'] as Map)['inputLayout'], 'NCHW');
+      expect(y26HasAux(request), dualModelTrialEnabled);
+      await openControls(tester);
+      final info = find.byKey(const ValueKey('recognition-model'));
+      await tester.ensureVisible(info);
+      expect(info, findsOneWidget);
+      expect(find.text('原版九類'), findsNothing);
+      expect(find.text('新版十類'), findsNothing);
+      expect(loadedModels, hasLength(1));
+      await close(tester);
+    },
+  );
 
   testWidgets(
     'developer details show camera counters without restarting preview',
@@ -1513,18 +1467,27 @@ void main() {
     await close(tester);
   });
 
-  void questionFrame(double x, {int? observedAtMs, bool empty = false}) {
+  void questionFrame(
+    double x, {
+    int? observedAtMs,
+    bool empty = false,
+    bool bothObserved = false,
+  }) {
     ServicesBinding.instance.channelBuffers.push(
       'hk.pathguide/vision/frame',
       const StandardMethodCodec().encodeSuccessEnvelope({
-        ...fallbackMetadata(),
+        ...modelMetadata(
+          observed: bothObserved && y26HasAux(loadedModels.lastOrNull)
+              ? y26DualIds
+              : null,
+        ),
         'detections': [
           if (!empty)
             {'id': 7, 'score': .95, 'cx': x, 'cy': .5, 'w': .1, 'h': .2},
         ],
         'frameWidth': 1280,
         'frameHeight': 720,
-        // Native pilot and fallback frames must carry fresh evidence time (R7).
+        // Native model frames must carry fresh evidence time (R7).
         'observedAtMs': observedAtMs ?? DateTime.now().millisecondsSinceEpoch,
       }),
       (_) {},
@@ -1659,28 +1622,105 @@ void main() {
   });
 
   testWidgets(
-    'trial and fallback status visible on actual Flutter shared recognition screen',
+    'current runtime mode and only its fresh result appear on the shared Flutter recognition screen',
     (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(430, 932);
       addTearDown(tester.view.reset);
-      simulateDual = true;
       await start(tester, initialSection: AppSection.explore);
+      // Drive the actual EventChannel, more-controls button, label painter
+      // and semantics. These are native test inputs, not camera predictions.
+      List<int> visibleIds() =>
+          painter(tester).mapped.map((m) => m.detection.id).toList();
+      Future<void> checkAsk(bool allowed) async {
+        await tester.tap(find.byKey(const ValueKey('vision-settings-button')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        final ask = tester.widget<OutlinedButton>(
+          find.byKey(const ValueKey('ask-recognition')),
+        );
+        expect(ask.onPressed != null, allowed);
+        await closeControls(tester);
+      }
+
+      Future<void> publish(
+        List<int> ids,
+        List<int> observed, {
+        bool statusOnly = false,
+      }) async {
+        ServicesBinding.instance.channelBuffers.push(
+          'hk.pathguide/vision/frame',
+          const StandardMethodCodec().encodeSuccessEnvelope({
+            ...modelMetadata(observed: observed),
+            if (statusOnly) 'modelStatusOnly': true,
+            'frameWidth': 1280,
+            'frameHeight': 720,
+            'detections': [
+              for (final id in ids)
+                {
+                  'id': id,
+                  'score': .95,
+                  'cx': .85,
+                  'cy': .5,
+                  'w': .15,
+                  'h': .2,
+                },
+            ],
+          }),
+          (_) {},
+        );
+        await flushAsync(tester);
+      }
+
       questionFrame(.15);
       await flushAsync(tester);
+      expect(find.text('${getModeNotice()} 辨識到：畫面左邊，垃圾桶'), findsOneWidget);
       if (dualModelTrialEnabled) {
-        expect(find.text('雙模型試驗辨識中。'), findsOneWidget);
-        expect(find.text('雙模型試驗辨識中。 辨識到：畫面左邊，垃圾桶'), findsOneWidget);
-        await capture(tester, 'dual-recognition-trial');
-        simulateDual = false;
-        questionFrame(.85);
+        expect(y26HasAux(loadedModels.single), isTrue);
+        await capture(tester, 'dual-recognition-active');
+        await publish([57], y26AuxiliaryIds);
+        expect(visibleIds(), [57]); // Normal 26n can identify cars.
+        simulateRestricted = true;
+        await publish([], const [], statusOnly: true);
+        expect(
+          visibleIds(),
+          isEmpty,
+        ); // Revoke last car, even before a new capture.
+        await checkAsk(false);
+        await publish([6, 11, 57], y26RestrictedAuxiliaryIds);
+        expect(visibleIds(), [6, 11]);
+        await checkAsk(true);
+        questionFrame(.5);
         await flushAsync(tester);
-        expect(find.text('雙模型試驗已回退至基本辨識，支援類別較少。 辨識到：畫面右邊，垃圾桶'), findsOneWidget);
-        await capture(tester, 'dual-recognition-fallback');
-      } else {
-        expect(find.text('辨識到：畫面左邊，垃圾桶'), findsOneWidget);
-        expect(find.text('雙模型試驗辨識中。'), findsNothing);
+        expect(find.text('$y26RestrictedNotice 辨識到：畫面中央，垃圾桶'), findsOneWidget);
+        await capture(tester, 'dual-recognition-restricted');
+        simulateRestricted = false;
       }
+      simulatePrimaryOnly = true;
+      await publish([7, 6], y26PrimaryIds);
+      expect(find.text('$y26PrimaryNotice 辨識到：畫面右邊，垃圾桶'), findsOneWidget);
+      expect(visibleIds(), [7]);
+      await capture(tester, 'recognition-primary-only');
+      simulatePaused = true;
+      await publish([], const [], statusOnly: true);
+      expect(find.textContaining(y26PausedNotice), findsWidgets);
+      expect(find.textContaining('辨識到：畫面右邊，垃圾桶'), findsNothing);
+      expect(visibleIds(), isEmpty);
+      await checkAsk(false);
+
+      simulatePaused = false;
+      simulatePrimaryOnly = false;
+      await publish([], const [], statusOnly: true);
+      expect(visibleIds(), isEmpty);
+      await checkAsk(false);
+      if (dualModelTrialEnabled) {
+        await publish([57], y26AuxiliaryIds);
+        expect(visibleIds(), [57]);
+      } else {
+        await publish([8], y26PrimaryIds);
+        expect(visibleIds(), [8]);
+      }
+      await checkAsk(true);
       await close(tester);
     },
   );
@@ -1729,14 +1769,7 @@ void main() {
       questionFrame(.15);
       await flushAsync(tester);
       expect(find.text('畫面右邊，垃圾桶'), findsNothing);
-      expect(
-        find.text(
-          loadedModels.last['dualTrialPaths'] == null
-              ? '辨識到：畫面左邊，垃圾桶'
-              : '雙模型試驗已回退至基本辨識，支援類別較少。 辨識到：畫面左邊，垃圾桶',
-        ),
-        findsOneWidget,
-      );
+      expect(find.text('${getModeNotice()} 辨識到：畫面左邊，垃圾桶'), findsOneWidget);
       result = Completer<Object?>();
       await ask();
       await tester.tap(find.text('停止收音'));
@@ -1793,7 +1826,11 @@ void main() {
   );
 
   const naturalQuestion = '唔該幫我睇吓左手邊有啲乜嘢';
-  const personInFrame = {'intent': 'objects', 'labelId': 6, 'region': 'left'};
+  final unobservedInFrame = {
+    'intent': 'objects',
+    'labelId': dualModelTrialEnabled ? 6 : 8,
+    'region': 'left',
+  };
   const binInFrame = {'intent': 'objects', 'labelId': 7, 'region': 'left'};
 
   Future<void> enterNaturalQuestion(WidgetTester tester, String text) async {
@@ -1873,7 +1910,14 @@ void main() {
           return outcome;
         },
       );
-      questionFrame(.15, observedAtMs: DateTime.now().millisecondsSinceEpoch);
+      // This test isolates AI fallback. Supply both fresh observed groups
+      // for an unrestricted "what's on my left?" question. A partial group
+      // is checked separately below and cannot imply full coverage.
+      questionFrame(
+        .15,
+        observedAtMs: DateTime.now().millisecondsSinceEpoch,
+        bothObserved: true,
+      );
       await tester.pump();
       await enterNaturalQuestion(tester, naturalQuestion);
       speechCalls.clear();
@@ -1891,6 +1935,51 @@ void main() {
       await close(tester);
     });
   }
+
+  testWidgets(
+    'offline general question requires full mode coverage from a fresh capture',
+    (tester) async {
+      await start(tester, initialSection: AppSection.explore);
+      Future<void> askLeft(String expected) async {
+        await openViewQuestion(tester);
+        await tester.pumpAndSettle();
+        speechCalls.clear();
+        final offline = find.text('左邊有咩？');
+        await tester.ensureVisible(offline);
+        await tester.tap(offline);
+        await tester.pumpAndSettle();
+        expect(
+          speechCalls.lastWhere((c) => c.method == 'speak').arguments,
+          expected,
+        );
+      }
+
+      const waiting = '兩個模型未有齊最新畫面結果，請保持手機穩定再試。';
+      const bin = '畫面左邊，垃圾桶';
+      questionFrame(.15);
+      await flushAsync(tester);
+      await askLeft(dualModelTrialEnabled ? waiting : bin);
+
+      if (dualModelTrialEnabled) {
+        // Newer than the already accepted capture, but itself past the
+        // 850ms new-publication limit: it cannot upgrade observed coverage.
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 950)),
+        );
+        questionFrame(
+          .15,
+          observedAtMs: DateTime.now().millisecondsSinceEpoch - 851,
+          bothObserved: true,
+        );
+        await flushAsync(tester);
+        await askLeft(waiting);
+        questionFrame(.15, bothObserved: true);
+        await flushAsync(tester);
+        await askLeft(bin);
+      }
+      await close(tester);
+    },
+  );
 
   for (final action in ['cancel', 'turn and return', 'expire']) {
     testWidgets('Ask discards a reply arriving after $action', (tester) async {
@@ -1942,7 +2031,7 @@ void main() {
         tester,
         questionInterpreter: (_, _) async {
           calls++;
-          return personInFrame;
+          return unobservedInFrame;
         },
       );
       await openViewQuestion(tester);
@@ -1955,7 +2044,11 @@ void main() {
       expect(calls, 0);
       expect(find.textContaining('未有可核對嘅物件'), findsOneWidget);
 
-      questionFrame(.15, observedAtMs: DateTime.now().millisecondsSinceEpoch);
+      questionFrame(
+        .15,
+        observedAtMs: DateTime.now().millisecondsSinceEpoch,
+        bothObserved: true,
+      );
       await tester.pump();
       final ask = find.text('查詢');
       await tester.ensureVisible(ask);
@@ -2053,7 +2146,7 @@ void main() {
       ServicesBinding.instance.channelBuffers.push(
         'hk.pathguide/vision/frame',
         const StandardMethodCodec().encodeSuccessEnvelope({
-          ...fallbackMetadata(),
+          ...modelMetadata(),
           'detections': [
             {'id': 7, 'score': .85, 'cx': .5, 'cy': .5, 'w': .2, 'h': .2},
           ],
@@ -2077,7 +2170,7 @@ void main() {
       }
 
       await settings.setSpeakThreshold(.95);
-      await replay('暫未辨識到支援的物件');
+      await replay('${getModeNotice()} 暫未辨識到支援的物件');
       expect(painter(tester).mapped, hasLength(1));
       await tester.tap(find.text('暫停辨識'));
       await flushAsync(tester);
@@ -2095,12 +2188,21 @@ void main() {
     'native health issue clears old boxes; settled new images recover only while active',
     (tester) async {
       await start(tester);
-      final base = DateTime.now().millisecondsSinceEpoch;
+      // Retain the original inter-capture intervals and stale/out-of-order cases.
+      // Build76 used to deliver these captures 2.2 seconds late; new output
+      // must be fresh on delivery, independently of the healthy-settling timer.
+      final base = DateTime.now().millisecondsSinceEpoch + 2200;
       Future<void> frame(String health, int offset) async {
+        final waitMs = base + offset - DateTime.now().millisecondsSinceEpoch;
+        if (waitMs > 0) {
+          await tester.runAsync(
+            () => Future<void>.delayed(Duration(milliseconds: waitMs)),
+          );
+        }
         ServicesBinding.instance.channelBuffers.push(
           'hk.pathguide/vision/frame',
           const StandardMethodCodec().encodeSuccessEnvelope({
-            ...fallbackMetadata(),
+            ...modelMetadata(),
             'observedAtMs': base + offset,
             'cameraHealth': health,
             'detections': [
@@ -2154,7 +2256,7 @@ void main() {
         ServicesBinding.instance.channelBuffers.push(
           'hk.pathguide/vision/frame',
           const StandardMethodCodec().encodeSuccessEnvelope({
-            ...fallbackMetadata(),
+            ...modelMetadata(),
             'observedAtMs': DateTime.now().millisecondsSinceEpoch - ageMs,
             'detections': [
               {'id': 7, 'score': .95, 'cx': .5, 'cy': .5, 'w': .2, 'h': .2},
@@ -2168,9 +2270,15 @@ void main() {
         await flushAsync(tester);
       }
 
+      // A newly delivered result already older than 850ms is never published.
       await frame(ageMs: 2000);
+      expect(painter(tester).mapped, isEmpty);
+      await frame(ageMs: 400);
       expect(painter(tester).mapped, hasLength(1));
+      // A displayed fresh frame still expires from capture, not delivery.
       await tester.pump(const Duration(seconds: 1));
+      expect(painter(tester).mapped, hasLength(1));
+      await tester.pump(const Duration(milliseconds: 1650));
       expect(painter(tester).mapped, isEmpty);
       await frame(ageMs: 3500);
       expect(painter(tester).mapped, isEmpty);

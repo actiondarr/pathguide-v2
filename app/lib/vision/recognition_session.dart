@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import '../tts/announcer.dart';
 import 'vision_source.dart';
 import 'camera_health.dart';
+import 'result_summary.dart';
+import 'pilot_frame_capabilities.dart';
 
 /// Camera ownership for navigation. No photo storage/upload is performed.
 /// Stop invalidates callbacks immediately; native start/stop remain serialized.
@@ -29,7 +31,24 @@ class RecognitionSession extends ChangeNotifier {
       _expired = false,
       _disposed = false;
   var _health = CameraHealthGate();
-  bool get ready => _initialized && !_expired && !_health.blocked;
+  String? _lastModelMode;
+  bool _noModelEvidence = false;
+  bool _sceneControlRetainsCamera = false;
+
+  /// A model-only notice can revoke object evidence without invalidating a
+  /// previously usable camera. Only an already-running scene may use this
+  /// gate; its original capture expiry is never renewed by a control notice.
+  bool get sceneCameraReady =>
+      _initialized &&
+      !_expired &&
+      !_health.blocked &&
+      (!_noModelEvidence || _sceneControlRetainsCamera);
+  String? get modelControlNotice =>
+      requested && _noModelEvidence ? status : null;
+  bool get modelPaused =>
+      _noModelEvidence && _lastModelMode == 'recognition_paused';
+  bool get ready =>
+      _initialized && !_expired && !_health.blocked && !_noModelEvidence;
   String get diagnosticCameraState => !requested
       ? 'stopped'
       : _health.issue?.name ??
@@ -129,6 +148,9 @@ class RecognitionSession extends ChangeNotifier {
     frame = null;
     _initialized = false;
     _expired = false;
+    _lastModelMode = null;
+    _noModelEvidence = false;
+    _sceneControlRetainsCamera = false;
     _health = CameraHealthGate();
     status = value ? '正在準備辨識…' : '辨識已停止';
     _notify();
@@ -149,8 +171,50 @@ class RecognitionSession extends ChangeNotifier {
           _subscription = next.frames.listen(
             (value) {
               if (!_isCurrent(generation) || !_initialized) return;
-              final remaining = freshness.accept(value, clock());
+              final now = clock();
+              final restricted = PilotFrameCapabilities.isDowngrade(
+                _lastModelMode,
+                value.modelMode,
+              );
+              final remaining = value.noModelEvidence
+                  ? null
+                  : freshness.accept(value, now);
+              if (value.noModelEvidence || (restricted && remaining == null)) {
+                final changed =
+                    !_noModelEvidence || _lastModelMode != value.modelMode;
+                final previousCameraReady = sceneCameraReady;
+                // Keep the *existing* freshness timer only for an explicit
+                // model-only transition. Neither incomplete results nor
+                // camera-health revocations may keep a scene lease alive.
+                _sceneControlRetainsCamera =
+                    previousCameraReady &&
+                    value.modelStatusOnly &&
+                    (value.cameraHealth == null ||
+                        value.cameraHealth == CameraViewIssue.clear) &&
+                    (_freshness?.isActive ?? false);
+                if (!_sceneControlRetainsCamera) {
+                  _freshness?.cancel();
+                }
+                freshness.withdraw(now);
+                _noModelEvidence = true;
+                _lastModelMode = value.modelMode;
+                frame = null;
+                if (changed) {
+                  ++_evidenceEpoch;
+                  _cancelSpeech();
+                  status = modelWaitingSummary(value.modelMode);
+                  _notify();
+                } else if (previousCameraReady != sceneCameraReady) {
+                  _notify();
+                }
+                return;
+              }
               if (remaining == null) return;
+              final modeChanged =
+                  _lastModelMode != null && _lastModelMode != value.modelMode;
+              _lastModelMode = value.modelMode;
+              _noModelEvidence = false;
+              _sceneControlRetainsCamera = false;
               final previousNotice = cameraHealthNotice;
               final previousStatus = status;
               final hadFrame = frame != null;
@@ -173,19 +237,17 @@ class RecognitionSession extends ChangeNotifier {
                 return;
               }
               _expired = false;
-              if (frame != null && frame!.modelMode != value.modelMode) {
+              if (modeChanged) {
                 ++_evidenceEpoch;
+                // Keep normal per-class speech cooldowns through mode changes.
                 _cancelSpeech();
-                announcer.reset();
               }
               frame = value;
-              status = value.modelMode == 'mixed10_fallback'
-                  ? '雙模型試驗已回退至基本辨識，支援類別較少。'
-                  : value.modelMode == 'dual_trial'
-                  ? '雙模型試驗辨識中。'
-                  : value.detections.isEmpty
-                  ? '暫未辨識到支援的物件。可繼續觀察或停止；不代表前方暢通。'
-                  : '辨識中';
+              status = value.modelMode == null
+                  ? value.detections.isEmpty
+                        ? '暫未辨識到支援的物件。可繼續觀察或停止；不代表前方暢通。'
+                        : '辨識中'
+                  : modelModeSummary('', value.modelMode);
               _armFreshness(generation, remaining);
               announcer.observeFrame(
                 value.automaticDetections,
@@ -208,6 +270,11 @@ class RecognitionSession extends ChangeNotifier {
             final result = await next.initialize();
             if (!_isCurrent(generation)) return;
             _initialized = result.ok;
+            if (result.ok && result.initialModelMode == 'recognition_paused') {
+              _lastModelMode = result.initialModelMode;
+              _noModelEvidence = true;
+              freshness.withdraw(clock());
+            }
             status = result.message;
             announcer.reset();
             announcer.enabled = ready;

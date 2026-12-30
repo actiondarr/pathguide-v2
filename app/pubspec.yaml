@@ -94,24 +94,9 @@ flutter:
   # the material Icons class.
   uses-material-design: true
 
-  # ★ 必须显式声明，否则模型**不会被打进 APK**。
-  # 声明的 key 就是原生侧读资源用的路径：Kotlin 里的
-  #   context.assets.open("assets/models/detector.tflite")
-  # 与这里的 "assets/models/" 前缀必须完全对应——不一致时表现为
-  # 加载模型失败（界面会显示「模型未加载」），而不是崩溃。
-  #
-  # 模型由 scripts/export_tflite.py 生成并自动复制到这里。
-  # 十類試用與原版九類 YOLO11n Float32、640 輸入；以各自清單為準。
-  # 舊三類模型的效能數字不適用於目前模型，手機表現須另作量度。
+  # Only the two verified YOLO26 weights and their matching class manifests ship.
+  # Explicit paths prevent an obsolete or experimental asset being bundled by accident.
   assets:
-    - assets/models/detector.tflite
-    # 模型清单：与模型**一起**下发，里面写着「本地索引 -> 真实类别 id」。
-    # 必须一并声明，否则 App 起不来（状态栏会显示「模型清单有问题」）。
-    # TFLite 里没有「这个模型是用哪些 class-id 训的」元数据，这份信息只能靠清单带。
-    - assets/models/detector.json
-    - assets/models/detector-hk9.tflite
-    - assets/models/detector-hk9.json
-    # Experimental F3 assets only; default runtime still uses detector.tflite.
     - assets/models/yolo26s-pathguide.json
     - assets/models/yolo26s-pathguide.tflite
     - assets/models/yolo26n-coco.json

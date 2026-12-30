@@ -72,24 +72,14 @@ extension _RecognitionDiagnostics on _DemoPageState {
   List<Widget> _developerSettings(VoidCallback refresh) => [
     const AppText('辨識模型'),
     const SizedBox(height: 8),
-    SegmentedButton<bool>(
-      key: const ValueKey('recognition-model'),
-      segments: const <ButtonSegment<bool>>[
-        ButtonSegment(value: true, label: AppText('新版十類')),
-        ButtonSegment(value: false, label: AppText('原版九類')),
-      ],
-      selected: <bool>{_pilotModel},
-      onSelectionChanged: (selection) {
-        _selectModel(selection.single);
-        refresh();
-      },
-    ),
-    const SizedBox(height: 8),
     AppText(
-      _pilotModel
-          ? '10月27日試用版：門辨識仍偏弱，圍欄未有獨立驗證；可切換原版比較。'
-          : '原版保留上樓梯及落樓梯，可作辨識比較。',
+      _lastModelMode == null
+          ? waitingRecognition
+          : modelModeSummary('', _lastModelMode),
+      key: const ValueKey('recognition-model'),
     ),
+    if (modelReasonLabel(_lastModelReason) case final String reason)
+      AppText(reason),
     const SizedBox(height: 16),
     Container(
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),

@@ -362,7 +362,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
       !_leaving &&
       _replay?.state == OutdoorReplayState.paused &&
       _recognize &&
-      _vision.ready;
+      _vision.sceneCameraReady;
 
   bool get _active =>
       foreground &&
@@ -409,7 +409,9 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
 
   void _visionChanged() {
     _feedback.cameraState(_vision.diagnosticCameraState);
-    if (!_vision.ready && _sceneRequested) unawaited(_stopScene());
+    if (!_vision.sceneCameraReady && _sceneRequested) {
+      unawaited(_stopScene());
+    }
     final status = _vision.cameraHealthNotice ?? _vision.failureNotice;
     if (status != null && _cameraError != status) {
       _cameraError = status;
@@ -938,7 +940,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
 
   Future<Uint8List?> _captureScene() async {
     final source = _vision.source, epoch = _sceneEpoch;
-    if (!_sceneBorrowing || !_vision.ready || source is! PlatformVision) {
+    if (!_sceneBorrowing || !_vision.sceneCameraReady || source is! PlatformVision) {
       return null;
     }
     final feed = _coveredSceneFeed;
@@ -1038,7 +1040,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
           mounted &&
           (_active || _sceneBorrowing) &&
           epoch == _sceneEpoch &&
-          _vision.ready &&
+          (_sceneRequested ? _vision.sceneCameraReady : _vision.ready) &&
           identical(source, _vision.source);
       if (accepted != true || !current()) return;
       _sceneRequested = true;
@@ -2549,7 +2551,7 @@ class _OutdoorReplayPageState extends OutdoorRoutePageState<OutdoorReplayPage> {
                 ),
                 language: settings.language,
                 detail: _vision.cameraHealthNotice == null
-                    ? null
+                    ? (_vision.modelControlNotice == null ? null : _localized(_vision.modelControlNotice!))
                     : _localized(_vision.cameraHealthNotice!),
                 summary: frame == null
                     ? null

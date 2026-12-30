@@ -14,7 +14,9 @@ import 'package:pathguide/navigation/navigation_models.dart';
 import 'package:pathguide/navigation/navigation_page.dart';
 import 'package:pathguide/settings/app_settings.dart';
 import 'package:pathguide/ui/guide_design.dart';
-import 'package:pathguide/vision/pilot_frame_capabilities.dart';
+
+import 'yolo26_fixture.dart';
+
 import 'package:pathguide/vision/labels.dart';
 import 'package:pathguide/vision/platform_vision.dart'
     show dualModelTrialEnabled;
@@ -135,23 +137,6 @@ class FypNavigationRole {
   bool disposed = false;
   bool autoHandoffEntered = false;
 
-  Map<String, Object> fallback({required bool loaded}) {
-    if (!dualModelTrialEnabled ||
-        loadedModels.isEmpty ||
-        loadedModels.last['dualTrialPaths'] == null) {
-      return const {};
-    }
-    return {
-      'modelMode': 'mixed10_fallback',
-      'supportedClassIds': PilotFrameCapabilities.mixed10.toList(),
-      'observedClassIds': loaded
-          ? <int>[]
-          : PilotFrameCapabilities.mixed10.toList(),
-      'modelEvidenceAgeMs': 0,
-      if (!loaded) 'observedAtMs': DateTime.now().millisecondsSinceEpoch,
-    };
-  }
-
   Map<String, Object> fix(Coordinate pos, double accuracy, {double? course}) =>
       {
         'coordinate': pos.toMap(),
@@ -204,26 +189,8 @@ class FypNavigationRole {
     await settings.setObjectSpeech(true);
     models = Directory('${recording.host.root.path}/model-fixture')
       ..createSync(recursive: true);
-    final exactAssets = <String, ByteData>{
-      for (final ext in ['json', 'tflite'])
-        'assets/models/detector.$ext': ByteData.sublistView(
-          File('assets/models/detector.$ext').readAsBytesSync(),
-        ),
-    };
-    for (final name
-        in dualModelTrialEnabled
-            ? ['yolo26s-pathguide', 'yolo26n-coco']
-            : <String>[]) {
-      for (final ext in ['json', 'tflite']) {
-        final key = 'assets/models/$name.$ext';
-        exactAssets[key] = ByteData.sublistView(File(key).readAsBytesSync());
-      }
-    }
-    for (final key in [
-      'assets/models/detector.json',
-      'assets/models/detector.tflite',
-      ...exactAssets.keys,
-    ]) {
+    final exactAssets = y26FixtureAssets(dual: dualModelTrialEnabled);
+    for (final key in exactAssets.keys) {
       rootBundle.evict(key);
     }
     bus.setMockMessageHandler('flutter/assets', (message) {
@@ -284,9 +251,9 @@ class FypNavigationRole {
         'startPreview' => {'started': true},
         'modelDir' => models.path,
         'loadModel' => {
-          ...fallback(loaded: true),
+          ...y26Metadata(dual: y26HasAux(loadedModels.last), loaded: true),
           'loaded': true,
-          'classes': 10,
+          'classes': 18,
           'inputSize': 640,
         },
         'status' => {'ready': true, 'sceneObservationEnabled': sceneEnabled},
@@ -351,13 +318,9 @@ class FypNavigationRole {
       sharedObject = Map<String, Object?>.from(args);
       return {
         'loaded': true,
-        'classes': 10,
+        'classes': 18,
         'inputSize': 640,
-        if (dualModelTrialEnabled) ...{
-          'modelMode': 'mixed10_fallback',
-          'supportedClassIds': PilotFrameCapabilities.mixed10.toList(),
-          'observedClassIds': <int>[],
-        },
+        ...y26Metadata(dual: y26HasAux(args), loaded: true),
       };
     };
     native.changeCapture = (incoming) {
@@ -1205,12 +1168,12 @@ class FypNavigationRole {
         'frameWidth': 1280,
         'frameHeight': 720,
         'inferenceMs': 0.0,
-        if (dualModelTrialEnabled) ...{
-          'modelMode': 'mixed10_fallback',
-          'supportedClassIds': PilotFrameCapabilities.mixed10.toList(),
-          'observedClassIds': PilotFrameCapabilities.mixed10.toList(),
-          'modelEvidenceAgeMs': 0,
-        },
+        ...y26Metadata(
+          dual: y26HasAux(owner),
+          observed: y26AuxiliaryIds.contains(classId)
+              ? y26AuxiliaryIds
+              : y26PrimaryIds,
+        ),
         'detections': [
           {'id': classId, 'score': .95, 'cx': .25, 'cy': .5, 'w': .1, 'h': .1},
         ],
@@ -1222,8 +1185,9 @@ class FypNavigationRole {
 
   bool routineDoorSpeech(String text) =>
       RegExp(r'畫面(?:左邊|中間|右邊)，門(?:$|[、。])').hasMatch(text);
-  bool urgentPedestrianSpeech(String text) =>
-      RegExp(r'畫面(?:左邊|中間|右邊)，行人(?:$|[、。])').hasMatch(text);
+  // Person is an auxiliary-only alert. In the explicit primary-only run use a
+  // real primary P0 (bollard) to exercise the same priority and cooldown path.
+  int get firstAlertId => y26HasAux(sharedObject) ? 6 : 8;
   bool alertSpeech(String text, String name) =>
       RegExp('畫面(?:左邊|中間|右邊)，${RegExp.escape(name)}(?:\$|[、。])').hasMatch(text);
 
@@ -1231,7 +1195,10 @@ class FypNavigationRole {
     final label = kLabels.singleWhere((l) => l.id == 18);
     expect(label.priority, 'P1');
     expect(label.announced, isTrue);
-    expect(PilotFrameCapabilities.mixed10, contains(label.id));
+    expect(
+      y26HasAux(sharedObject) ? y26DualIds : y26PrimaryIds,
+      contains(label.id),
+    );
     final cue = instruction(indoor: true), before = audible.length;
     await injectObject(classId: label.id);
     expect(find.text('物件辨識運作中'), findsOneWidget);
@@ -1255,25 +1222,29 @@ class FypNavigationRole {
     final label = kLabels.singleWhere((l) => l.id == classId);
     expect(label.priority, 'P0');
     expect(label.announced, isTrue);
-    expect(PilotFrameCapabilities.mixed10, contains(label.id));
+    expect(
+      y26HasAux(sharedObject) ? y26DualIds : y26PrimaryIds,
+      contains(label.id),
+    );
     final cue = instruction(indoor: true);
-    if (classId != 6) {
+    final firstName = kLabels.singleWhere((l) => l.id == firstAlertId).nameZh;
+    if (classId != firstAlertId) {
       final previous = audible
-          .where((v) => urgentPedestrianSpeech(v.text))
+          .where((v) => alertSpeech(v.text, firstName))
           .lastOrNull;
       // The second turn may follow the first in under the unmodified five
-      // second per-class/region cooldown. Verify that the same person is
+      // second per-class/region cooldown. Verify that the same object is
       // still not repeated, then use a different genuinely supported P0.
       if (previous != null &&
           DateTime.now().difference(previous.at) <
               const Duration(milliseconds: 4500)) {
         final beforeRepeated = audible.length;
-        await injectObject(classId: 6);
-        expect(find.textContaining('畫面左邊，行人'), findsWidgets);
+        await injectObject(classId: firstAlertId);
+        expect(find.textContaining('畫面左邊，$firstName'), findsWidgets);
         expect(
           audible
               .skip(beforeRepeated)
-              .any((v) => urgentPedestrianSpeech(v.text)),
+              .any((v) => alertSpeech(v.text, firstName)),
           isFalse,
           reason: 'Current same-class same-region cooldown must be preserved',
         );
@@ -1424,7 +1395,7 @@ class FypNavigationRole {
           await suppressRoutineAtTurn('turn-$index');
           await preserveUrgentAndReplayCurrentTurn(
             nextTurn == MallDirection.left ? 'left' : 'right',
-            classId: nextTurn == MallDirection.left ? 24 : 6,
+            classId: nextTurn == MallDirection.left ? 24 : firstAlertId,
           );
         }
         await checkpoint('D08-actual-turn-$index-$name');

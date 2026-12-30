@@ -40,6 +40,11 @@ GuideRecognitionPhase guideRecognitionPhase(
   }
   final diagnostic = session.diagnosticCameraState;
   if (diagnostic == 'expired') return GuideRecognitionPhase.expired;
+  if (session.modelControlNotice != null) {
+    return session.modelPaused
+        ? GuideRecognitionPhase.paused
+        : GuideRecognitionPhase.waiting;
+  }
   if (session.failureNotice != null) {
     return guidePermissionFailure(session.failureNotice!)
         ? GuideRecognitionPhase.permission
@@ -143,7 +148,12 @@ Widget? guideRecognitionRetry({
   required bool taskActive,
   required AppLanguage language,
 }) {
-  if (!enabled || !taskActive || session.failureNotice == null) return null;
+  if (!enabled ||
+      !taskActive ||
+      session.modelControlNotice != null ||
+      session.failureNotice == null) {
+    return null;
+  }
   return guideCameraRetryButton(language: language, onPressed: session.retry);
 }
 
@@ -175,8 +185,16 @@ Widget guideCameraRetryButton({
           MediaQuery.sizeOf(context).height < 580 ||
           MediaQuery.textScalerOf(context).scale(16) > 24;
       final short = english
-          ? (stop ? 'Retry stop' : camera ? 'Camera' : 'Retry')
-          : (stop ? '重試停止' : camera ? '開相機' : '重試物件');
+          ? (stop
+                ? 'Retry stop'
+                : camera
+                ? 'Camera'
+                : 'Retry')
+          : (stop
+                ? '重試停止'
+                : camera
+                ? '開相機'
+                : '重試物件');
       return Tooltip(
         message: label,
         excludeFromSemantics: true,

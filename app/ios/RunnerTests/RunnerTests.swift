@@ -939,10 +939,10 @@ class RunnerTests: XCTestCase {
     let dir = try XCTUnwrap(Bundle.main.privateFrameworksURL)
       .appendingPathComponent("App.framework/flutter_assets/assets/models")
     let manifest = try XCTUnwrap(JSONSerialization.jsonObject(
-      with: Data(contentsOf: dir.appendingPathComponent("detector.json"))) as? [String: Any])
+      with: Data(contentsOf: dir.appendingPathComponent("yolo26s-pathguide.json"))) as? [String: Any])
     let ids = try XCTUnwrap(manifest["modelClassIds"] as? [Int])
     let path = dir.appendingPathComponent(try XCTUnwrap(manifest["file"] as? String)).path
-    let (classes, side, detect) = try RouteObjectTask.load(path: path, ids: ids, threshold: 0.3)
+    let (classes, side, detect) = try RouteObjectTask.load(path: path, ids: ids, threshold: 0.3, tensorContract: IOSObjectModelContract.primary.wire)
     XCTAssertEqual(classes, ids.count)
     XCTAssertEqual(side, manifest["inputSize"] as? Int)
     for full in [true, false] {
@@ -1494,6 +1494,45 @@ class RunnerTests: XCTestCase {
     XCTAssertEqual(replies, 1)
     dismissed?()
     XCTAssertEqual(coordinator.currentStatus, .idle)
+  }
+
+  func testDepthObjectsStartOpensOnlyVerified26sWithItsOwnClassMap() {
+    let models = Bundle.main.bundleURL
+      .appendingPathComponent("Frameworks/App.framework/flutter_assets/assets/models")
+    let primary = IOSObjectModelContract.primary, auxiliary = IOSObjectModelContract.auxiliary
+    var swapped = primary.ids
+    swapped.swapAt(0, 1)
+    // Exercise the Flutter channel entry using the real packaged weights.
+    // The test injects a fake AR session; no device camera or location is used.
+    for (spec, ids, status) in [
+      (auxiliary, auxiliary.ids, "model"),
+      (primary, swapped, "model"),
+      (primary, primary.ids, "running"),
+    ] {
+      var starts = 0, authorizations = 0
+      let plugin = DepthPlugin(messenger: NavigationTestMessenger(),
+        cameraCoordinator: CameraCoordinator(), isApplicationActive: { true },
+        supportsDepth: { true },
+        cameraAuthorizationStatus: { authorizations += 1; return .authorized },
+        runSession: { _ in starts += 1 }, pauseSession: {})
+      let reply = expectation(description: "depth.start verified model source")
+      let args: [String: Any] = [
+        "session": UUID().uuidString, "objects": true, "threshold": 0.7,
+        "model": models.appendingPathComponent(spec.file).path,
+        "sha256": spec.sha256, "bytes": spec.bytes, "inputSize": 640,
+        "classes": spec.ids.count, "classIds": ids,
+      ]
+      plugin.handle(FlutterMethodCall(methodName: "start", arguments: args)) { value in
+        XCTAssertEqual((value as? [String: Any])?["status"] as? String, status)
+        reply.fulfill()
+      }
+      wait(for: [reply], timeout: 15)
+      XCTAssertEqual(starts, status == "running" ? 1 : 0)
+      XCTAssertEqual(authorizations, status == "running" ? 1 : 0)
+      let stopped = expectation(description: "release isolated depth session")
+      plugin.stop { confirmed in XCTAssertTrue(confirmed); stopped.fulfill() }
+      wait(for: [stopped], timeout: 5)
+    }
   }
 
   func testDepthQueuedCancellationDoesNotRequestPermissionOrPauseHardware() {
@@ -2228,7 +2267,15 @@ class RunnerTests: XCTestCase {
     let decoded = IOSYoloDecoder.decode(values: coco, anchors: a, classes: 80,
       transposed: false, threshold: 0.3, inputSize: 640, sourceWidth: 640, sourceHeight: 640,
       scaledWidth: 640, scaledHeight: 640, padX: 0, padY: 0, classIds: auxiliary, validateRawScores: true)
-    XCTAssertEqual(decoded.detections.map(\.id), [6,11,57,6])
+    XCTAssertEqual(decoded.detections.map(\.id), [6,11,57,6]) // raw 80-class argmax
+    let published = IOSYoloDecoder.decode(values: coco, anchors: a, classes: 80,
+      transposed: false, threshold: 0.45, inputSize: 640, sourceWidth: 640, sourceHeight: 640,
+      scaledWidth: 640, scaledHeight: 640, padX: 0, padY: 0, classIds: auxiliary,
+      validateRawScores: true, reportedIds: IOS26RuntimeOutput.auxiliarySet)
+    XCTAssertEqual(published.detections.map(\.id), [6,11,6]) // no car and no runner-up person from its anchor
+    XCTAssertEqual(published.maximumScore, 0.95, accuracy: 0.0001)
+    XCTAssertEqual(IOS26RuntimeOutput.boxes(decoded.detections,auxiliary: true).map(\.id),[6,11,6])
+    XCTAssertEqual(IOS26RuntimeOutput.boxes(mapped.detections,auxiliary: false).map(\.id), primary)
     XCTAssertEqual(decoded.invalidByReason["score_out_of_range"], 1)
     XCTAssertEqual(IOSYoloDecoder.nonMaximumSuppression(decoded.detections, iouThreshold: 0.45, maximum: 100).map(\.id), [57,6,11])
     let invalid = IOSYoloDecoder.decode(values: [0.5], anchors: a, classes: 80,
@@ -2328,7 +2375,7 @@ class RunnerTests: XCTestCase {
 
   private func exerciseSharedFeed(width: Int, height: Int) throws {
     let folder = Bundle.main.bundleURL.appendingPathComponent("Frameworks/App.framework/flutter_assets/assets/models")
-    let ids = [6,11,7,8,9,24,1,49,26,18]
+    let ids = IOSObjectModelContract.primary.ids
     let driver = RouteTestDriver()
     func captureTime() -> CMTime { CMTime(seconds: ProcessInfo.processInfo.systemUptime, preferredTimescale: 1000000) }
     let plugin = RouteCameraPlugin(messenger: NavigationTestMessenger(),
@@ -2395,7 +2442,8 @@ class RunnerTests: XCTestCase {
         }
       }
     }
-    args["model"] = folder.appendingPathComponent("detector.tflite").path
+    args["model"] = folder.appendingPathComponent(IOSObjectModelContract.primary.file).path
+    args["tensorContract"] = IOSObjectModelContract.primary.wire
     args["classIds"] = ids; args["threshold"] = 0.3; args["objectId"] = "pilot"
     args["dualTrialPaths"] = Dictionary(uniqueKeysWithValues: [IOSObjectModelContract.primary, .auxiliary].map {
       ($0.file, folder.appendingPathComponent($0.file).path)
@@ -2410,7 +2458,7 @@ class RunnerTests: XCTestCase {
     }
     wait(for: [loaded], timeout: 10)
     let event = expectation(description: "actual shared feed result")
-    let secondGroup = fullSize ? expectation(description: "fresh auxiliary capability or fresh explicit fallback") : nil
+    let secondGroup = fullSize ? expectation(description: "fresh auxiliary capability or fresh explicit primary-only evidence") : nil
     let primaryIDs = Set(IOSObjectModelContract.primary.ids)
     let auxiliaryIDs = Set(IOSObjectModelContract.auxiliary.ids)
     var gotResult = false, gotSecondGroup = false
@@ -2420,17 +2468,20 @@ class RunnerTests: XCTestCase {
             let observed = result["observedClassIds"] as? [Int], !observed.isEmpty else { return }
       // A slow simulator may safely degrade; never report stale/partial groups
       // as full dual coverage. Either result must belong to the one lease.
-      XCTAssertTrue(mode == "dual_trial" ? [80,18,98].contains(observed.count) : mode == "mixed10_fallback" && observed.count == 10)
+      let actualSupported = Set(result["supportedClassIds"] as? [Int] ?? [])
+      XCTAssertEqual(actualSupported, mode == "dual_trial" ? primaryIDs.union(auxiliaryIDs) :
+        (mode == "dual_restricted" ? primaryIDs.union(IOS26RuntimeOutput.auxiliaryIds) : primaryIDs))
       let idsObserved = Set(observed)
       let supported = mode == "dual_trial"
         ? [primaryIDs, auxiliaryIDs, primaryIDs.union(auxiliaryIDs)].contains(idsObserved)
-        : mode == "mixed10_fallback" && idsObserved == Set(ids)
+        : (mode == "dual_restricted" ? [primaryIDs,Set([6,11]),primaryIDs.union([6,11])].contains(idsObserved) :
+           mode == "primary_only" && idsObserved == Set(ids))
       XCTAssertTrue(supported, "Count alone is not evidence of the advertised groups")
       XCTAssertNil(result["jpeg"])
       print("B66_OBSERVED \(width)x\(height) mode=\(mode) seq=\(result["sequence"] ?? -1) ids=\(idsObserved.sorted())")
       if !gotResult { gotResult = true; event.fulfill() }
       if !gotSecondGroup, let secondGroup,
-         idsObserved.isSuperset(of: auxiliaryIDs) || mode == "mixed10_fallback" {
+         idsObserved.isSuperset(of: auxiliaryIDs) || (mode == "dual_restricted" && idsObserved.isSuperset(of: [6,11])) || mode == "primary_only" {
         gotSecondGroup = true
         secondGroup.fulfill()
       }
@@ -2445,13 +2496,13 @@ class RunnerTests: XCTestCase {
 
   func testDualTrialMergesTwoFreshGroupsOnSameViewAndInvalidatesOldEvidence() throws {
     let folder = Bundle.main.bundleURL.appendingPathComponent("Frameworks/App.framework/flutter_assets/assets/models")
-    let ids = [6,11,7,8,9,24,1,49,26,18]
-    let base = try IOSObjectModel(path: folder.appendingPathComponent("detector.tflite").path, ids: ids, threads: 2)
+    let ids = IOSObjectModelContract.primary.ids
+    let base = try IOSObjectModel.loadPrimary(path: folder.appendingPathComponent(IOSObjectModelContract.primary.file).path, ids: ids, threads: 2, contract: IOSObjectModelContract.primary.wire)
     let paths = Dictionary(uniqueKeysWithValues: [IOSObjectModelContract.primary, .auxiliary].map {
       ($0.file, folder.appendingPathComponent($0.file).path)
     })
     var now = 100.0
-    let detector = IOSDualDetector(fallback: base, ids: ids, pilotPaths: paths, clock: { now })
+    let detector = IOSDualDetector(primary: base, auxiliaryPath: paths[IOSObjectModelContract.auxiliary.file], clock: { now })
     let pixels = try gradientBuffer(width: 8, height: 6, fullRange: true)
     _ = try XCTUnwrap(detector.infer(pixels, rotation: 90, threshold: 0.3,
       at: now, view: 1, thermal: .nominal))
@@ -2465,38 +2516,145 @@ class RunnerTests: XCTestCase {
     XCTAssertLessThanOrEqual(detector.evidenceAgeMs, 850)
     detector.invalidate()
     XCTAssertEqual(detector.metadata["observedClassIds"] as? [Int], [])
-    // Deliberately make the next two results expire before publication.
-    var times = [200.0, 200.0, 201.0, 201.0, 202.0, 202.0, 203.0, 203.0]
-    let slow = IOSDualDetector(fallback: base, ids: ids, pilotPaths: paths, clock: { times.isEmpty ? 204.0 : times.removeFirst() })
-    XCTAssertNil(try slow.infer(pixels, rotation: 90, threshold: 0.3, at: 200, view: 1, thermal: .nominal))
-    XCTAssertEqual((slow.metadata["observedClassIds"] as? [Int])?.count, 0)
-    XCTAssertNil(try slow.infer(pixels, rotation: 90, threshold: 0.3, at: 202, view: 1, thermal: .nominal))
-    XCTAssertEqual(slow.mode, "mixed10_fallback")
-    XCTAssertEqual((slow.metadata["observedClassIds"] as? [Int])?.count, 0)
-    XCTAssertNotNil(try slow.infer(pixels, rotation: 90, threshold: 0.3, at: 204, view: 1, thermal: .nominal))
-    XCTAssertEqual((slow.metadata["observedClassIds"] as? [Int])?.count, 10)
+    // Simulated clock only. Both actual bundled interpreters still execute.
+    var work = 0.901, calls = [Int]()
+    let slow = IOSDualDetector(primary: base, auxiliaryPath: paths[IOSObjectModelContract.auxiliary.file], clock: { now })
+    slow.observeTimings { line in
+      guard line.hasPrefix("model classes=") else { return }
+      calls.append(line.hasPrefix("model classes=18 ") ? 18 : 80)
+      now += work
+    }
+    func feed(_ t: Double) throws -> IOSDualDetector.Result? {
+      now = t
+      return try slow.infer(pixels, rotation: 90, threshold: 0.3, at: now, view: 1, thermal: .nominal)
+    }
+    for t in [200.0,202.0] { XCTAssertNil(try feed(t)) }
+    XCTAssertEqual(slow.mode, "dual_trial")
+    XCTAssertEqual(slow.metadata["observedClassIds"] as? [Int], [])
+    work = 0.01; XCTAssertNotNil(try feed(204))
+    // A healthy frame resets the decision streak, NOT the cooling score.
+    XCTAssertNil(try feed(204.20)); XCTAssertNil(try feed(204.65))
+    XCTAssertNotNil(try feed(204.67)); XCTAssertEqual(slow.mode, "dual_trial")
+    work = 0.901
+    for t in [207.0,209.0,211.0,213.0] { XCTAssertNil(try feed(t)) }
+    XCTAssertEqual(slow.mode, "primary_only")
+    XCTAssertEqual(slow.metadata["observedClassIds"] as? [Int], [])
+    XCTAssertEqual(Set(slow.supportedIds), Set(ids))
+    // Primary stays usable above the 700ms pressure mark if capture is fresh.
+    work = 0.76
+    for t in [215.0,217.0,219.0,221.0] {
+      let primary = try XCTUnwrap(feed(t)); XCTAssertEqual(primary.1.count, 22*8400)
+      XCTAssertEqual(calls.last,18); XCTAssertEqual(slow.mode,"primary_only")
+    }
+    // A noisy recovery probe is not published and cannot promote the badge.
+    work = 0.01
+    for t in [223.0,225.0,227.0,229.0] { XCTAssertNotNil(try feed(t)); XCTAssertEqual(calls.last,18) }
+    work = 0.90; XCTAssertNil(try feed(231)); XCTAssertEqual(calls.last,80)
+    XCTAssertEqual(slow.mode,"primary_only"); XCTAssertEqual(slow.metadata["observedClassIds"] as? [Int], [])
+    work = 0.01
+    for t in [233.0,235.0,237.0,239.0,241.0] { XCTAssertNotNil(try feed(t)); XCTAssertEqual(calls.last,18) }
+    XCTAssertNil(try feed(243)); XCTAssertEqual(calls.last,80)
+    XCTAssertEqual(slow.mode,"dual_restricted"); XCTAssertEqual(slow.metadata["observedClassIds"] as? [Int], [])
+    XCTAssertNotNil(try feed(245)); XCTAssertEqual(calls.last,18)
+    var limitedAux = 0
+    for k in 1...20 {
+      let t = 245 + Double(k) * 0.8
+      let result = try feed(t)
+      if slow.mode == "dual_restricted", calls.last == 80 {
+        XCTAssertNotNil(result); limitedAux += 1
+        XCTAssertTrue(Set(slow.metadata["observedClassIds"] as? [Int] ?? []).isSubset(of: Set(ids+[6,11])))
+        XCTAssertTrue(Set(slow.metadata["observedClassIds"] as? [Int] ?? []).isSuperset(of: [6,11]))
+      }
+    }
+    XCTAssertGreaterThanOrEqual(limitedAux,1)
+    XCTAssertEqual(slow.mode,"dual_trial"); XCTAssertEqual(slow.supportedIds.count,98)
   }
 
   func testCriticalFallbackOnlyBypassesCoolingOnFirstTransition() throws {
     let folder = Bundle.main.bundleURL.appendingPathComponent("Frameworks/App.framework/flutter_assets/assets/models")
-    let ids = [6,11,7,8,9,24,1,49,26,18]
-    let base = try IOSObjectModel(path: folder.appendingPathComponent("detector.tflite").path, ids: ids, threads: 2)
+    let ids = IOSObjectModelContract.primary.ids
+    let base = try IOSObjectModel.loadPrimary(path: folder.appendingPathComponent(IOSObjectModelContract.primary.file).path, ids: ids, threads: 2, contract: IOSObjectModelContract.primary.wire)
     let paths = Dictionary(uniqueKeysWithValues: [IOSObjectModelContract.primary, .auxiliary].map {
       ($0.file, folder.appendingPathComponent($0.file).path)
     })
     var now = 1.0
-    let detector = IOSDualDetector(fallback: base, ids: ids, pilotPaths: paths, clock: { now })
+    let detector = IOSDualDetector(primary: base, auxiliaryPath: paths[IOSObjectModelContract.auxiliary.file], clock: { now })
     let pixels = try gradientBuffer(width: 8, height: 6, fullRange: true)
     XCTAssertNotNil(try detector.infer(pixels, rotation: 90, threshold: 0.3, at: now, view: 1, thermal: .nominal))
-    now = 1.15
-    XCTAssertNotNil(try detector.infer(pixels, rotation: 90, threshold: 0.3, at: now, view: 1, thermal: .critical))
-    XCTAssertEqual(detector.mode, "mixed10_fallback")
-    for next in [1.25, 1.45] {
-      now = next
-      XCTAssertNil(try detector.infer(pixels, rotation: 90, threshold: 0.3, at: now, view: 1, thermal: .critical))
+    var calls = 0; detector.observeTimings { if $0.hasPrefix("model classes=") { calls += 1 } }
+    func feed(_ t: Double, _ h: ProcessInfo.ThermalState) throws -> IOSDualDetector.Result? {
+      now = t; return try detector.infer(pixels, rotation: 90, threshold: 0.3, at: now, view: 1, thermal: h)
     }
-    now = 2.10
-    XCTAssertNotNil(try detector.infer(pixels, rotation: 90, threshold: 0.3, at: now, view: 1, thermal: .critical))
+    for t in [1.15,1.25,1.45,2.1,9.0] {
+      XCTAssertNil(try feed(t,.critical)); XCTAssertEqual(detector.mode,"recognition_paused")
+      XCTAssertEqual(detector.supportedIds,[]); XCTAssertEqual(detector.metadata["observedClassIds"] as? [Int],[])
+    }
+    XCTAssertEqual(calls,0)
+    XCTAssertNil(try feed(10,.nominal)); XCTAssertNil(try feed(14.999,.nominal)); XCTAssertEqual(calls,0)
+    XCTAssertNil(try feed(15.02,.nominal)); XCTAssertEqual(calls,1); XCTAssertEqual(detector.mode,"recognition_paused")
+    XCTAssertNil(try feed(15.8,.nominal)); XCTAssertEqual(calls,2); XCTAssertEqual(detector.mode,"primary_only")
+    XCTAssertEqual(detector.metadata["observedClassIds"] as? [Int],[])
+    let primary = try XCTUnwrap(feed(16.6,.nominal)); XCTAssertEqual(primary.1.count,22*8400)
+  }
+
+  // Use the actual two bundled interpreters but drive the monotonic clock
+  // through the timing probe; no claim about simulator or phone throughput.
+  func testYOLO26InterruptedPressureAndBoundedCoolingDebt() throws {
+    let folder = Bundle.main.bundleURL.appendingPathComponent("Frameworks/App.framework/flutter_assets/assets/models")
+    let primary = IOSObjectModelContract.primary
+    let base = try IOSObjectModel.loadPrimary(path: folder.appendingPathComponent(primary.file).path,
+      ids: primary.ids, threads: 2, contract: primary.wire)
+    let aux = folder.appendingPathComponent(IOSObjectModelContract.auxiliary.file).path
+    let pixels = try gradientBuffer(width:8,height:6,fullRange:true)
+    var time = 0.0, mainWork = 0.02, auxWork = 0.02
+    func newDetector() -> IOSDualDetector {
+      let d = IOSDualDetector(primary: base, auxiliaryPath: aux, clock: { time })
+      d.observeTimings { line in
+        if line.hasPrefix("model classes=18 ") { time += mainWork }
+        if line.hasPrefix("model classes=80 ") { time += auxWork }
+      }
+      return d
+    }
+    func feed(_ d: IOSDualDetector, _ capture: Double) throws -> IOSDualDetector.Result? {
+      time = capture
+      return try d.infer(pixels, rotation:90,threshold:0.3,at:capture,view:1,thermal:.nominal)
+    }
+
+    let separated = newDetector()
+    mainWork = 0.75; auxWork = 0.75
+    for t in [0.0,10,20,30,40,50,60,70] { _ = try feed(separated,t) }
+    XCTAssertEqual(separated.mode,"dual_trial","An idle camera gap is not sustained load.")
+
+    let perModel = newDetector()
+    mainWork = 0.02; auxWork = 0.76
+    for k in 0..<8 { _ = try feed(perModel,80 + Double(k)*8) }
+    XCTAssertEqual(perModel.mode,"dual_trial","Distant auxiliary observations do not form one streak.")
+
+    let cooling = newDetector()
+    var t = 150.0
+    for _ in 0..<6 {
+      mainWork = 0.75; auxWork = 0.75
+      _ = try feed(cooling,t); t += 1.6
+      _ = try feed(cooling,t); t += 1.6
+      mainWork = 0.02; auxWork = 0.02
+      _ = try feed(cooling,t); t += 1.6
+      _ = try feed(cooling,t); t += 1.6
+    }
+    XCTAssertEqual(cooling.mode,"dual_trial")
+    for _ in 0..<4 { XCTAssertNotNil(try feed(cooling,t)); t += 0.7 }
+    XCTAssertNotNil(try feed(cooling,time+0.13),"Four healthy completions must repay bounded cooling.")
+    XCTAssertEqual(cooling.mode,"dual_trial")
+
+    let stalled = newDetector()
+    mainWork = 3.2; auxWork = 0.02
+    for t in [300.0,304,308,312] { XCTAssertNil(try feed(stalled,t)) }
+    // The work itself lasted over the allowed inter-frame gap, but the next
+    // primary invocation began promptly after each failed result.
+    XCTAssertEqual(stalled.mode,"primary_only")
+    XCTAssertEqual(stalled.metadata["observedClassIds"] as? [Int],[])
+    for t in [316.0,320,324,328] { XCTAssertNil(try feed(stalled,t)) }
+    XCTAssertEqual(stalled.mode,"recognition_paused")
+    XCTAssertEqual(stalled.supportedIds,[])
   }
 
   func testG69DualFrameTimingChecksBothSidesOfEachBoundary() {
@@ -2518,30 +2676,56 @@ class RunnerTests: XCTestCase {
 
   func testG69ArchivedNineClassModelContractAndRealSyntheticInference() throws {
     let dir = Bundle.main.bundleURL.appendingPathComponent("Frameworks/App.framework/flutter_assets/assets/models")
-    let manifest = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("detector-hk9.json"))) as? [String: Any])
-    let ids = try XCTUnwrap(manifest["modelClassIds"] as? [Int])
-    let url = dir.appendingPathComponent("detector-hk9.tflite")
-    let data = try Data(contentsOf: url)
-    XCTAssertEqual(SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined(), manifest["sha256"] as? String)
-    let model = try IOSObjectModel(path: url.path, ids: ids, threads: 2)
-    let (_, values, _, boxes, _) = try model.detect(gradientBuffer(width: 8, height: 6, fullRange: true), rotation: 90, threshold: 0.3)
-    XCTAssertEqual(ids.count, 9)
-    XCTAssertEqual(values.count, 13 * 8400)
-    XCTAssertTrue(values.allSatisfy { $0.isFinite })
-    XCTAssertTrue(boxes.allSatisfy { ids.contains($0.id) })
+    // History remains in Git, not in the shipping app. Unknown cached legacy
+    // paths also fail at the actual native method-channel loading boundary.
+    let plugin = VisionPlugin(messenger: NavigationTestMessenger())
+    for file in ["detector.json","detector.tflite","detector-hk9.json","detector-hk9.tflite"] {
+      XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent(file).path))
+    }
+    let cache = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: cache) }
+    let spec = IOSObjectModelContract.primary
+    let valid = dir.appendingPathComponent(spec.file)
+    let route = routePlugin(RouteTestDriver())
+    var start = routeArgs(); start["trackWalking"] = true
+    let started = expectation(description: "same route lease")
+    route.handle(FlutterMethodCall(methodName:"start",arguments:start)) { _ in started.fulfill() }
+    wait(for:[started],timeout:3)
+    for file in ["detector.tflite", "detector-hk9.tflite", IOSObjectModelContract.auxiliary.file] {
+      let alias = cache.appendingPathComponent(file)
+      try FileManager.default.createSymbolicLink(at: alias,withDestinationURL: valid)
+      XCTAssertTrue(FileManager.default.fileExists(atPath:alias.path)) // present, not a missing-file test
+      let args: [String: Any] = ["model": alias.path,"classIds":spec.ids,"tensorContract":spec.wire]
+      let refused: (Any?) -> Void = { raw in
+        let reply = raw as? [String: Any]
+        XCTAssertEqual(reply?["loaded"] as? Bool,false)
+        XCTAssertEqual(reply?["modelMode"] as? String,"recognition_paused")
+        XCTAssertEqual(reply?["supportedClassIds"] as? [Int],[])
+      }
+      let done = expectation(description: "reject nonprimary at vision entry")
+      plugin.handle(FlutterMethodCall(methodName:"loadModel",arguments:args)) { refused($0); done.fulfill() }
+      wait(for:[done],timeout:3)
+      var routeLoad = start.merging(args) { _,new in new }; routeLoad["objectId"]="bad"; routeLoad["threshold"]=0.3
+      let stopped = expectation(description:"reject same file at leased route entry")
+      route.handle(FlutterMethodCall(methodName:"startObjects",arguments:routeLoad)) { refused($0); stopped.fulfill() }
+      wait(for:[stopped],timeout:3)
+      XCTAssertThrowsError(try IOSObjectModelContract.resolve(path:file, ids:spec.ids, wire:nil))
+    }
+    stopRoute(route)
   }
 
   func testDualTrialAlternatesAndFallsBackUsingBundledModels() throws {
     let folder = Bundle.main.bundleURL.appendingPathComponent("Frameworks/App.framework/flutter_assets/assets/models")
-    let ids = [6,11,7,8,9,24,1,49,26,18]
-    let base = try IOSObjectModel(path: folder.appendingPathComponent("detector.tflite").path, ids: ids, threads: 2)
+    let ids = IOSObjectModelContract.primary.ids
+    let base = try IOSObjectModel.loadPrimary(path: folder.appendingPathComponent(IOSObjectModelContract.primary.file).path, ids: ids, threads: 2, contract: IOSObjectModelContract.primary.wire)
     let paths = Dictionary(uniqueKeysWithValues: [IOSObjectModelContract.primary, .auxiliary].map {
       ($0.file, folder.appendingPathComponent($0.file).path)
     })
     // Real bundled interpreters, controlled monotonic time. End at zero to
     // exercise the inclusive 650 ms boundary without epoch subtraction noise.
     var now = -0.815518
-    let detector = IOSDualDetector(fallback: base, ids: ids, pilotPaths: paths, clock: { now })
+    let detector = IOSDualDetector(primary: base, auxiliaryPath: paths[IOSObjectModelContract.auxiliary.file], clock: { now })
     detector.observeTimings { measurement in
       if measurement.hasPrefix("model classes=18 ") { now = 0 }
     }
@@ -2561,24 +2745,41 @@ class RunnerTests: XCTestCase {
       at: now, view: 2, thermal: .nominal))
     XCTAssertEqual(b.1.count, 84 * 8400)
     now += 0.01
-    let c = try XCTUnwrap(detector.infer(pixels, rotation: 90, threshold: 0.3,
-      at: now, view: 3, thermal: .critical))
-    XCTAssertEqual(c.1.count, 14 * 8400)
-    XCTAssertEqual(detector.mode, "mixed10_fallback")
-    XCTAssertEqual(detector.supportedIds, ids)
-    let missing = IOSDualDetector(fallback: base, ids: ids, pilotPaths: [:], clock: { now })
-    XCTAssertEqual(missing.mode, "mixed10_fallback")
+    XCTAssertNil(try detector.infer(pixels, rotation: 90, threshold: 0.3, at: now, view: 3, thermal: .critical))
+    XCTAssertEqual(detector.mode, "recognition_paused")
+    XCTAssertEqual(detector.supportedIds, [])
+    // Independent session and model in this fixture, just as after a real
+    // release and re-entry. The first model still owns a probe that forces
+    // its test clock to zero after inference.
+    let primaryOnlyBase = try IOSObjectModel.loadPrimary(
+      path: folder.appendingPathComponent(IOSObjectModelContract.primary.file).path,
+      ids: ids, threads: 2, contract: IOSObjectModelContract.primary.wire)
+    var primaryOnlyNow = 1.0
+    let missing = IOSDualDetector(primary: primaryOnlyBase, auxiliaryPath: nil, clock: { primaryOnlyNow })
+    missing.observeTimings { if $0.hasPrefix("model classes=18") { primaryOnlyNow += 0.01 } }
+    XCTAssertEqual(missing.mode, "primary_only")
     let d = try XCTUnwrap(missing.infer(pixels, rotation: 90, threshold: 0.3,
-      at: now, view: 1, thermal: .nominal))
-    XCTAssertEqual(d.1.count, 14 * 8400)
+      at: primaryOnlyNow, view: 1, thermal: .nominal))
+    XCTAssertEqual(d.1.count, 22 * 8400)
+    XCTAssertEqual(Set(missing.supportedIds), Set(ids))
+    XCTAssertEqual(Set(missing.metadata["observedClassIds"] as? [Int] ?? []), Set(ids))
+    XCTAssertGreaterThanOrEqual(primaryOnlyNow, 1.0)
+    // If the remaining primary itself cannot deliver fresh data, do not use auxiliary-only output.
+    missing.observeTimings { if $0.hasPrefix("model classes=18") { primaryOnlyNow += 0.91 } }
+    for t in [4.0,6.0,8.0,10.0] {
+      primaryOnlyNow=t
+      XCTAssertNil(try missing.infer(pixels,rotation:90,threshold:0.3,at:primaryOnlyNow,view:1,thermal:.nominal))
+    }
+    XCTAssertEqual(missing.mode,"recognition_paused"); XCTAssertEqual(missing.supportedIds,[])
+    XCTAssertEqual(missing.metadata["observedClassIds"] as? [Int],[])
   }
 
   func testBundledModelShape() throws {
     let modelURL = Bundle.main.bundleURL
-      .appendingPathComponent("Frameworks/App.framework/flutter_assets/assets/models/detector.tflite")
+      .appendingPathComponent("Frameworks/App.framework/flutter_assets/assets/models/yolo26s-pathguide.tflite")
     XCTAssertTrue(FileManager.default.fileExists(atPath: modelURL.path), "Flutter model asset missing")
     let interpreter = try TFLiteModelRunner(modelPath: modelURL.path, threadCount: 4)
-    let manifestURL = modelURL.deletingLastPathComponent().appendingPathComponent("detector.json")
+    let manifestURL = modelURL.deletingPathExtension().appendingPathExtension("json")
     let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
     let classes = try XCTUnwrap(manifest["modelClassCount"] as? Int)
     let bytes = try Data(contentsOf: modelURL)

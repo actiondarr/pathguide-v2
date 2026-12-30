@@ -28,10 +28,19 @@ class DeveloperTestingPage extends StatefulWidget {
 }
 
 class _DeveloperTestingPageState extends State<DeveloperTestingPage> {
-  late final Future<ManifestParseResult> _manifest = rootBundle
-      .loadString(defaultModelManifestKey, cache: false)
-      .then(parseModelManifest)
-      .catchError((Object error) => ManifestParseResult.fail('$error'));
+  late final manifests = [
+    for (final (role, key) in [
+      ('主模型 YOLO26s', defaultModelManifestKey),
+      ('輔助模型 YOLO26n：平時80類。負荷高時只辨識行人同單車。', 'assets/models/yolo26n-coco.json'),
+    ])
+      (
+        role,
+        rootBundle
+            .loadString(key, cache: false)
+            .then(parseModelManifest)
+            .catchError((Object e) => ManifestParseResult.fail('$e')),
+      ),
+  ];
 
   @override
   Widget build(BuildContext context) => SafeArea(
@@ -78,27 +87,34 @@ class _DeveloperTestingPageState extends State<DeveloperTestingPage> {
         _entry(
           context,
           '辨識與模型診斷',
-          '比較辨識模型、模擬資料及門檻，查看技術資料。進入後會開相機。',
+          '查看目前使用嘅模型、模擬資料同辨識門檻。進入後會開相機。',
           widget.onVisionDiagnostics,
         ),
         ExpansionTile(
           title: const AppText('模型資料'),
           children: [
-            FutureBuilder<ManifestParseResult>(
-              future: _manifest,
-              builder: (context, snapshot) {
-                final m = snapshot.data?.manifest;
-                return Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: AppText(
-                    m == null
-                        ? '清單暫時不可用'
-                        : '版本 ${m.version} · ${m.modelClassCount} 類'
-                              '${m.bytes == null ? '' : ' · ${(m.bytes! / 1000000).toStringAsFixed(2)} MB'}',
+            const AppText('以下係已包裝模型，唔代表兩個模型而家都有運行。'),
+            for (final (role, manifest) in manifests)
+              Column(
+                children: [
+                  AppText(role),
+                  FutureBuilder<ManifestParseResult>(
+                    future: manifest,
+                    builder: (context, snapshot) {
+                      final m = snapshot.data?.manifest;
+                      return Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: AppText(
+                          m == null
+                              ? '清單暫時不可用'
+                              : '版本 ${m.version} · ${m.modelClassCount} 類'
+                                    '${m.bytes == null ? '' : ' · ${(m.bytes! / 1000000).toStringAsFixed(2)} MB'}',
+                        ),
+                      );
+                    },
                   ),
-                );
-              },
-            ),
+                ],
+              ),
           ],
         ),
       ],

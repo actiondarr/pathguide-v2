@@ -16,6 +16,8 @@ class VisionFrame {
     this.observedAtMs,
     this.cameraHealth,
     this.modelMode,
+    this.modelModeReason,
+    this.modelStatusOnly = false,
     this.modelEvidenceAgeMs = 0,
     this.observedClassIds,
   });
@@ -23,16 +25,34 @@ class VisionFrame {
   final List<Detection> detections;
 
   /// Ramp is queryable in the pilot, but automatic ramp announcements await
-  /// domain validation (known false-positive concern). Legacy is unchanged.
+  /// domain validation (known false-positive concern). Raw query evidence remains.
   List<Detection> get automaticDetections => detections
       .where((d) {
-        if (modelMode == 'dual_trial' && d.id == 4) return false;
+        if (modelStatusOnly ||
+            modelPaused ||
+            ((modelMode == 'dual_trial' ||
+                    modelMode == 'dual_restricted' ||
+                    modelMode == 'primary_only') &&
+                d.id == 4)) {
+          return false;
+        }
         return CocoPolicy.allowsAutomatic(d);
       })
       .toList(growable: false);
   final LiveSceneSignal? sceneSignal;
   final CameraViewIssue? cameraHealth;
-  final String? modelMode;
+  final String? modelMode, modelModeReason;
+  final bool modelStatusOnly;
+
+  // A known model with no observed group has not inspected this view.
+  // Revocation/status-only events cannot answer an object question.
+  bool get modelPaused => modelMode == 'recognition_paused';
+  bool get noModelEvidence =>
+      modelMode != null &&
+      (modelStatusOnly ||
+          modelPaused ||
+          ((cameraHealth == null || cameraHealth == CameraViewIssue.clear) &&
+              observedClassIds?.isEmpty != false));
 
   /// Native offset from newest capture to oldest merged capture, excluding
   /// inference and delivery time; those are counted via [observedAtMs].
@@ -66,7 +86,18 @@ class VisionFrame {
 /// Delayed frames must not restart the expiry timer or replace newer results.
 class FrameFreshness {
   static const lifetime = Duration(seconds: 3);
+  static const modelPublicationLimit = Duration(milliseconds: 850);
   int? _last;
+  int? _withdrawnThrough;
+
+  /// A control record may withdraw old evidence but is never positive
+  /// evidence. A delayed pre-withdrawal sample must not reopen output.
+  void withdraw(DateTime now) {
+    final instant = now.millisecondsSinceEpoch;
+    if (_withdrawnThrough == null || instant > _withdrawnThrough!) {
+      _withdrawnThrough = instant;
+    }
+  }
 
   Duration? accept(VisionFrame frame, DateTime now) {
     final observed = frame.observedAtMs;
@@ -79,7 +110,21 @@ class FrameFreshness {
     if (age < 0 || age >= lifetime.inMilliseconds) return null;
     if (_last != null && observed <= _last!) return null;
     final oldest = frame.oldestEvidenceAtMs;
-    if (oldest == null) return null;
+    if (oldest == null ||
+        (_withdrawnThrough != null && oldest <= _withdrawnThrough!)) {
+      return null;
+    }
+    // Publication and UI retention have different clocks. Do not initially
+    // publish old model data. Once accepted, keep the existing 3-second
+    // display/readback ceiling, counted from the oldest retained sample.
+    if (frame.modelMode != null &&
+        !frame.noModelEvidence &&
+        (frame.cameraHealth == null ||
+            frame.cameraHealth == CameraViewIssue.clear) &&
+        now.millisecondsSinceEpoch - oldest >
+            modelPublicationLimit.inMilliseconds) {
+      return null;
+    }
     final remaining =
         lifetime.inMilliseconds - (now.millisecondsSinceEpoch - oldest);
     if (remaining <= 0) return null;
@@ -98,9 +143,11 @@ class VisionSourceStatus {
     required this.ok,
     required this.message,
     this.error,
+    this.initialModelMode,
   });
 
   final bool ok;
+  final String? initialModelMode;
 
   /// 面向用户的说明（成功也要有，例如「模型已加载，N 类」——N 由模型清单决定，
   /// 不要写死，类别表会随版本增长）。

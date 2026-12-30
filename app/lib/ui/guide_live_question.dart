@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../settings/app_settings.dart';
 import '../vision/platform_vision.dart';
+import '../vision/pilot_frame_capabilities.dart';
 import '../vision/question_intent.dart';
 import '../vision/recognition_question.dart';
 import '../vision/recognition_session.dart';
@@ -132,7 +133,10 @@ Future<GuideQuestionAnswer?> askLiveGuideQuestion(
         selected.id,
       )) {
     return (
-      text: source.classIds.contains(selected.id)
+      text:
+          (PilotFrameCapabilities.forMode(frame.modelMode) ??
+                  source.classIds.toSet())
+              .contains(selected.id)
           ? (english
                 ? 'No fresh result for that object yet.'
                 : '暫時未有呢類物件嘅最新辨識結果。')
@@ -149,7 +153,9 @@ Future<GuideQuestionAnswer?> askLiveGuideQuestion(
   if (selected == null &&
       frame.modelMode != null &&
       source is PlatformVision &&
-      frame.observedClassIds?.length != source.classIds.length) {
+      frame.observedClassIds?.length !=
+          (PilotFrameCapabilities.forMode(frame.modelMode)?.length ??
+              source.classIds.length)) {
     return (
       text: english
           ? 'The two models have not both checked a fresh view yet. Hold the phone steady and try again.'
@@ -178,7 +184,9 @@ Future<GuideQuestionAnswer?> askLiveGuideQuestion(
                 ? latest.modelMode == null ||
                       (source is PlatformVision &&
                           latest.observedClassIds?.length ==
-                              source.classIds.length)
+                              (PilotFrameCapabilities.forMode(latest.modelMode)
+                                      ?.length ??
+                                  source.classIds.length))
                 : latest.observedClassIds == null ||
                       latest.observedClassIds!.contains(selected.id)) &&
             sameRecognitionView(

@@ -2481,7 +2481,7 @@ class _MallGuidancePageState extends State<MallGuidancePage>
             sharedRouteCameraRunning: _camera.running,
             detail: _camera.viewIssue == null
                 ? (_vision.cameraHealthNotice == null
-                      ? null
+                      ? (_vision.modelControlNotice == null ? null : appText(_vision.modelControlNotice!, settings.language))
                       : appText(_vision.cameraHealthNotice!, settings.language))
                 : appText(_camera.viewIssue!.message, settings.language),
             summary: frame == null

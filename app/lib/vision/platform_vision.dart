@@ -15,32 +15,20 @@ import 'detection.dart';
 import 'camera_health.dart';
 import '../scene/live_scene_signal.dart';
 import 'platform_contract.dart';
-import 'model_class_map.dart';
+import 'pilot_model_contract.dart';
 import 'model_manifest.dart';
 import 'model_cache.dart';
 import 'pilot_frame_capabilities.dart';
 import 'vision_source.dart';
 
-/// 模型在 **Flutter AssetBundle** 中的 key，与 pubspec.yaml 里声明的一致。
-///
-/// 注意这与 APK 内的条目路径是两套命名：pubspec/AssetBundle 用
-/// `assets/models/detector.tflite`，而 APK 条目是
-/// `assets/flutter_assets/assets/models/detector.tflite`。
-/// 传给 Android `AssetManager.open()` 时还要去掉开头的 `assets/`
-/// （它会自动加前缀）——这个歧义正是我们改用 rootBundle 读取的原因：
-/// 实测某些 ROM（Redmi / Android 16 / HyperOS）上 `AssetManager.open()`
-/// 读该路径**必然 FileNotFoundException**，而同一次运行里 `assets.list()`
-/// 递归又能列出它。
+/// Primary-only builds skip the auxiliary model, never the verified primary.
 const bool dualModelTrialEnabled = bool.fromEnvironment(
   'DUAL_MODEL_TRIAL_ENABLED',
+  defaultValue: true,
 );
-
-const String defaultModelAssetKey = 'assets/models/detector.tflite';
-
-/// 模型清单的资源 key。清单与模型**一起**下发，缺一不可。
-const String defaultModelManifestKey = 'assets/models/detector.json';
-const String legacyModelAssetKey = 'assets/models/detector-hk9.tflite';
-const String legacyModelManifestKey = 'assets/models/detector-hk9.json';
+const String defaultModelAssetKey =
+    'assets/models/${PilotModelSpec.primaryFile}';
+const String defaultModelManifestKey = 'assets/models/yolo26s-pathguide.json';
 
 /// 平台原生视觉能力（Android CameraX + LiteRT）。
 ///
@@ -61,25 +49,25 @@ const String legacyModelManifestKey = 'assets/models/detector-hk9.json';
 class PlatformVision implements VisionSource {
   PlatformVision({
     this.routeFeed,
+    AssetBundle? bundle,
     MethodChannel? method,
     EventChannel? events,
     EventChannel? sceneEvents,
     this.rotationDegrees = 90,
-    this.modelAssetKey = defaultModelAssetKey,
-    this.modelManifestKey = defaultModelManifestKey,
-  }) : _method = method ?? const MethodChannel(kVisionChannel),
+  }) : _bundle = bundle ?? rootBundle,
+       _method = method ?? const MethodChannel(kVisionChannel),
        _events = events ?? const EventChannel(kFrameChannel),
        _sceneEvents = sceneEvents ?? const EventChannel(kSceneChannel);
 
   // A route feed already has a preview and a camera owner.
   final RouteObjectFeed? routeFeed;
+  final AssetBundle _bundle;
   final MethodChannel _method;
   final EventChannel _events;
   final EventChannel _sceneEvents;
   int? _sceneEpoch;
   Stream<LiveSceneUpdate>? _sceneUpdates;
-  final String modelAssetKey;
-  final String modelManifestKey;
+  bool _allowedAuxiliary = false;
 
   /// 把原始帧转正所需的顺时针角度。
   ///
@@ -99,6 +87,13 @@ class PlatformVision implements VisionSource {
   String? _loadError;
   String? _modelMode;
   Set<int> _trialIds = const {};
+  void _withdrawCapabilities() {
+    _classIds = const [];
+    _trialIds = _acceptedClassIds = const {};
+    _modelMode = null;
+    _allowedAuxiliary = false;
+  }
+
   int _inputSize = 0;
   int _modelClassCount = 0;
   String? _startError;
@@ -169,7 +164,7 @@ class PlatformVision implements VisionSource {
     const cancelled = VisionSourceStatus(ok: false, message: '辨識已取消，請重新開始');
     if (_disposed) return cancelled;
     _ready = false;
-    _acceptedClassIds = const <int>{};
+    _withdrawCapabilities();
 
     final started = routeFeed != null || await _startPreview();
     if (_disposed) return cancelled;
@@ -196,57 +191,67 @@ class PlatformVision implements VisionSource {
     //    为什么不能像以前那样在代码里写一个常量：模型将来要从服务器下发，
     //    服务端一旦换类别集而 App 不知道，就会把每个框标成别的类且不报错。
     //    所以这份信息必须跟着模型走，App 只负责校验，不猜。
-    final parsed = parseModelManifest(
-      await rootBundle.loadString(modelManifestKey),
-    );
+    final ManifestParseResult parsed;
+    try {
+      parsed = parseModelManifest(
+        await _bundle.loadString(defaultModelManifestKey),
+      );
+    } catch (_) {
+      return const VisionSourceStatus(
+        ok: false,
+        message: '未能啟動主模型，物件辨識已暫停。',
+        error: 'Primary manifest unavailable.',
+      );
+    }
     if (!parsed.ok) {
       return VisionSourceStatus(
         ok: false,
-        message: '模型清單有問題',
+        message: '未能啟動主模型，物件辨識已暫停。',
         error: parsed.error,
       );
     }
     final manifest = parsed.manifest!;
     if (_disposed) return cancelled;
-    if (manifest.pilotSpec != null &&
-        (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS)) {
+    if (manifest.pilotSpec != PilotModelSpec.primary ||
+        kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.iOS) {
       return const VisionSourceStatus(
         ok: false,
-        message: '模型清單有問題',
-        error: '呢個試驗模型契約暫時只支援 iOS。',
+        message: '未能啟動主模型，物件辨識已暫停。',
+        error: 'An exact iPhone YOLO26s contract is required.',
       );
     }
-
     // Load once with the declared mapping. An unmapped warm-up interpreter can
     // emit local indices (0/5) as legacy app IDs (entrance/railing).
     final ok = await _loadModel(manifest);
     if (_disposed) return cancelled;
     if (!ok) {
-      return VisionSourceStatus(ok: false, message: '模型未加載', error: _loadError);
+      _withdrawCapabilities();
+      return VisionSourceStatus(
+        ok: false,
+        message: '未能啟動主模型，物件辨識已暫停。',
+        error: _loadError,
+      );
     }
-    final mapping = manifest.pilotSpec != null
-        ? manifest.toMapping()
-        : resolveMapping(
-            modelClassCount: _modelClassCount,
-            declared: manifest.modelClassIds,
-          );
-    if (mapping == null ||
+    if (_modelMode == null ||
         _modelClassCount != manifest.modelClassCount ||
         _inputSize != manifest.inputSize) {
+      _withdrawCapabilities();
       return const VisionSourceStatus(
         ok: false,
         message: '模型與清單不符',
         error: '模型尺寸、類別數或映射不符，已停止輸出辨識結果。',
       );
     }
-    _acceptedClassIds = _modelMode == null ? mapping.enabledIds : _trialIds;
+    _acceptedClassIds = _trialIds;
     _classIds = List.unmodifiable(_acceptedClassIds);
     _ready = true;
     return VisionSourceStatus(
       ok: true,
-      message:
-          '模型已加載（類別數 $_modelClassCount'
-          '，輸入 $_inputSize）；${mapping.describe()}',
+      initialModelMode: _modelMode,
+      message: _modelMode == 'recognition_paused'
+          ? '物件辨識已暫停，暫時冇可靠結果。'
+          : '模型已載入，等待新畫面。',
     );
   }
 
@@ -370,7 +375,6 @@ class PlatformVision implements VisionSource {
   /// Only a validated model may be paired with the manifest class IDs.
   Future<bool> _loadModel(ModelManifest manifest) async {
     final classIds = manifest.modelClassIds;
-    _classIds = List.unmodifiable(classIds.where((id) => id >= 0));
     final String filePath;
     Map<String, String>? dualPaths;
     try {
@@ -380,32 +384,32 @@ class PlatformVision implements VisionSource {
       }
       filePath = await prepareVisionModel(
         directory: dir,
-        assetKey: modelAssetKey,
+        assetKey: defaultModelAssetKey,
         manifest: manifest,
-        bundle: rootBundle,
+        bundle: _bundle,
       );
-      if (dualModelTrialEnabled &&
-          !kIsWeb &&
-          defaultTargetPlatform == TargetPlatform.iOS &&
-          modelAssetKey == defaultModelAssetKey) {
-        dualPaths = {};
+      _allowedAuxiliary = false;
+      if (dualModelTrialEnabled) {
+        // The primary is verified first. A damaged or missing auxiliary
+        // must never select an older or unverified model.
+        dualPaths = {PilotModelSpec.primaryFile: filePath};
         try {
-          for (final name in ['yolo26s-pathguide', 'yolo26n-coco']) {
-            final parsed = parseModelManifest(
-              await rootBundle.loadString('assets/models/$name.json'),
-            );
-            if (!parsed.ok) throw StateError('Pilot manifest invalid');
-            final spec = parsed.manifest!;
-            dualPaths[spec.file] = await prepareVisionModel(
-              directory: dir,
-              assetKey: 'assets/models/$name.tflite',
-              manifest: spec,
-              bundle: rootBundle,
-            );
+          final aux = parseModelManifest(
+            await _bundle.loadString('assets/models/yolo26n-coco.json'),
+          ).manifest;
+          if (aux?.pilotSpec != PilotModelSpec.auxiliary) {
+            throw StateError('Invalid auxiliary identity');
           }
+          dualPaths[PilotModelSpec.auxiliaryFile] = await prepareVisionModel(
+            directory: dir,
+            assetKey: 'assets/models/${PilotModelSpec.auxiliaryFile}',
+            manifest: aux!,
+            bundle: _bundle,
+          );
+          _allowedAuxiliary = true;
         } catch (_) {
-          dualPaths.clear();
-        } // explicit native mixed10 fallback
+          // Keep only the already verified primary in the request.
+        }
       }
     } catch (e) {
       _loadError = '模型檔案核對或儲存失敗：${e.runtimeType}';
@@ -429,7 +433,7 @@ class PlatformVision implements VisionSource {
             );
       if (_disposed) return false;
       final loaded = reply?[VisionKeys.loaded] == true;
-      if (dualPaths != null && loaded && !_applyModelMetadata(reply!)) {
+      if (loaded && !_applyModelMetadata(reply!)) {
         _loadError = '試驗模型能力資料缺失';
         return false;
       }
@@ -452,6 +456,7 @@ class PlatformVision implements VisionSource {
     _disposed = true;
     _sceneEpoch = null;
     _ready = false;
+    _withdrawCapabilities();
     try {
       if (routeFeed != null) {
         await routeFeed!.stop();
@@ -498,7 +503,12 @@ class PlatformVision implements VisionSource {
 
   bool _applyModelMetadata(Map<Object?, Object?> raw) {
     final capabilities = PilotFrameCapabilities.parse(raw);
-    if (capabilities == null) return false;
+    if (capabilities == null ||
+        ((capabilities.mode == 'dual_trial' ||
+                capabilities.mode == 'dual_restricted') &&
+            !_allowedAuxiliary)) {
+      return false;
+    }
     _modelMode = capabilities.mode;
     _trialIds = capabilities.supported;
     _acceptedClassIds = _trialIds;
@@ -522,28 +532,41 @@ class PlatformVision implements VisionSource {
       _rawFrameHeight = h;
     }
     final observed = raw['observedAtMs'];
+    if (raw.containsKey('modelStatusOnly') && raw['modelStatusOnly'] is! bool) {
+      throw PlatformException(code: 'model_failed');
+    }
+    final statusOnly =
+        raw['modelStatusOnly'] == true || _modelMode == 'recognition_paused';
     return VisionFrame(
       observedAtMs: raw.containsKey('observedAtMs')
           ? (observed is int ? observed : 0)
           : null,
-      detections: _parseDetections(raw[VisionKeys.detections])
-          .where(
-            (d) =>
-                _modelMode == null ||
-                (raw['observedClassIds'] is List &&
-                    (raw['observedClassIds'] as List).contains(d.id)),
-          )
-          .toList(growable: false),
+      detections: statusOnly
+          ? const []
+          : _parseDetections(raw[VisionKeys.detections])
+                .where(
+                  (d) =>
+                      _modelMode == null ||
+                      (raw['observedClassIds'] is List &&
+                          (raw['observedClassIds'] as List).contains(d.id)),
+                )
+                .toList(growable: false),
       inferenceMs: parseVisionDouble(raw[VisionKeys.inferenceMs]) ?? 0,
       frameWidth: w,
       frameHeight: h,
       sceneSignal: LiveSceneSignal.parse(raw[VisionKeys.sceneSignal]),
       cameraHealth: CameraViewIssue.parse(raw['cameraHealth']),
       modelMode: _modelMode,
+      modelStatusOnly: statusOnly,
+      modelModeReason: raw['modelModeReason'] is String
+          ? raw['modelModeReason'] as String
+          : null,
       // Native metadata is a capture-to-capture offset, not an inference age.
       // Missing pilot evidence is invalid; health-only revocations need no offset.
       modelEvidenceAgeMs: modelEvidenceOffset(raw, pilot: _modelMode != null),
-      observedClassIds: _modelMode == null
+      observedClassIds: statusOnly
+          ? const {}
+          : _modelMode == null
           ? null
           : (raw['observedClassIds'] is List
                 ? (raw['observedClassIds'] as List)

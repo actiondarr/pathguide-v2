@@ -35,7 +35,8 @@ import 'package:pathguide/ui/app_theme.dart';
 import 'package:pathguide/ui/demo_page.dart';
 import 'package:pathguide/vision/vision_preview.dart';
 
-import 'package:pathguide/vision/pilot_frame_capabilities.dart';
+import 'support/yolo26_fixture.dart';
+
 import 'package:pathguide/vision/platform_vision.dart'
     show dualModelTrialEnabled;
 
@@ -76,40 +77,16 @@ void main() {
     // Widgets exercise native replies rather than asset-channel scheduling.
     // Use the exact bundled bytes, loaded outside the fake widget clock;
     // production SHA-256, size, extraction and manifest checks still run.
-    // Default-mode UI tests use mixed10 only; the exact pilot bytes are
-    // mandatory when and only when the compile-time trial is enabled.
-    for (final name
-        in dualModelTrialEnabled
-            ? ['yolo26s-pathguide', 'yolo26n-coco']
-            : <String>[]) {
-      for (final suffix in ['json', 'tflite']) {
-        final key = 'assets/models/$name.$suffix';
-        modelFixtureAssets[key] = ByteData.sublistView(
-          File(key).readAsBytesSync(),
-        );
-      }
-    }
+    modelFixtureAssets.addAll(y26FixtureAssets(dual: dualModelTrialEnabled));
   });
   tearDownAll(() => models.deleteSync(recursive: true));
   final testerBinding = TestWidgetsFlutterBinding.ensureInitialized();
   final visionCalls = <String>[];
   final loadedModels = <Map<Object?, Object?>>[];
-  // Legacy UI fixtures deliberately simulate a successful mixed10 fallback
-  // when the pilot compile flag is enabled. Real dual-capability transitions
-  // are exercised separately by pilot_frame_capabilities_test.
-  Map<String, Object> fallbackMetadata({bool loaded = false}) {
-    if (loadedModels.isEmpty || loadedModels.last['dualTrialPaths'] == null) {
-      return const {};
-    }
-    final classes = PilotFrameCapabilities.mixed10;
-    return {
-      'modelMode': 'mixed10_fallback',
-      'supportedClassIds': classes.toList(),
-      'observedClassIds': loaded ? <int>[] : classes.toList(),
-      'modelEvidenceAgeMs': 0,
-      if (!loaded) 'observedAtMs': DateTime.now().millisecondsSinceEpoch,
-    };
-  }
+  Map<String, Object> modelMetadata({bool loaded = false}) => {
+    ...y26Metadata(dual: y26HasAux(loadedModels.lastOrNull), loaded: loaded),
+    if (!loaded) 'observedAtMs': DateTime.now().millisecondsSinceEpoch,
+  };
 
   final speechCalls = <MethodCall>[];
   var sceneObservationEnabled = false;
@@ -121,8 +98,6 @@ void main() {
     loadedModels.clear();
     speechCalls.clear();
     sceneObservationEnabled = false;
-    rootBundle.evict('assets/models/detector.json');
-    rootBundle.evict('assets/models/detector.tflite');
     for (final key in modelFixtureAssets.keys) {
       rootBundle.evict(key);
     }
@@ -181,14 +156,9 @@ void main() {
           'startPreview' => <String, Object>{'started': true},
           'modelDir' => models.path,
           'loadModel' => <String, Object>{
-            ...fallbackMetadata(loaded: true),
+            ...modelMetadata(loaded: true),
             'loaded': true,
-            'classes':
-                (call.arguments as Map)['model'].toString().contains(
-                  'detector-hk9',
-                )
-                ? 9
-                : 10,
+            'classes': 18,
             'inputSize': 640,
           },
           'status' => <String, Object>{
@@ -328,18 +298,30 @@ void main() {
     });
   }
 
-  void questionFrame(double x, {int? observedAtMs, bool empty = false}) {
+  void questionFrame(
+    double x, {
+    int? observedAtMs,
+    bool empty = false,
+    bool bothObserved = false,
+  }) {
     ServicesBinding.instance.channelBuffers.push(
       'hk.pathguide/vision/frame',
       const StandardMethodCodec().encodeSuccessEnvelope({
-        ...fallbackMetadata(),
+        ...y26Metadata(
+          dual: y26HasAux(loadedModels.lastOrNull),
+          // The question asks about every class in this area. Only claim both
+          // groups were sampled on the fresh test capture used for that question.
+          observed: bothObserved && y26HasAux(loadedModels.lastOrNull)
+              ? y26DualIds
+              : y26PrimaryIds,
+        ),
         'detections': [
           if (!empty)
             {'id': 7, 'score': .95, 'cx': x, 'cy': .5, 'w': .1, 'h': .2},
         ],
         'frameWidth': 1280,
         'frameHeight': 720,
-        // Native pilot and fallback frames must carry fresh evidence time (R7).
+        // All model frames must carry fresh evidence time (R7).
         'observedAtMs': observedAtMs ?? DateTime.now().millisecondsSinceEpoch,
       }),
       (_) {},
@@ -373,13 +355,9 @@ void main() {
           sharedModel = args;
           return {
             'loaded': true,
-            'classes': 10,
+            'classes': 18,
             'inputSize': 640,
-            if (dualModelTrialEnabled) ...{
-              'modelMode': 'mixed10_fallback',
-              'supportedClassIds': PilotFrameCapabilities.mixed10.toList(),
-              'observedClassIds': <int>[],
-            },
+            ...y26Metadata(dual: y26HasAux(args), loaded: true),
           };
         }
         ..attach();
@@ -1184,6 +1162,27 @@ void main() {
       await t.pumpAndSettle();
       questionFrame(.15);
       await t.pump();
+      if (dualModelTrialEnabled) {
+        await tap(find.text('左邊有咩？'));
+        await t.pumpAndSettle();
+        expect(
+          speechCalls.where((c) => c.method == 'speak').last.arguments,
+          '兩個模型未有齊最新畫面結果，請保持手機穩定再試。',
+          reason: 'Unobserved auxiliary classes must not be treated as absent',
+        );
+      }
+      if (dualModelTrialEnabled) {
+        // The question dialog closes after a spoken answer. Re-open it through
+        // the same accessible controls, rather than simulating an open dialog.
+        questionFrame(.15, bothObserved: true);
+        await t.pump();
+        await tap(find.byKey(const ValueKey('vision-settings-button')));
+        await tap(find.byKey(const ValueKey('ask-recognition')));
+        await t.pumpAndSettle();
+      }
+      // A second genuinely fresh native callback completes both groups.
+      questionFrame(.15, bothObserved: true);
+      await t.pump();
       await tap(find.text('左邊有咩？'));
       await t.pumpAndSettle();
       expect(
@@ -1640,12 +1639,10 @@ void main() {
             'frameWidth': 1280,
             'frameHeight': 720,
             'inferenceMs': 0.0,
-            if (dualModelTrialEnabled) ...{
-              'modelMode': 'mixed10_fallback',
-              'supportedClassIds': PilotFrameCapabilities.mixed10.toList(),
-              'observedClassIds': PilotFrameCapabilities.mixed10.toList(),
-              'modelEvidenceAgeMs': ?evidenceAgeMs,
-            },
+            ...y26Metadata(
+              dual: y26HasAux(owner),
+              evidenceAgeMs: evidenceAgeMs,
+            ),
             'detections': [
               {'id': 7, 'score': .95, 'cx': .2, 'cy': .5, 'w': .1, 'h': .1},
             ],
@@ -1656,15 +1653,15 @@ void main() {
         await t.pump(const Duration(milliseconds: 30));
       }
 
-      if (dualModelTrialEnabled) {
-        expect(owner['dualTrialPaths'], isNotNull);
+      {
+        expect(y26HasAux(owner), dualModelTrialEnabled);
         // Keep the failed historical payload: even a fresh timestamp and box
-        // cannot stand in for missing pilot model-evidence timing.
+        // cannot stand in for missing model-evidence timing.
         await sharedIndoorFrame(1);
         expect(find.text('物件辨識運作中'), findsNothing);
       }
       // Swift supplies the capture-to-capture offset independently of the
-      // newest observation timestamp. A single mixed10 capture has zero offset.
+      // newest observation timestamp. A single primary-model capture has zero offset.
       await sharedIndoorFrame(2, evidenceAgeMs: 0, ageMs: 3100);
       expect(find.text('辨識畫面已過期'), findsOneWidget);
       expect(find.text('物件辨識運作中'), findsNothing);

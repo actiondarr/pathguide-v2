@@ -21,11 +21,11 @@ class _FileBundle extends CachingAssetBundle {
 }
 
 void main() {
-  test('O1 exact existing mixed10 and hk9 cache preparation cost', () async {
+  test('O1 exact existing YOLO26s and YOLO26n cache preparation cost', () async {
     final directory = await Directory.systemTemp.createTemp('g18-cache-probe-');
     addTearDown(() => directory.delete(recursive: true));
     final bundle = _FileBundle();
-    final names = ['detector.tflite', 'detector-hk9.tflite'];
+    final names = ['yolo26s-pathguide.tflite', 'yolo26n-coco.tflite'];
     final manifests = <ModelManifest>[];
     for (final name in names) {
       final bytes = await File('assets/models/$name').readAsBytes();
@@ -91,7 +91,7 @@ void main() {
     previous.sort();
     optimized.sort();
     print(
-      'O1 exact mixed10+hk9 warm cache desktop microseconds baseline=$previous optimized=$optimized medians=${previous[2]},${optimized[2]}',
+      'O1 exact YOLO26s+YOLO26n warm cache desktop microseconds baseline=$previous optimized=$optimized medians=${previous[2]},${optimized[2]}',
     );
   });
 

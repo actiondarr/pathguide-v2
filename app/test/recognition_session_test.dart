@@ -7,6 +7,8 @@ import 'package:pathguide/vision/recognition_session.dart';
 import 'package:pathguide/vision/vision_source.dart';
 import 'package:pathguide/vision/detection.dart';
 import 'package:pathguide/vision/camera_health.dart';
+import 'package:pathguide/vision/pilot_frame_capabilities.dart';
+import 'package:pathguide/vision/result_summary.dart';
 
 class Camera implements VisionSource {
   final ready = Completer<VisionSourceStatus>();
@@ -33,6 +35,107 @@ class Camera implements VisionSource {
 }
 
 void main() {
+  test('shared guidance revokes earlier classes and answers immediately, resumes only with fresh model evidence', () async {
+    final camera = Camera()
+      ..ready.complete(const VisionSourceStatus(ok: true, message: 'ready'));
+    final speaker = _Speaker();
+    var now = 100000;
+    final session = RecognitionSession(
+      createSource: () => camera,
+      announcer: Announcer(speaker: speaker),
+      clock: () => DateTime.fromMillisecondsSinceEpoch(now),
+    );
+    await session.setRunning(true);
+    addTearDown(() async {
+      await session.setRunning(false);
+      session.dispose();
+      await camera.events.close();
+    });
+    Future<void> send(
+      String mode, {
+      bool statusOnly = false,
+      int? capture,
+      int offset = 0,
+      bool vehicle = false,
+    }) async {
+      camera.events.add(
+        VisionFrame(
+          detections: [
+            if (!statusOnly)
+              Detection(
+                id: vehicle ? 57 : 7,
+                score: .95,
+                cx: .5,
+                cy: .5,
+                w: .2,
+                h: .2,
+              ),
+          ],
+          modelMode: mode,
+          modelStatusOnly: statusOnly,
+          modelModeReason: statusOnly ? 'load' : 'ready',
+          observedClassIds: statusOnly
+              ? const {}
+              : PilotFrameCapabilities.forMode(mode),
+          observedAtMs: capture ?? now,
+          modelEvidenceAgeMs: offset.toDouble(),
+          inferenceMs: 3,
+          frameWidth: 640,
+          frameHeight: 640,
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    await send('dual_trial', vehicle: true);
+    expect(session.frame!.detections.single.id, 57);
+    var epoch = session.evidenceEpoch;
+    final stops = speaker.stops;
+    now += 20;
+    await send('dual_restricted', statusOnly: true);
+    expect(session.ready, false);
+    expect(session.frame, isNull);
+    expect(session.evidenceEpoch, greaterThan(epoch));
+    expect(speaker.stops, greaterThan(stops));
+    expect(session.status, contains(restrictedRecognition));
+    epoch = session.evidenceEpoch;
+    final cancelled = speaker.stops;
+    await send('dual_restricted', statusOnly: true);
+    expect(session.evidenceEpoch, epoch);
+    expect(speaker.stops, cancelled);
+    now += 10;
+    await send('dual_trial', capture: now - 15, vehicle: true);
+    expect(
+      session.frame,
+      isNull,
+      reason: 'a delayed pre-transition car must not reauthorize an answer',
+    );
+    await send('dual_restricted');
+    expect(session.ready, true);
+    expect(session.frame!.observedClassIds, hasLength(20));
+    now += 20;
+    await send('primary_only', capture: now - 852);
+    expect(session.frame, isNull);
+    expect(session.ready, false);
+    now += 10;
+    await send('primary_only');
+    expect(session.frame!.observedClassIds, hasLength(18));
+    expect(session.status, primaryRecognition);
+    now += 10;
+    await send('recognition_paused', statusOnly: true);
+    expect(session.frame, isNull);
+    expect(session.status, pausedRecognition);
+    expect(session.ready, false);
+    now += 10;
+    await send('dual_trial', statusOnly: true);
+    expect(session.frame, isNull);
+    expect(session.ready, false);
+    expect(session.status, waitingRecognition);
+    now += 10;
+    await send('dual_trial', vehicle: true);
+    expect(session.frame!.detections.single.id, 57);
+    expect(session.frame!.observedClassIds, hasLength(98));
+  });
   test('view obstruction drops recognition; fresh clear frames recover only active owner', () async {
     final camera = Camera()
       ..ready.complete(const VisionSourceStatus(ok: true, message: 'ready'));

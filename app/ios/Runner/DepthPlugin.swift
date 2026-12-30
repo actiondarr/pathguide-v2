@@ -1,6 +1,5 @@
 import ARKit
 import AVFoundation
-import CryptoKit
 import Flutter
 import SceneKit
 import UIKit
@@ -380,18 +379,23 @@ private final class DepthDetector {
       let cutoff = args["threshold"] as? Double, cutoff.isFinite, cutoff >= 0.05, cutoff <= 0.95 else {
       throw Failure.invalid
     }
-    let data = try Data(contentsOf: URL(fileURLWithPath: path))
-    guard data.count == bytes,
-      SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == sha else { throw Failure.invalid }
-    runner = try TFLiteModelRunner(modelPath: path, threadCount: 4)
-    side = try IOSModelInputLayout(shape: runner.inputShape).side
-    ids = values.map(\.intValue)
-    let out = runner.outputShape
-    guard side == size, out.count == 3, out[0] == 1,
-      min(out[1], out[2]) == classes + 4, max(out[1], out[2]) > classes + 4,
-      ids.count == classes, Set(ids).count == classes, ids.allSatisfy({ $0 >= 0 }) else { throw Failure.invalid }
-    anchors = max(out[1], out[2])
-    transposed = out[1] > out[2]
+    // The shared model registry is authoritative, not hashes supplied by a
+    // caller. Reject old weights and wrong class ordering before allocation.
+    let primary = IOSObjectModelContract.primary
+    let mappedIds = values.map(\.intValue)
+    guard bytes == primary.bytes, sha == primary.sha256,
+      classes == primary.ids.count, mappedIds == primary.ids,
+      size == primary.inputShape[2] else { throw Failure.invalid }
+    try primary.validateFile(path: path)
+    let verified = try TFLiteModelRunner(modelPath: path, threadCount: 4)
+    try primary.validateTensors(input: verified.inputShape, output: verified.outputShape,
+      inputCount: verified.inputTensorCount, outputCount: verified.outputTensorCount,
+      inputBytes: verified.inputByteCount, outputBytes: verified.outputByteCount)
+    runner = verified
+    side = size
+    ids = primary.ids
+    anchors = primary.outputShape[2]
+    transposed = false  // exact [1, 4 + 18, 8400], verified above
     threshold = Float32(cutoff)
   }
 
@@ -404,7 +408,7 @@ private final class DepthDetector {
       transposed: transposed, threshold: threshold, inputSize: side,
       sourceWidth: prepared.uprightWidth, sourceHeight: prepared.uprightHeight,
       scaledWidth: prepared.scaledWidth, scaledHeight: prepared.scaledHeight,
-      padX: prepared.padX, padY: prepared.padY, classIds: ids)
+      padX: prepared.padX, padY: prepared.padY, classIds: ids, validateRawScores: true)
     let detections = IOSYoloDecoder.nonMaximumSuppression(decoded.detections, iouThreshold: 0.45, maximum: 20)
     let rawBoxes = detections.map { detection -> CGRect in
       let corners = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].map { dx, dy in

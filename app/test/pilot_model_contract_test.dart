@@ -16,6 +16,7 @@ import 'package:pathguide/vision/frame_region.dart';
 import 'package:pathguide/vision/labels.dart';
 import 'package:pathguide/vision/model_manifest.dart';
 import 'package:pathguide/vision/pilot_model_contract.dart';
+import 'package:pathguide/vision/pilot_frame_capabilities.dart';
 
 class _Speaker extends NullSpeaker {
   final spoken = <String>[];
@@ -25,7 +26,7 @@ class _Speaker extends NullSpeaker {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  test('explicit iOS auxiliary source passes full map and wire, exposes only enabled IDs', () async {
+  test('iOS loads verified primary ABI; auxiliary observations only through a validated pair', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final root = await Directory.systemTemp.createTemp(
@@ -45,7 +46,18 @@ void main() {
           return root.path;
         case 'loadModel':
           load = Map.from(call.arguments as Map);
-          return {'loaded': true, 'classes': 80, 'inputSize': 640};
+          return {
+            'loaded': true,
+            'classes': 18,
+            'inputSize': 640,
+            'modelMode': dualModelTrialEnabled ? 'dual_trial' : 'primary_only',
+            'supportedClassIds':
+                (dualModelTrialEnabled
+                        ? PilotFrameCapabilities.both
+                        : PilotFrameCapabilities.primary)
+                    .toList(),
+            'observedClassIds': <int>[],
+          };
         default:
           return null;
       }
@@ -55,22 +67,35 @@ void main() {
       messenger.setMockMethodCallHandler(methods, null);
       messenger.setMockMethodCallHandler(framesChannel, null);
     });
-    final source = PlatformVision(
-      modelAssetKey: 'assets/models/${PilotModelSpec.auxiliaryFile}',
-      modelManifestKey: 'assets/models/yolo26n-coco.json',
-    );
+    final source = PlatformVision();
     final frames = <VisionFrame>[];
     final subscription = source.frames.listen(frames.add);
     await Future<void>.delayed(Duration.zero);
     final status = await source.initialize();
     expect(status.ok, isTrue, reason: status.error);
-    expect(load!['classIds'], PilotModelSpec.auxiliary.classIds);
-    expect(load!['tensorContract'], PilotModelSpec.auxiliary.tensorContract);
-    expect(source.classIds, PilotModelSpec.auxiliary.classIds);
-    expect(source.modelClassCount, 80);
+    expect(load!['classIds'], PilotModelSpec.primary.classIds);
+    expect(load!['tensorContract'], PilotModelSpec.primary.tensorContract);
+    expect(
+      source.classIds.toSet(),
+      dualModelTrialEnabled
+          ? PilotFrameCapabilities.both
+          : PilotFrameCapabilities.primary,
+    );
+    expect(source.modelClassCount, 18);
     ServicesBinding.instance.channelBuffers.push(
       kFrameChannel,
       const StandardMethodCodec().encodeSuccessEnvelope({
+        'modelMode': dualModelTrialEnabled ? 'dual_trial' : 'primary_only',
+        'supportedClassIds':
+            (dualModelTrialEnabled
+                    ? PilotFrameCapabilities.both
+                    : PilotFrameCapabilities.primary)
+                .toList(),
+        'observedClassIds': dualModelTrialEnabled
+            ? PilotFrameCapabilities.auxiliary.toList()
+            : PilotModelSpec.primary.classIds,
+        'observedAtMs': DateTime.now().millisecondsSinceEpoch,
+        'modelEvidenceAgeMs': 0,
         'detections': [
           for (final id in [6, 11, -1, 7, 0, 56])
             {'id': id, 'score': .9, 'cx': .5, 'cy': .5, 'w': .1, 'h': .1},
@@ -82,12 +107,15 @@ void main() {
       (_) {},
     );
     await Future<void>.delayed(Duration.zero);
-    expect(frames.single.detections.map((d) => d.id), [6, 11]);
+    expect(
+      frames.single.detections.map((d) => d.id),
+      dualModelTrialEnabled ? [6, 11] : [7, 56],
+    );
     await subscription.cancel();
     await source.dispose();
   });
 
-  test('exact optional manifests match actual sanitized asset sizes and SHA; old default unchanged', () async {
+  test('both model manifests match exact shipped byte counts, SHA and ABI; primary is the default', () async {
     for (final spec in [PilotModelSpec.primary, PilotModelSpec.auxiliary]) {
       final file = File('assets/models/${spec.file}');
       final raw = File(file.path.replaceAll('.tflite', '.json'))
@@ -100,12 +128,12 @@ void main() {
       expect(await file.length(), spec.bytes);
       expect(sha256.convert(await file.readAsBytes()).toString(), spec.sha256);
     }
-    final legacy = parseModelManifest(
-      File('assets/models/detector.json').readAsStringSync(),
+    final current = parseModelManifest(
+      File(defaultModelManifestKey).readAsStringSync(),
     ).manifest!;
-    expect(legacy.format, 1);
-    expect(legacy.modelClassIds, [6, 11, 7, 8, 9, 24, 1, 49, 26, 18]);
-    expect(legacy.tensorContract, isNull);
+    expect(current.format, 2);
+    expect(current.modelClassIds, PilotModelSpec.primary.classIds);
+    expect(current.tensorContract, PilotModelSpec.primary.tensorContract);
   });
 
   test('F3 source order maps all 18 primary labels, independent tactile and fixed IDs', () {

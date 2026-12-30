@@ -38,6 +38,7 @@ import '../vision/detection.dart';
 import '../vision/camera_health.dart';
 import '../vision/mock_vision_source.dart';
 import '../vision/platform_vision.dart';
+import '../vision/pilot_frame_capabilities.dart';
 import '../vision/vision_preview.dart';
 import '../vision/vision_source.dart';
 import '../vision/result_summary.dart';
@@ -341,7 +342,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     // Manual capture is available from the open controls sheet.
     if (!_recognizing || _mode != SourceMode.camera) return;
     final source = _source;
-    final key = source is PlatformVision ? source.modelManifestKey : null;
+    final key = source is PlatformVision ? defaultModelManifestKey : null;
     if (key == null) return;
     final parsed = parseModelManifest(await rootBundle.loadString(key));
     if (!parsed.ok || !identical(source, _source)) return;
@@ -362,7 +363,6 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
   double _threshold = 0.30;
   bool _speakEnabled = true;
   bool _showLabels = true;
-  bool _pilotModel = true;
 
   List<Detection> _detections = const <Detection>[];
 
@@ -595,6 +595,8 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     ++_questionViewEpoch;
     _questionEvidence = null;
     _lastModelMode = null;
+    _lastModelReason = null;
+    _awaitingModelEvidence = false;
     _observedModelClasses = null;
     _timestampedResult = false;
     if (_controlsOpen) _menuFrameReady.value = false;
@@ -626,10 +628,11 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     _transition = _transition.then((_) => stopping);
   }
 
-  String _summarize(List<Detection> detections) => resultSummary(
+  String _summarize(List<Detection> detections, String? modelMode) => resultSummary(
     detections,
     minScore: widget.settings.speakThreshold,
     simulated: _mode == SourceMode.mock,
+    queryOnlyRamp: modelMode != null,
   );
 
   RecognitionQuestion? _answeredQuestion;
@@ -637,7 +640,8 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
   Timer? _answerExpiry;
 
   List<Detection>? _questionEvidence;
-  String? _lastModelMode;
+  String? _lastModelMode, _lastModelReason;
+  bool _awaitingModelEvidence = false;
   Set<int>? _observedModelClasses;
   bool _timestampedResult = false;
 
@@ -724,7 +728,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     final source = _source;
     if (source is PlatformVision &&
         question.label != null &&
-        !source.classIds.contains(question.label!.id)) {
+        !(PilotFrameCapabilities.forMode(_lastModelMode) ?? source.classIds.toSet()).contains(question.label!.id)) {
       return english
           ? 'This model does not support that object.'
           : '目前模型未支援呢類物件。';
@@ -739,7 +743,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     if (question.label == null &&
         _lastModelMode != null &&
         source is PlatformVision &&
-        _observedModelClasses?.length != source.classIds.length) {
+        _observedModelClasses?.length != (PilotFrameCapabilities.forMode(_lastModelMode)?.length ?? source.classIds.length)) {
       return english
           ? 'The two models have not both checked a fresh view yet. Hold the phone steady and try again.'
           : '兩個模型未有齊最新畫面結果，請保持手機穩定再試。';
@@ -791,9 +795,9 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
       final text =
           time == null ||
               DateTime.now().difference(time) > FrameFreshness.lifetime
-          ? '暫時未有最新結果，請保持手機穩定再試。'
+          ? (_awaitingModelEvidence ? modelWaitingSummary(_lastModelMode) : '暫時未有最新結果，請保持手機穩定再試。')
           : question == null
-          ? _summarize(_detections)
+          ? modelModeSummary(_summarize(_detections, _lastModelMode), _lastModelMode)
           : _answerFor(question, _detections);
       if (question != null) {
         _showQuestionAnswer(question, text);
@@ -829,7 +833,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
           DateTime.now().difference(time) >= FrameFreshness.lifetime) {
         // No evidence at the start of a fixed-button question is distinct
         // from evidence changing while an answer waits to speak.
-        await output.trySpeak('暫時未有最新結果，請保持手機穩定再試。', isCurrent: stillObserving);
+        await output.trySpeak(_awaitingModelEvidence ? modelWaitingSummary(_lastModelMode) : '暫時未有最新結果，請保持手機穩定再試。', isCurrent: stillObserving);
       } else {
         final completed = await output.trySpeak(text, isCurrent: currentAnswer);
         if (!completed && question != null && !currentAnswer()) {
@@ -880,14 +884,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
   VisionSource _makeSource(SourceMode mode) {
     switch (mode) {
       case SourceMode.camera:
-        return PlatformVision(
-          modelAssetKey: _pilotModel
-              ? defaultModelAssetKey
-              : legacyModelAssetKey,
-          modelManifestKey: _pilotModel
-              ? defaultModelManifestKey
-              : legacyModelManifestKey,
-        );
+        return PlatformVision();
       case SourceMode.mock:
         // 假源的原始帧尺寸与旋转角与相机实现保持一致，
         // 这样「假数据下框画对了」才能推出「相机下也会画对」。
@@ -1005,6 +1002,14 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
       source.threshold = _threshold;
       setState(() {
         _sourceReady = status.ok;
+        if (status.ok && status.initialModelMode == 'recognition_paused') {
+          _awaitingModelEvidence = true;
+          _lastModelMode = status.initialModelMode;
+          _observedModelClasses = const {};
+          _readback = pausedRecognition;
+          _pendingStatusAnnouncement = pausedRecognition;
+          _freshness.withdraw(DateTime.now());
+        }
         _status = status.message;
         _statusError = status.ok ? null : (status.error ?? status.message);
       });
@@ -1015,7 +1020,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
         _notifyFailure(
           error.startsWith('camera_denied') || error.contains('相機權限已被拒絕')
               ? '未能開始辨識，請檢查相機權限後重試。'
-              : '未能開始辨識，請按「重新嘗試」。',
+              : status.message == '未能啟動主模型，物件辨識已暫停。' ? status.message : '未能開始辨識，請按「重新嘗試」。',
         );
         await _stopVision();
         return;
@@ -1034,7 +1039,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
       }
       await _announcePendingStatus();
       if (!_isCurrent(generation)) return;
-      _armResultExpiry();
+      if (!_awaitingModelEvidence) _armResultExpiry();
       if (mode == SourceMode.camera) {
         _diagTimer = Timer.periodic(const Duration(milliseconds: 500), (
           _,
@@ -1241,18 +1246,52 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
   void _onFrame(VisionFrame frame) {
     if (!mounted || !_recognizing) return;
     final now = DateTime.now();
-    final remaining = _freshness.accept(frame, now);
+    final restricted = PilotFrameCapabilities.isDowngrade(_lastModelMode, frame.modelMode);
+    final remaining = frame.noModelEvidence ? null : _freshness.accept(frame, now);
+    if (frame.noModelEvidence || (restricted && remaining == null)) {
+      final notice = modelWaitingSummary(frame.modelMode);
+      final changed = !_awaitingModelEvidence || _lastModelMode != frame.modelMode;
+      _awaitingModelEvidence = true;
+      _freshness.withdraw(now);
+      _resultExpiry?.cancel();
+      _lastModelMode = frame.modelMode;
+      _lastModelReason = frame.modelModeReason;
+      _observedModelClasses = const {};
+      _timestampedResult = false;
+      _resultExpired = false;
+      if (_controlsOpen) _menuFrameReady.value = false;
+      if (changed) {
+        ++_questionViewEpoch;
+        _questionEvidence = null;
+        _clearAnswer();
+        unawaited(_announcer.cancel().catchError((Object _) {}));
+        _pendingStatusAnnouncement = null;
+        setState(() {
+          _lastResultAt = null;
+          _detections = const [];
+          _readback = notice;
+          _fps = 0;
+        });
+        if (_canSpeak && _speakEnabled && !_controlsOpen && !_reading) {
+          unawaited(_voice.speakStatus(notice, isCurrent: () =>
+            _recognizing && _readback == notice && !_controlsOpen && _speakEnabled
+          ).catchError((Object _) {}));
+        }
+      }
+      return;
+    }
     if (remaining == null) return;
     _resultExpired = false;
+    _awaitingModelEvidence = false;
     final modeChanged = _lastModelMode != frame.modelMode;
     _lastModelMode = frame.modelMode;
+    _lastModelReason = frame.modelModeReason;
     _observedModelClasses = frame.observedClassIds;
     if (modeChanged) {
       ++_questionViewEpoch;
       _questionEvidence = null;
       _clearAnswer();
-      _announcer.reset();
-      unawaited(_voice.stopOwned(SpeechChannel.environment));
+      unawaited(_announcer.cancel().catchError((Object _) {}));
     }
     if (_mode == SourceMode.camera) {
       _feedback.cameraState(frame.cameraHealth?.name ?? 'freshFrame');
@@ -1294,7 +1333,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
     _cameraHealthAnnounced = null;
     final dt = now.difference(_lastFrameAt).inMicroseconds;
     _lastFrameAt = now;
-    late final summary = _summarize(frame.detections);
+    late final summary = _summarize(frame.detections, frame.modelMode);
     if (widget.settings.feedbackEnabled &&
         _mode == SourceMode.camera &&
         (_lastFeedbackFrame == null ||
@@ -1468,7 +1507,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
 
   String get _statusLabel {
     if (_recognitionPhase == GuideRecognitionPhase.active) {
-      if (_lastModelMode == 'dual_trial') return '雙模型試驗辨識中。';
+      if (_lastModelMode != null) return modelModeSummary('', _lastModelMode);
       return _mode == SourceMode.mock ? '模擬辨識中' : '辨識中';
     }
     if (!_requestedRunning && !_hasStarted) return '尚未開始';
@@ -1519,7 +1558,7 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
           children: [
             GuideStatus(
               key: const ValueKey<String>('vision-status-pill'),
-              message: _recognitionPhase == GuideRecognitionPhase.active
+              message: _lastModelMode == 'recognition_paused' && _recognizing ? context.tr(pausedRecognition) : _recognitionPhase == GuideRecognitionPhase.active
                   ? context.tr(_statusLabel)
                   : guideRecognitionLabel(
                       _recognitionPhase,
@@ -2404,11 +2443,6 @@ class _DemoPageState extends State<DemoPage> with WidgetsBindingObserver {
   }
 
   // ------------------------------------------------------------- 控制面板
-
-  void _selectModel(bool pilot) {
-    setState(() => _pilotModel = pilot);
-    if (_mode == SourceMode.camera) _switchSource(_mode);
-  }
 
   void _setDetectionThreshold(double value) {
     setState(() => _threshold = value);

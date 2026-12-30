@@ -2,7 +2,7 @@ import 'detection.dart';
 import 'frame_region.dart';
 
 // COCO index order verified against Ultralytics coco.yaml. Existing IDs 0–56 remain stable.
-// All 80 queryable; automatic speech is a separate capability, not a class-map flag.
+// All 80 are queryable in normal mode. Under load only person and bicycle remain available from the auxiliary model.
 abstract final class CocoPolicy {
   static const names = <String>[
     "person",

@@ -8,24 +8,41 @@ Detection box(int id, double score) =>
     Detection(id: id, score: score, cx: .5, cy: .5, w: .2, h: .2);
 
 void main() {
-  test('trial and fallback mode are visible and localized without safety inference', () {
+  test('dual and primary-only modes are visible and localized without safety inference', () {
     final dual = resultSummary([], minScore: .7, modelMode: 'dual_trial');
-    expect(dual, '雙模型試驗辨識中。 暫未辨識到支援的物件');
+    expect(dual, '主模型同輔助模型辨識中。 暫未辨識到支援的物件');
     expect(
       appText(dual, AppLanguage.english),
-      'Dual-model trial recognition. No supported objects detected yet',
+      'Primary and auxiliary recognition active. No supported objects detected yet',
     );
     final fallback = resultSummary(
       [box(7, .9)],
       minScore: .7,
-      modelMode: 'mixed10_fallback',
+      modelMode: 'primary_only',
     );
-    expect(fallback, '雙模型試驗已回退至基本辨識，支援類別較少。 辨識到：畫面中央，垃圾桶');
+    expect(fallback, '只用主模型辨識18類。行人、單車等輔助類別暫停。 辨識到：畫面中央，垃圾桶');
     expect(
       appText(fallback, AppLanguage.english),
-      'Dual-model trial reverted to basic recognition with fewer supported object classes. Detected: Center of frame, bin',
+      'Primary model only: 18 classes. Person, bicycle and other auxiliary classes are paused. Detected: Center of frame, bin',
     );
   });
+
+  test(
+    'three live model modes keep ramp queryable without an automatic warning',
+    () {
+      for (final mode in ['dual_trial', 'dual_restricted', 'primary_only']) {
+        expect(
+          resultSummary([box(4, .99)], minScore: .7, modelMode: mode),
+          contains('問目前畫面'),
+        );
+        expect(
+          resultSummary([box(4, .99)], minScore: .7, modelMode: mode),
+          isNot(contains('斜道')),
+        );
+        expect(frameObjects([box(4, .99)], minScore: .7).single.label.id, 4);
+      }
+    },
+  );
 
   test('frame regions are deduplicated and uncertain boxes omit position', () {
     Detection bin(double x) =>

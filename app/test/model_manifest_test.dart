@@ -139,15 +139,15 @@ void main() {
   group('内置清單與内置模型必須同步（防漂移）', () {
     // 这条守的是「换了模型但忘了重生成清单」——那会让 App 把每个框标错类。
     // 字节数对不上就说明两者不是同一次导出的产物。
-    final manifestPath = File('assets/models/detector.json');
-    final modelPath = File('assets/models/detector.tflite');
+    final manifestPath = File('assets/models/yolo26s-pathguide.json');
+    final modelPath = File('assets/models/yolo26s-pathguide.tflite');
 
     test('兩個文件都在', () {
       expect(
         manifestPath.existsSync(),
         isTrue,
         reason:
-            'app/assets/models/detector.json 缺失；'
+            'app/assets/models/yolo26s-pathguide.json 缺失；'
             '它由 scripts/export_tflite.py 生成',
       );
       expect(modelPath.existsSync(), isTrue);

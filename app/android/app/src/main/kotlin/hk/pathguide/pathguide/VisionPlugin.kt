@@ -57,20 +57,12 @@ class VisionPlugin(
         const val FRAME_CHANNEL = "hk.pathguide/vision/frame"
         const val PREVIEW_VIEW = "hk.pathguide/vision/preview"
 
-        /**
-         * 历史常量：早期版本从 AssetManager 读模型用的路径。
-         *
-         * **已不再使用**，保留仅为记录这段经历，避免以后有人再走同一条路：
-         * 真机（Redmi / Android 16 / HyperOS）上 `AssetManager.open()` 读
-         * `flutter_assets/assets/models/detector.tflite` 必然 FileNotFoundException，
-         * 而同一次运行里 `assets.list()` 递归又能列出这个路径——ROM 行为与
-         * Android 文档约定不符，改路径试了三轮都无效。
-         *
-         * 现在模型由 Dart 侧用 rootBundle 读出、写入应用私有目录（见 modelDir /
-         * writeFile 两个方法），Kotlin 只读文件，彻底绕开 AssetManager。
-         */
-        @Suppress("unused")
-        const val LEGACY_MODEL_ASSET = "flutter_assets/assets/models/detector.tflite"
+        // This old platform bridge has no auxiliary scheduler. A stale
+        // cached model must not be reopened via the generic file argument.
+        private const val PRIMARY_MODEL_FILE = "yolo26s-pathguide.tflite"
+        private const val PRIMARY_MODEL_BYTES = 38210415L
+        private const val PRIMARY_MODEL_SHA = "54b0d0e2bcf2acff2bff1909ff47f3abd88042cfe796f677d87a7ee790fece04"
+        private val PRIMARY_CLASS_IDS = listOf(7, 8, 9, 24, 1, 49, 52, 26, 13, 31, 4, 53, 54, 55, 16, 18, 20, 56)
 
         /** 期望输入边长；模型若声明了固定形状则以模型为准。 */
         const val EXPECTED_INPUT_SIZE = 640
@@ -310,16 +302,19 @@ class VisionPlugin(
             )
         }
         val f = java.io.File(path)
-        if (!f.exists()) {
-            val dir = f.parentFile
-            val siblings = dir?.listFiles()?.joinToString(", ") { it.name } ?: "（目录不存在）"
-            return mapOf(
-                "loaded" to false, "classes" to 0, "inputSize" to EXPECTED_INPUT_SIZE,
-                "error" to "文件不存在：$path（同目录下有：$siblings）",
-            )
-        }
-
         return try {
+            if (f.name != PRIMARY_MODEL_FILE || !f.isFile || f.length() != PRIMARY_MODEL_BYTES ||
+                classIds != PRIMARY_CLASS_IDS) {
+                return mapOf("loaded" to false, "error" to "Unrecognised primary model or class map")
+            }
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            java.security.DigestInputStream(f.inputStream(), digest).use { stream ->
+                val buffer = ByteArray(64 * 1024)
+                while (stream.read(buffer) != -1) { /* digest while streaming */ }
+            }
+            if (digest.digest().joinToString("") { "%02x".format(it) } != PRIMARY_MODEL_SHA) {
+                return mapOf("loaded" to false, "error" to "Primary model checksum mismatch")
+            }
             // ★ LiteRT 不接受堆缓冲 `ByteBuffer.wrap(byte[])`，会抛
             //     IllegalArgumentException: Model ByteBuffer should be either a
             //     MappedByteBuffer of the model file, or a direct ByteBuffer using

@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart';
+import 'package:pathguide/vision/pilot_model_contract.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pathguide/vision/platform_contract.dart';
 import 'package:pathguide/vision/platform_vision.dart';
@@ -12,6 +14,8 @@ void main() {
   setUpAll(() => models = Directory.systemTemp.createTempSync('pg-vision-'));
   tearDownAll(() => models.deleteSync(recursive: true));
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => debugDefaultTargetPlatformOverride = TargetPlatform.iOS);
+  tearDown(() => debugDefaultTargetPlatformOverride = null);
   const codec = StandardMethodCodec();
   final binding = TestDefaultBinaryMessengerBinding.instance;
 
@@ -95,7 +99,8 @@ void main() {
     (9, 640),
     (3, 640),
     (10, 640),
-    (10, 320),
+    (18, 640),
+    (18, 320),
   ]) {
     test(
       'startup gates frames and validates native classes=$nativeClasses size=$size',
@@ -124,12 +129,7 @@ void main() {
           const MethodChannel(kFrameChannel),
           (_) async => null,
         );
-        final source = nativeClasses == 10
-            ? PlatformVision()
-            : PlatformVision(
-                modelAssetKey: legacyModelAssetKey,
-                modelManifestKey: legacyModelManifestKey,
-              );
+        final source = PlatformVision();
         final frames = <VisionFrame>[];
         final subscription = source.frames.listen(frames.add);
         Future<void> emit() async {
@@ -140,10 +140,10 @@ void main() {
                 for (final (id, width) in [
                   (0, 0.2),
                   (5, 0.2),
-                  (11.0, 0.2),
-                  (6, 0),
+                  (7.0, 0.2),
+                  (52, 0),
                   (double.nan, 0.2),
-                  (6, 0.2),
+                  (52, 0.2),
                 ])
                   {
                     'id': id,
@@ -154,6 +154,11 @@ void main() {
                     'h': 0.2,
                   },
               ],
+              'modelMode': 'primary_only',
+              'supportedClassIds': PilotModelSpec.primary.classIds,
+              'observedClassIds': PilotModelSpec.primary.classIds,
+              'modelEvidenceAgeMs': 0,
+              'observedAtMs': DateTime.now().millisecondsSinceEpoch,
               'frameWidth': 1280,
               'frameHeight': 720,
             }),
@@ -171,22 +176,21 @@ void main() {
             isEmpty,
             reason: 'Unvalidated local IDs must never reach labels or speech',
           );
-          expect(loadMaps, [
-            nativeClasses == 10
-                ? [6, 11, 7, 8, 9, 24, 1, 49, 26, 18]
-                : [11, 7, 8, 50, 49, 6, 9, 51, 24],
-          ]);
+          expect(loadMaps, [PilotModelSpec.primary.classIds]);
           loaded.complete({
             'loaded': true,
+            'modelMode': 'primary_only',
+            'supportedClassIds': PilotModelSpec.primary.classIds,
+            'observedClassIds': <int>[],
             'classes': nativeClasses,
             'inputSize': size,
           });
           final status = await initializing;
-          expect(status.ok, nativeClasses != 3 && size == 640);
+          expect(status.ok, nativeClasses == 18 && size == 640);
           expect(source.isReady, status.ok);
           await emit();
           if (status.ok) {
-            expect(frames.single.detections.map((d) => d.id), [11, 6]);
+            expect(frames.single.detections.map((d) => d.id), [7, 52]);
           } else {
             expect(
               frames,

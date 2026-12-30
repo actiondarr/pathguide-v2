@@ -138,9 +138,9 @@ class MallNavigation {
   // recheck must not erase a known floor conflict or a confirmed departure.
   bool _needsFloorSign = false;
   String? _departedAnchor;
-  // A late step count may disprove a turn after its display has expired.
-  // Never use this old count to prove progress or compare across cameras.
-  int? _lostTurnSteps;
+  // Keep the last issued turn's baseline through expiry and intervening
+  // checking cues. It can veto reuse, never authorize forward progress.
+  int? _turnOriginSteps;
   bool get _atTurn =>
       cue.kind == MallCueKind.turn ||
       (cue.kind == MallCueKind.rerouted && cue.direction != null);
@@ -479,9 +479,16 @@ class MallNavigation {
     // Movement after a turn can precede the first recognised view on the
     // next passage. Keep this constraint even if the frame is unmatched,
     // incomplete or contradicts the floor. It grants no route progress.
-    final turnSteps = _atTurn ? _anchorSteps : _lostTurnSteps;
-    if (_motionSince(turnSteps, frame.walkingSteps)) {
+    final origin = _turnOriginSteps;
+    final turnDisplaced =
+        (_atTurn || origin != null) &&
+        (origin == null || origin < 0 || frame.walkingSteps != origin);
+    if (turnDisplaced) {
+      // Even one step or a lost/reset counter breaks the original pose.
+      // Keep this restriction across camera scopes without comparing their
+      // counters. A verified approach on another legal edge remains usable.
       _departedAnchor = _incomingId;
+      _turnOriginSteps = null;
     }
     // Never wait for a successful visual match to act on a fresh, explicit
     // floor contradiction. During a lift ride the target and waiting floors
@@ -660,7 +667,7 @@ class MallNavigation {
           (_motionSince(cueSteps, frame.walkingSteps) ||
               (cue.kind == MallCueKind.prepareTurn &&
                   frame.walkingSteps == null) ||
-              (_atTurn && (cueSteps == null || frame.walkingSteps == null)))) {
+              (_atTurn && turnDisplaced))) {
         _stopAfterUnmatchedWalk(
           frame,
           now,
@@ -685,9 +692,6 @@ class MallNavigation {
     _lastMatchedView = match;
     final doorSide = _side(anchor);
     if (match == anchorView) {
-      if (_stepsChanged(turnSteps, frame.walkingSteps)) {
-        _departedAnchor = anchor;
-      }
       if (_departedAnchor == anchor && !_stationaryRecheck) {
         // After real progress on the next leg, a new sighting of its previous
         // junction may mean a return OR just a camera turned backwards.
@@ -1042,6 +1046,7 @@ class MallNavigation {
       return;
     }
     if (!_motionSince(prior?.steps ?? _anchorSteps, frame.walkingSteps)) {
+      if (_atTurn && _departedAnchor == anchor) _losePosition();
       return;
     }
     if (_isDepartureSensitive(anchor)) _departedAnchor = anchor;
@@ -1459,7 +1464,7 @@ class MallNavigation {
     if (_confirmedLanding?.exitId != anchor) _confirmedLanding = null;
     _needsFloorSign = false;
     _departedAnchor = null;
-    _lostTurnSteps = null;
+    _turnOriginSteps = null;
     _recentPassage = null;
     _seenRecoveryCandidate = null;
     _revisiting = false;
@@ -1486,6 +1491,7 @@ class MallNavigation {
       _set(MallCueKind.arrived, landmark: lastConfirmed?.name, side: side);
     } else {
       _atAnchor(first: first, rerouted: rerouted, recovered: recovered);
+      if (_atTurn) _turnOriginSteps = _anchorSteps;
     }
   }
 
@@ -1701,8 +1707,8 @@ class MallNavigation {
   void cameraPaused() {
     _recentPassage = null;
     _waitingSince = null;
-    _requireNewAnchor();
-    _lostTurnSteps = null;
+    _interruptCamera();
+    _turnOriginSteps = null;
     _set(MallCueKind.cameraPaused, landmark: lastConfirmed?.name);
   }
 
@@ -1809,11 +1815,11 @@ class MallNavigation {
       _departedAnchor = null;
       _stationaryRecheck = true;
     }
-    _requireNewAnchor();
+    _interruptCamera();
     _evidenceAfter = now ?? _lastFrameAt;
     _seekingSince = now;
     if (restartCamera) {
-      _lostTurnSteps = null;
+      _turnOriginSteps = null;
       _lastFrameAt = null;
       _lastSequence = 0;
     }
@@ -1829,8 +1835,22 @@ class MallNavigation {
     _set(MallCueKind.ended);
   }
 
+  // A camera interruption invalidates every observation. A floor dispute
+  // may retain only the identity of the already approached destination door.
+  // Replanning and graph changes use _requireNewAnchor directly.
+  void _interruptCamera() {
+    final door = _needsFloorSign ? _pendingDoor : null;
+    _requireNewAnchor();
+    if (door != null &&
+        _pendingShopId == null &&
+        _terminal(door) &&
+        _map.segments[door]?.blocked == false &&
+        _map.turn(_incomingId ?? startId, door) != null) {
+      _pendingDoor = door;
+    }
+  }
+
   void _requireNewAnchor() {
-    if (_atTurn && !_stationaryRecheck) _lostTurnSteps = _anchorSteps;
     _clearStoppedAdvance();
     _anchorPoseFirst = null;
     _otherLanding = null;

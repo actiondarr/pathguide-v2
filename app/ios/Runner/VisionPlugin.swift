@@ -230,7 +230,7 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
       }
       let id = UUID()
       inferenceQueue.async { [weak self] in
-        guard let self, self.interpreter != nil, self.captureSession.isRunning else {
+        guard let self, self.interpreter != nil, self.dualDetector?.mode != "recognition_paused", self.captureSession.isRunning else {
           DispatchQueue.main.async { result(FlutterError(code: "not_running", message: "請先開始即時辨識", details: nil)) }; return
         }
         guard self.pendingPhoto == nil else {
@@ -506,26 +506,20 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
   // MARK: Model and files
 
   private func loadModel(_ arguments: Any?, result: @escaping FlutterResult) {
-    guard let args = arguments as? [String: Any], let path = args["model"] as? String else {
-      result(["loaded": false, "error": "缺少模型路徑"])
-      return
-    }
+    let args = arguments as? [String: Any] ?? [:]
+    let path = args["model"] as? String ?? ""
     let ids = (args["classIds"] as? [NSNumber])?.map(\.intValue) ?? []
     let tensorContract = args["tensorContract"] as? [String: Any]
-    if args["tensorContract"] != nil && tensorContract == nil {
-      result(["loaded": false, "error": "未知模型張量契約"])
-      return
-    }
     inferenceQueue.async { [weak self] in
       guard let self else { return }
       do {
-        let next = try IOSObjectModel(path: path, ids: ids, threads: 4, tensorContract: tensorContract)
+        // Keep the verified YOLO26 pilot's original inference thread count.
+        let next = try IOSObjectModel.loadPrimary(path: path, ids: ids, threads: 2, contract: tensorContract)
         self.interpreter = next
-        self.dualDetector = (args["dualTrialPaths"] as? [String: String]).map {
-          IOSDualDetector(fallback: next, ids: ids, pilotPaths: $0)
-        }
-        let pilot = self.dualDetector != nil
-        self.captureQueue.async { self.dualCaptureEnabled = pilot }
+        let paths = args["dualTrialPaths"] as? [String: String]
+        self.dualDetector = IOSDualDetector(primary: next, auxiliaryPath: paths?[IOSObjectModelContract.auxiliary.file],
+          dualRequested: paths != nil)
+        self.captureQueue.async { self.dualCaptureEnabled = true }
         self.modelPath = path
         self.inputSize = next.inputSize
         self.modelClassCount = next.modelClassCount
@@ -547,7 +541,7 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
         self.dualDetector = nil
         self.modelPath = nil
         DispatchQueue.main.async {
-          result(["loaded": false, "error": error.localizedDescription])
+          result(IOSDualDetector.pausedMetadata.merging(["loaded": false, "error": error.localizedDescription]) { _, new in new })
         }
       }
     }
@@ -605,14 +599,15 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
 
   func enqueueCameraFrame(_ pixels: CVPixelBuffer) {
     let observedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
+    let captured = ProcessInfo.processInfo.systemUptime
     captureQueue.async { [weak self] in
-      self?.processCameraFrame(pixels, observedAtMs: observedAtMs)
+      self?.processCameraFrame(pixels, observedAtMs: observedAtMs, capturedAt: captured)
     }
   }
 
   /// Called on captureQueue. Scene sampling does not wait for an interpreter,
   /// detection, or an earlier model invocation to complete.
-  func processCameraFrame(_ pixelBuffer: CVPixelBuffer, observedAtMs: Int64) {
+  func processCameraFrame(_ pixelBuffer: CVPixelBuffer, observedAtMs: Int64, capturedAt: Double = ProcessInfo.processInfo.systemUptime) {
     guard capturing else { return }
     if sceneObservation {
       let now = ProcessInfo.processInfo.systemUptime
@@ -647,7 +642,7 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
     let frameView = viewHealth?.viewEpoch ?? -cameraFrameSerial
     let turned = dualCaptureEnabled && viewHealth != nil && currentViewEpoch != frameView
     currentViewEpoch = frameView
-    let captured = ProcessInfo.processInfo.systemUptime
+    let captured = capturedAt
     if (health != nil && health != "clear") || turned {
       // Deliver unusable evidence immediately, even while old model work runs.
       // The Dart timestamp watermark rejects an older inference result.
@@ -681,37 +676,36 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
   ) {
     analyzedFrames += 1
     guard !busy else { skippedReason = "上一幀仍在推理"; return }
-    guard let interpreter else { skippedReason = "模型未就緒"; return }
+    guard interpreter != nil, let detector = dualDetector else { skippedReason = "模型未就緒"; return }
     busy = true
     defer { busy = false }
 
     do {
       let requestedThreshold = pendingPhoto == nil ? threshold : min(threshold, 0.20)
       let previousMode = dualDetector?.mode
-      let observation: IOSDualDetector.Result?
-      if let dualDetector {
-        observation = try dualDetector.infer(pixelBuffer, rotation: 90, threshold: requestedThreshold, at: captured, view: view)
-      } else {
-        observation = try interpreter.detect(pixelBuffer, rotation: 90, threshold: requestedThreshold)
-      }
+      let observation = try detector.infer(pixelBuffer, rotation: 90, threshold: requestedThreshold, at: captured, view: view)
       guard let (prepared, values, decoded, candidates, inferenceMs) = observation else {
         if let dualDetector, previousMode != dualDetector.mode {
           var transition = dualDetector.metadata
           transition["detections"] = []; transition["inferenceMs"] = 0
-          transition["observedAtMs"] = observedAtMs
+          transition["modelStatusOnly"] = true
           transition["frameWidth"] = CVPixelBufferGetWidth(pixelBuffer)
           transition["frameHeight"] = CVPixelBufferGetHeight(pixelBuffer)
           let event = transition
           DispatchQueue.main.async { [weak self] in
             guard let self, self.cameraGeneration == generation else { return }
-            self.eventSink?(event)
+            // Receipt time, NOT an image timestamp. No evidence or detections.
+            var receipt = event
+            let ms = Int64(Date().timeIntervalSince1970 * 1000)
+            receipt["modelStateAtMs"] = ms; receipt["observedAtMs"] = ms
+            self.eventSink?(receipt)
           }
         }
         return
       }
       inputStats = prepared.stats
       let detections = candidates.filter { $0.score >= threshold }
-      if let pending = pendingPhoto, dualDetector?.mode != "dual_trial" {
+      if let pending = pendingPhoto, detector.mode == "primary_only" {
         let now = CFAbsoluteTimeGetCurrent()
         var ready = pending.trigger != "low_confidence"
         if pending.trigger == "low_confidence" {
@@ -799,10 +793,12 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
       if let health { payload["cameraHealth"] = health }
       if let dualDetector { payload.merge(dualDetector.metadata) { _, new in new } }
       let event = payload
+      let oldest = captured - (detector.evidenceAgeMs / 1000)
       if dualDetector != nil,
          !captureQueue.sync(execute: { self.viewHealth == nil || self.currentViewEpoch == view }) { return }
       DispatchQueue.main.async { [weak self] in
-        guard let self, self.cameraGeneration == generation else { return }
+        guard let self, self.cameraGeneration == generation,
+              DualFrameTiming.fresh(ProcessInfo.processInfo.systemUptime - oldest) else { return }
         self.eventSink?(event)
       }
     } catch {
@@ -842,7 +838,7 @@ final class VisionPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
       "anchors": anchorCount,
       "channels": channels,
       "transposed": transposed,
-    ]
+    ].merging(dualDetector?.metadata ?? IOSDualDetector.pausedMetadata) { _, new in new }
   }
 }
 
@@ -924,15 +920,10 @@ struct IOSObjectModelContract {
      "nmsIou": 0.45, "nmsMaximum": 100, "disabledClassId": -1]
   }
 
-  static func resolve(path: String, ids: [Int], wire: [String: Any]?) throws -> IOSObjectModelContract? {
+  static func resolve(path: String, ids: [Int], wire: [String: Any]?) throws -> IOSObjectModelContract {
     let file = URL(fileURLWithPath: path).lastPathComponent
     let known = [primary, auxiliary].first { $0.file == file }
-    guard let contract = known else {
-      if wire != nil || ids.contains(where: { $0 < 0 }) {
-        throw VisionError.runtime("未知模型張量契約")
-      }
-      return nil  // existing legacy path without experimental wire contract
-    }
+    guard let contract = known else { throw VisionError.runtime("不支援此模型") }
     guard let wire, ids == contract.ids,
           NSDictionary(dictionary: wire).isEqual(to: contract.wire) else {
       throw VisionError.runtime("試驗模型映射或張量契約不符")
@@ -965,7 +956,6 @@ final class IOSObjectModel {
   let inputSize, modelClassCount, anchorCount, channels: Int
   let transposed: Bool
   private let classIds: [Int]
-  private let pilotContract: IOSObjectModelContract?
   var timingProbe: ((String) -> Void)?
   var bufferState: String {
     "input=\(interpreter.inputByteCount)B output=\(interpreter.outputByteCount)B"
@@ -975,15 +965,15 @@ final class IOSObjectModel {
     let contract = try IOSObjectModelContract.resolve(path: path, ids: ids, wire: tensorContract)
     // The bundled asset was already verified by the Dart model cache; also
     // enforce the exact artifact at this native boundary before allocation.
-    try contract?.validateFile(path: path)
+    try contract.validateFile(path: path)
     let next = try TFLiteModelRunner(modelPath: path, threadCount: threads)
-    try contract?.validateTensors(input: next.inputShape, output: next.outputShape,
+    try contract.validateTensors(input: next.inputShape, output: next.outputShape,
       inputCount: next.inputTensorCount, outputCount: next.outputTensorCount,
       inputBytes: next.inputByteCount, outputBytes: next.outputByteCount)
     let output = next.outputShape
     let layout = try IOSModelInputLayout(shape: next.inputShape)
     guard output.count == 3 else { throw VisionError.badOutputShape(output) }
-    let count = contract?.ids.count ?? (min(output[1], output[2]) - 4)
+    let count = contract.ids.count
     guard count > 0 else { throw VisionError.badOutputShape(output) }
     guard ids.isEmpty || ids.count == count else {
       throw VisionError.badClassMap(expected: count, actual: ids.count)
@@ -991,14 +981,20 @@ final class IOSObjectModel {
     interpreter = next
     inputSize = layout.side
     modelClassCount = count
-    anchorCount = contract?.outputShape[2] ?? max(output[1], output[2])
+    anchorCount = contract.outputShape[2]
     channels = count + 4
-    transposed = contract == nil && output[1] > output[2]
+    transposed = false
     classIds = ids
-    pilotContract = contract
   }
 
-  func detect(_ pixelBuffer: CVPixelBuffer, rotation: Int, threshold: Float32) throws
+  static func loadPrimary(path: String, ids: [Int], threads: Int32, contract: [String: Any]?) throws -> IOSObjectModel {
+    guard URL(fileURLWithPath: path).lastPathComponent == IOSObjectModelContract.primary.file else {
+      throw VisionError.runtime("只可使用自訂主模型")
+    }
+    return try IOSObjectModel(path: path, ids: ids, threads: threads, tensorContract: contract)
+  }
+
+  func detect(_ pixelBuffer: CVPixelBuffer, rotation: Int, threshold: Float32, restrictedAuxiliary: Bool = false) throws
     -> (IOSPreparedFrame, [Float32], IOSDecodeResult, [IOSDetection], Double) {
     let totalStart = timingProbe == nil ? nil : CFAbsoluteTimeGetCurrent()
     let prepared = try IOSFramePreprocessor.prepare(
@@ -1026,12 +1022,13 @@ final class IOSObjectModel {
       padX: prepared.padX,
       padY: prepared.padY,
       classIds: classIds,
-      validateRawScores: pilotContract != nil
+      validateRawScores: true,
+      reportedIds: restrictedAuxiliary ? IOS26RuntimeOutput.auxiliarySet : nil
     )
     let candidates = IOSYoloDecoder.nonMaximumSuppression(
       decoded.detections,
       iouThreshold: 0.45,
-      maximum: 100, prioritizePilot: pilotContract != nil
+      maximum: 100, prioritizePilot: true
     )
 
     if let probe = timingProbe, let totalStart {
@@ -1052,129 +1049,274 @@ enum DualFrameTiming {
   }
 }
 
-/// Owns all three interpreters on the caller's serial inference queue.
-final class IOSDualDetector {
-  typealias Result = (IOSPreparedFrame, [Float32], IOSDecodeResult, [IOSDetection], Double)
-  private let fallback: IOSObjectModel
-  private let fallbackIds: [Int]
-  private let clock: () -> Double
-  private var timingProbe: ((String) -> Void)?
-  private var pilots: [IOSObjectModel] = []
-  private var next = 0
-  private var snapshots: [Int: (at: Double, view: Int64, boxes: [IOSDetection])] = [:]
-  private var conditionalEvidence = IOSConditionalSpeechEvidence()
-  private var lastFrame = -Double.infinity
-  private var lastCompleted = -Double.infinity
-  private var overload = 0
-  private(set) var mode = "mixed10"
-  private(set) var evidenceAgeMs = 0.0
-  private var fallbackObserved = false
-  var supportedIds: [Int] {
-    mode == "dual_trial" ? Array(Set(IOSObjectModelContract.primary.ids + IOSObjectModelContract.auxiliary.ids)).sorted() : fallbackIds
-  }
-  var metadata: [String: Any] {
-    let observed = mode == "dual_trial" ? snapshots.keys.flatMap {
-      $0 == 0 ? IOSObjectModelContract.primary.ids : IOSObjectModelContract.auxiliary.ids
-    } : (fallbackObserved ? fallbackIds : [])
-    return ["modelMode": mode, "supportedClassIds": supportedIds,
-            "observedClassIds": Array(Set(observed)).sorted(), "modelEvidenceAgeMs": evidenceAgeMs]
-  }
-  init(fallback: IOSObjectModel, ids: [Int], pilotPaths: [String: String]?,
-       clock: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime }) {
-    self.fallback = fallback; fallbackIds = ids; self.clock = clock
-    guard let paths = pilotPaths else { return }
-    do {
-      for contract in [IOSObjectModelContract.primary, .auxiliary] {
-        guard let path = paths[contract.file] else { throw VisionError.runtime("缺少試驗模型") }
-        pilots.append(try IOSObjectModel(path: path, ids: contract.ids, threads: 2, tensorContract: contract.wire))
-      }
-      mode = "dual_trial"
-    } catch { degrade() }
-  }
-  func observeTimings(_ probe: ((String) -> Void)?) {
-    timingProbe = probe
-    fallback.timingProbe = probe
-    for model in pilots { model.timingProbe = probe }
-  }
-  func invalidate() { snapshots.removeAll(); conditionalEvidence.reset(); fallbackObserved = false; evidenceAgeMs = 0 }
-  private func degrade() {
-    pilots.removeAll(); invalidate(); mode = "mixed10_fallback"; evidenceAgeMs = 0; fallbackObserved = false
-  }
-  func infer(_ pixels: CVPixelBuffer, rotation: Int, threshold: Float, at: Double,
-             view: Int64, thermal: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState) throws -> Result? {
-    guard at > lastFrame else { timingProbe?("drop reason=duplicate-or-out-of-order"); return nil }
-    let now = clock()
-    guard DualFrameTiming.fresh(now - at) else {
-      timingProbe?("drop reason=input-age ageMs=\((now-at)*1000)"); return nil
-    }
-    let hot = thermal.rawValue >= ProcessInfo.ThermalState.serious.rawValue
-    let firstCriticalFallback = mode == "dual_trial" && thermal == .critical
-    if firstCriticalFallback { timingProbe?("fallback reason=critical"); degrade() }
-    let interval = DualFrameTiming.interval(dual: mode == "dual_trial", hot: hot, overloaded: overload > 0)
-    // Only the transition out of dual mode can bypass cooling. Continued
-    // critical heat must obey the same fallback interval as serious heat.
-    guard now - lastCompleted >= interval || firstCriticalFallback else {
-      timingProbe?("drop reason=cooldown remainingMs=\((interval - (now-lastCompleted))*1000)"); return nil
-    }
-    if mode == "dual_trial" && hot {
-      overload += 1
-      if overload >= 4 { timingProbe?("fallback reason=thermal-load"); degrade() }
-    }
-    lastFrame = at
-    defer { lastCompleted = clock() }
-    guard mode == "dual_trial" else {
-      let result = try fallback.detect(pixels, rotation: rotation, threshold: threshold)
-      let age = clock() - at
-      fallbackObserved = DualFrameTiming.fresh(age)
-      if !fallbackObserved { timingProbe?("drop reason=fallback-age ageMs=\(age*1000)") }
-      return fallbackObserved ? result : nil
-    }
-    let index = next; next = (next + 1) % 2
-    let started = clock()
-    let value: Result
-    do {
-      // Separate thresholds: auxiliary pedestrian/cycle confidence is stricter.
-      value = try pilots[index].detect(pixels, rotation: rotation, threshold: max(threshold, index == 0 ? 0.30 : 0.45))
-    } catch {
-      degrade()
-      timingProbe?("fallback reason=pilot-error")
-      // A failed pilot never leaves its previous snapshots in circulation.
-      // Do not invoke fallback twice if it also throws.
-      let result = try fallback.detect(pixels, rotation: rotation, threshold: threshold)
-      let age = clock() - at
-      fallbackObserved = DualFrameTiming.fresh(age)
-      if !fallbackObserved { timingProbe?("drop reason=fallback-age ageMs=\(age*1000)") }
-      return fallbackObserved ? result : nil
-    }
-    let completed = clock()
-    let expired = !DualFrameTiming.fresh(completed - at)
-    if expired { timingProbe?("drop reason=completed-age pilot=\(index) ageMs=\((completed-at)*1000)") }
-    // Capture-to-result expiry is also load pressure, even when the model
-    // invocation alone was fast enough. Never keep dropping indefinitely.
-    if DualFrameTiming.slow(completed - started) || expired { overload += 2 }
-    else if !hot { overload = max(0, overload - 1) }
-    if overload >= 4 {
-      timingProbe?("fallback reason=load-or-expiry")
-      degrade()
-      // Degrade on the next fresh frame instead of delaying this one twice.
-      return nil
-    }
-    guard !expired else { invalidate(); return nil }
-    // Missing motion evidence is represented by a distinct view on every frame.
-    // Only an actual new auxiliary inference can establish persistence. A reused
-    // merged snapshot is not another observation.
-    let observedBoxes = index == 1
-      ? conditionalEvidence.observe(value.3, at: at, view: view) : value.3
-    snapshots[index] = (at, view, observedBoxes)
-    snapshots = snapshots.filter { $0.value.view == view && completed - $0.value.at <= 0.85 && completed >= $0.value.at }
-    // Offset between the newest captured frame and oldest kept capture.
-    // Flutter separately accounts for capture-to-delivery elapsed time, so
-    // using completed here would count the current inference duration twice.
-    evidenceAgeMs = max(0, at - (snapshots.values.map { $0.at }.min() ?? at)) * 1000
-    let boxes = IOSYoloDecoder.nonMaximumSuppression(snapshots.values.flatMap { $0.boxes }, iouThreshold: 0.45, maximum: 100, prioritizePilot: true)
-    return (value.0, value.1, value.2, IOSCocoPolicy.suppressOverlappingConditionalSpeech(boxes), value.4)
+/// The complete 80-channel COCO tensor is verified and decoded normally.
+enum IOS26RuntimeOutput {
+  static let auxiliaryIds = [6, 11]
+  static let auxiliarySet = Set(auxiliaryIds)
+  static func boxes(_ boxes: [IOSDetection], auxiliary: Bool) -> [IOSDetection] {
+    auxiliary ? boxes.filter { auxiliarySet.contains($0.id) } : boxes
   }
 }
+
+/// The serial queue owns exactly one primary and, if available, one auxiliary.
+final class IOSDualDetector {
+  typealias Result = (IOSPreparedFrame, [Float32], IOSDecodeResult, [IOSDetection], Double)
+  private let primary: IOSObjectModel
+  private let auxiliaryPath: String?
+  private var auxiliary: IOSObjectModel?
+  private let clock: () -> Double
+  private var timingProbe: ((String) -> Void)?
+  private var next = 0
+  private var conditionalEvidence = IOSConditionalSpeechEvidence()
+  private var auxPressure = Streak(), primaryPressure = Streak(), primaryExpiry = Streak()
+  private var lastPrimaryCost = Double.infinity, lastAuxCost = Double.infinity
+  private var lastPrimaryFinish = -Double.infinity, lastAuxAttempt = -Double.infinity
+  private var restrictedAt = -Double.infinity, successfulRestricted = 0, primarySinceAux = 0
+  private var snapshots: [Int: (at: Double, view: Int64, boxes: [IOSDetection])] = [:]
+  private var lastFrame = -Double.infinity, lastCompleted = -Double.infinity
+  private var coolingScore = 0
+  private var pressure = Streak(), good = Streak(), pausedGood = Streak()
+  private var retryAt = -Double.infinity, retryIndex = 0
+  private var primaryRetryAt = -Double.infinity, primaryRetryIndex = 0
+  private var coolSince: Double?
+  private static let retryDelays = [5.0, 10.0, 20.0, 30.0]
+  private(set) var mode: String
+  private(set) var reason: String
+  private(set) var evidenceAgeMs = 0.0
+
+  private struct Streak {
+    var count = 0
+    var first = 0.0, last = -Double.infinity
+    mutating func add(_ t: Double, maximumGap: Double = .infinity, beganAt: Double? = nil) {
+      // A slow invocation itself is still work, not an interruption. For
+      // pressure, measure the gap BEFORE work; keep actual completion spacing
+      // for recovery evidence.
+      if (beganAt ?? t) - last > maximumGap { count = 0 }
+      if count == 0 { first = t }
+      last = t; count += 1
+    }
+    func meets(_ n: Int, _ span: Double, at t: Double) -> Bool { count >= n && t - first >= span }
+  }
+  static let pausedMetadata: [String: Any] = ["modelMode": "recognition_paused",
+    "modelModeReason": "primary_unavailable", "supportedClassIds": [Int](),
+    "observedClassIds": [Int](), "modelEvidenceAgeMs": 0.0]
+  var supportedIds: [Int] {
+    if mode == "dual_trial" { return (IOSObjectModelContract.primary.ids + IOSObjectModelContract.auxiliary.ids).sorted() }
+    if mode == "dual_restricted" { return (IOSObjectModelContract.primary.ids + IOS26RuntimeOutput.auxiliaryIds).sorted() }
+    return mode == "primary_only" ? IOSObjectModelContract.primary.ids.sorted() : []
+  }
+  var metadata: [String: Any] {
+    let now = clock()
+    let observed = snapshots.filter { DualFrameTiming.fresh(now - $0.value.at) }.keys.flatMap {
+      $0 == 0 ? IOSObjectModelContract.primary.ids : (mode == "dual_trial" ? IOSObjectModelContract.auxiliary.ids : IOS26RuntimeOutput.auxiliaryIds)
+    }
+    return ["modelMode": mode, "modelModeReason": reason, "supportedClassIds": supportedIds,
+      "observedClassIds": Array(Set(observed)).sorted(), "modelEvidenceAgeMs": evidenceAgeMs]
+  }
+  init(primary: IOSObjectModel, auxiliaryPath: String?, dualRequested: Bool = true,
+       clock: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime }) {
+    self.primary = primary; self.auxiliaryPath = dualRequested ? auxiliaryPath : nil; self.clock = clock
+    mode = "primary_only"; reason = dualRequested ? "auxiliary_unavailable" : "primary_requested"
+    if dualRequested, let path = auxiliaryPath {
+      let c = IOSObjectModelContract.auxiliary
+      auxiliary = try? IOSObjectModel(path: path, ids: c.ids, threads: 2, tensorContract: c.wire)
+      if auxiliary != nil { mode = "dual_trial"; reason = "both_loaded" }
+      else { scheduleAuxRetry(clock()) }
+    }
+  }
+  func observeTimings(_ probe: ((String) -> Void)?) {
+    timingProbe = probe; primary.timingProbe = probe; auxiliary?.timingProbe = probe
+  }
+  func invalidate() { snapshots.removeAll(); conditionalEvidence.reset(); evidenceAgeMs = 0 }
+  private func switchMode(_ target: String, _ why: String) {
+    if target != mode || why != reason { timingProbe?("mode=\(target) reason=\(why)") }
+    mode = target; reason = why; next = 0
+    auxPressure = Streak(); primaryPressure = Streak(); primaryExpiry = Streak(); primarySinceAux = 0; successfulRestricted = 0
+    invalidate(); pressure = Streak(); good = Streak(); pausedGood = Streak(); coolSince = nil
+  }
+  private func scheduleAuxRetry(_ now: Double) {
+    retryAt = now + Self.retryDelays[retryIndex]
+    retryIndex = min(retryIndex + 1, Self.retryDelays.count - 1)
+    good = Streak()
+  }
+  private func schedulePrimaryRetry(_ now: Double) {
+    primaryRetryAt = now + Self.retryDelays[primaryRetryIndex]
+    primaryRetryIndex = min(primaryRetryIndex + 1, Self.retryDelays.count - 1)
+    pausedGood = Streak()
+  }
+  private func pause(_ why: String, _ now: Double) {
+    if mode != "recognition_paused" || reason != why { switchMode("recognition_paused", why); schedulePrimaryRetry(now) }
+  }
+  private func restrict(_ why: String, _ now: Double) {
+    switchMode("dual_restricted", why); restrictedAt = now; lastAuxAttempt = now
+  }
+  private func narrow(_ why: String, _ now: Double) {
+    switchMode("primary_only", why); scheduleAuxRetry(now)
+  }
+  private func coolScore(hot: Bool, slow: Bool, expired: Bool) {
+    // Cooling is independent of a mode switch. Pressure saturates at the
+    // original four-point scale; only an actually completed healthy frame
+    // repays one point. The 120/650ms gate itself is unchanged.
+    if hot { coolingScore = min(4, coolingScore + 1) }
+    if slow || expired { coolingScore = min(4, coolingScore + 2) }
+    else if !hot { coolingScore = max(0, coolingScore - 1) }
+  }
+  private func notePressure(_ stressed: Bool, now: Double, beganAt: Double? = nil) -> Bool {
+    if stressed { pressure.add(now, maximumGap: 2.5, beganAt: beganAt) } else { pressure = Streak() }
+    return pressure.meets(4, 2, at: now)
+  }
+  func infer(_ pixels: CVPixelBuffer, rotation: Int, threshold: Float, at: Double,
+             view: Int64, thermal override: ProcessInfo.ThermalState? = nil) throws -> Result? {
+    let now = clock(), thermal = override ?? ProcessInfo.processInfo.thermalState
+    if thermal == .critical {
+      pause("critical_thermal", now); coolSince = nil; pausedGood = Streak()
+      return nil
+    }
+    guard now.isFinite, at.isFinite, at > lastFrame, now >= at else { return nil }
+    lastFrame = at
+    let hot = thermal.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+    if mode == "recognition_paused" {
+      if hot { coolSince = nil; pausedGood = Streak(); return nil }
+      if coolSince == nil { coolSince = now }
+    }
+    let interval = DualFrameTiming.interval(dual: true, hot: hot,
+      overloaded: coolingScore > 0 || mode != "dual_trial")
+    guard now - lastCompleted >= interval else { return nil }
+    // A gap in admitted work is not continuous load, but it is not evidence
+    // that the load has improved either. Keep the current mode and cooling.
+    if mode != "recognition_paused" && now - lastCompleted > 2.5 {
+      pressure = Streak(); primaryPressure = Streak(); primaryExpiry = Streak(); auxPressure = Streak()
+      good = Streak(); primarySinceAux = 0; successfulRestricted = 0
+      invalidate()
+    }
+    if !DualFrameTiming.fresh(now - at) {
+      invalidate(); good = Streak(); pausedGood = Streak()
+      // Only distinct, admitted frames contribute; a busy mailbox does not
+      // get to score every camera callback while waiting for cooldown.
+      lastCompleted = now; coolScore(hot: hot, slow: false, expired: true)
+      if mode != "recognition_paused", notePressure(true, now: now) {
+        if mode == "dual_trial" || mode == "dual_restricted" { narrow("sustained_expiry", now) }
+        else { pause("primary_expired", now) }
+      }
+      return nil
+    }
+    var auxProbe = false, i = 0
+    if mode == "recognition_paused" {
+      guard now >= primaryRetryAt, let since = coolSince, now - since >= 5 else { return nil }
+    } else if mode == "dual_trial" {
+      i = next; next = 1 - next
+    } else if mode == "dual_restricted" {
+      // Reserve the next primary turn. Never queue another camera frame. A
+      // non-preemptible interpreter can exceed the estimate; if it does, remove
+      // auxiliary work rather than extending evidence freshness or delaying again.
+      let reserve = 0.65 + max(0.20, lastAuxCost)
+      if !hot, primarySinceAux >= 4, now - lastAuxAttempt >= 5,
+         lastPrimaryCost <= 0.35, lastAuxCost <= 0.35,
+         now - lastPrimaryFinish >= 0, now + reserve <= lastPrimaryFinish + 1.8 {
+        i = 1; primarySinceAux = 0; lastAuxAttempt = now
+      }
+    } else if !hot, let path = auxiliaryPath, now >= retryAt, now - good.last <= 2.5, good.meets(4, 5, at: good.last) {
+      if auxiliary == nil {
+        let c = IOSObjectModelContract.auxiliary
+        auxiliary = try? IOSObjectModel(path: path, ids: c.ids, threads: 2, tensorContract: c.wire)
+        auxiliary?.timingProbe = timingProbe
+      }
+      if auxiliary != nil { i = 1; auxProbe = true }
+      else { scheduleAuxRetry(now) }
+    }
+    let result: Result
+    do {
+      let model: IOSObjectModel
+      if i == 0 { model = primary }
+      else if let a = auxiliary { model = a }
+      else { narrow("auxiliary_unavailable", now); return nil }
+      result = try model.detect(pixels, rotation: rotation, threshold: max(threshold, i == 0 ? 0.30 : 0.45),
+        restrictedAuxiliary: i == 1 && mode != "dual_trial")
+    } catch {
+      lastCompleted = clock()
+      if i == 1 { auxiliary = nil; narrow("auxiliary_error", lastCompleted) }
+      else if mode == "recognition_paused" { invalidate(); schedulePrimaryRetry(lastCompleted) }
+      else { pause("primary_error", lastCompleted) }
+      return nil
+    }
+    let completed = clock()
+    lastCompleted = completed
+    let endThermal = override ?? ProcessInfo.processInfo.thermalState
+    if endThermal == .critical { pause("critical_thermal", completed); return nil }
+    let endHot = hot || endThermal.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+    let expired = !DualFrameTiming.fresh(completed - at)
+    let slow = DualFrameTiming.slow(completed - now)
+    let cost = completed - now
+    if i == 0 { lastPrimaryCost = cost; lastPrimaryFinish = completed }
+    else { lastAuxCost = cost }
+    coolScore(hot: endHot, slow: slow, expired: expired)
+    if mode == "recognition_paused" {
+      guard !expired, !endHot else {
+        invalidate(); schedulePrimaryRetry(completed); if endHot { coolSince = nil }; return nil
+      }
+      pausedGood.add(completed, maximumGap: 2.5)
+      if pausedGood.meets(2, 0.65, at: completed) {
+        switchMode("primary_only", "primary_recovered"); primaryRetryIndex = 0
+        retryAt = max(retryAt, completed + 5)
+      }
+      return nil // publish only new primary evidence on the next frame
+    }
+    if mode == "dual_trial" {
+      // A quick auxiliary frame must not hide a bad primary, or vice versa.
+      if i == 0 {
+        if expired { primaryExpiry.add(completed, maximumGap: 4, beganAt: now); next = 0 } else { primaryExpiry = Streak() }
+        if slow || expired { primaryPressure.add(completed, maximumGap: 4, beganAt: now) } else { primaryPressure = Streak() }
+      } else if expired || slow { auxPressure.add(completed, maximumGap: 4, beganAt: now) } else { auxPressure = Streak() }
+      if notePressure(slow || expired || endHot, now: completed, beganAt: now) ||
+         auxPressure.meets(4, 2, at: completed) || primaryPressure.meets(4, 2, at: completed) || primaryExpiry.meets(4, 2, at: completed) {
+        if endHot || primaryExpiry.meets(4, 2, at: completed) || !lastAuxCost.isFinite || lastAuxCost > 0.35 {
+          narrow(endHot ? "sustained_thermal" : (expired ? "sustained_expiry" : "sustained_load"), completed)
+        } else { restrict(expired ? "restricted_expiry" : "restricted_load", completed) }
+        return nil
+      }
+    } else if mode == "dual_restricted" {
+      if i == 1 {
+        guard !expired, !endHot, cost <= 0.35 else { narrow("auxiliary_budget", completed); return nil }
+        successfulRestricted += 1
+        if successfulRestricted >= 2, completed - restrictedAt >= 12,
+           good.meets(4, 5, at: good.last), now - good.last <= 2.5 {
+          switchMode("dual_trial", "auxiliary_recovered"); retryIndex = 0
+          return nil // discard probe/prior boxes; next accepted frame is primary
+        }
+      } else {
+        if notePressure(slow || expired || endHot, now: completed, beganAt: now) {
+          narrow(endHot ? "sustained_thermal" : (expired ? "sustained_expiry" : "sustained_load"), completed)
+          return nil
+        }
+        if !slow && !expired && !endHot {
+          good.add(completed, maximumGap: 2.5); primarySinceAux += 1
+        } else { good = Streak(); primarySinceAux = 0; successfulRestricted = 0 }
+      }
+    } else if auxProbe {
+      if !expired && cost <= 0.35 && !endHot {
+        restrict("restricted_recovery", completed)
+      } else {
+        narrow("auxiliary_probe_slow", completed)
+      }
+      return nil  // never publish the probe or cached auxiliary data on a transition
+    } else {
+      if notePressure(expired, now: completed, beganAt: now) { pause("primary_expired", completed); return nil }
+      if !expired && !slow && !endHot { good.add(completed, maximumGap: 2.5) }
+      else { good = Streak() }
+    }
+    guard !expired else { invalidate(); return nil }
+    let observedBoxes: [IOSDetection]
+    if i == 1 && mode == "dual_trial" { observedBoxes = conditionalEvidence.observe(result.3, at: at, view: view) }
+    else { observedBoxes = IOS26RuntimeOutput.boxes(result.3, auxiliary: i == 1) }
+    snapshots[i] = (at, view, observedBoxes)
+    snapshots = snapshots.filter { $0.value.view == view && DualFrameTiming.fresh(completed - $0.value.at) }
+    evidenceAgeMs = max(0, at - (snapshots.values.map { $0.at }.min() ?? at)) * 1000
+    let boxes = IOSYoloDecoder.nonMaximumSuppression(snapshots.values.flatMap { $0.boxes },
+      iouThreshold: 0.45, maximum: 100, prioritizePilot: true)
+    return (result.0, result.1, result.2, IOSCocoPolicy.suppressOverlappingConditionalSpeech(boxes), result.4)
+  }
+}
+
 
 // COCO class IDs use the frozen registry; person/bicycle retain old IDs.
 // A and primary classes survive the 100-box cap ahead of B/C. Class-aware
@@ -1428,7 +1570,8 @@ enum IOSYoloDecoder {
     padX: Int,
     padY: Int,
     classIds: [Int],
-    validateRawScores: Bool = false
+    validateRawScores: Bool = false,
+    reportedIds: Set<Int>? = nil
   ) -> IOSDecodeResult {
     var detections: [IOSDetection] = []
     var topScore: Float32 = 0
@@ -1463,8 +1606,10 @@ enum IOSYoloDecoder {
         if validateRawScores && (!score.isFinite || !(0...1).contains(score)) {
           validScores = false
         }
-        if score > topScore { topScore = score }
-        if score < minimumScore { minimumScore = score }
+        if reportedIds == nil {
+          if score > topScore { topScore = score }
+          if score < minimumScore { minimumScore = score }
+        }
         if score > bestScore { bestScore = score; bestClass = classIndex }
       }
       if !validScores {
@@ -1477,6 +1622,10 @@ enum IOSYoloDecoder {
       // Do not let a lower-scoring person/bicycle replace a disabled winner.
       let appId = classIds.isEmpty ? bestClass : classIds[bestClass]
       if appId < 0 { continue }
+      if let reportedIds {
+        guard reportedIds.contains(appId) else { continue }
+        topScore = max(topScore, bestScore); minimumScore = min(minimumScore, bestScore)
+      }
       let cx = value(anchor: anchor, channel: 0)
       let cy = value(anchor: anchor, channel: 1)
       let width = value(anchor: anchor, channel: 2)

@@ -13,7 +13,7 @@ import 'package:pathguide/vision/detection.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  test('actual model assets are sent only with opt-in and fallback changes capability', () async {
+  test('actual model primary always loads; verified auxiliary is optional; paused frames withdraw capability', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final root = Directory.systemTemp.createTempSync('dual-platform-fixture-');
@@ -33,13 +33,15 @@ void main() {
           loaded = Map.from(call.arguments as Map);
           return {
             'loaded': true,
-            'classes': 10,
+            'classes': 18,
             'inputSize': 640,
-            if (dualModelTrialEnabled) ...{
-              'modelMode': 'dual_trial',
-              'supportedClassIds': PilotFrameCapabilities.both.toList(),
-              'observedClassIds': <int>[],
-            },
+            'modelMode': dualModelTrialEnabled ? 'dual_trial' : 'primary_only',
+            'supportedClassIds':
+                (dualModelTrialEnabled
+                        ? PilotFrameCapabilities.both
+                        : PilotFrameCapabilities.primary)
+                    .toList(),
+            'observedClassIds': <int>[],
           };
         default:
           return null;
@@ -58,18 +60,19 @@ void main() {
       await source.dispose();
     });
     expect((await source.initialize()).ok, isTrue);
+    expect(loaded!['model'], endsWith('/yolo26s-pathguide.tflite'));
     if (!dualModelTrialEnabled) {
       expect(loaded!['dualTrialPaths'], isNull);
-      expect(source.classIds.toSet(), PilotFrameCapabilities.mixed10);
-      return;
+      expect(source.classIds.toSet(), PilotFrameCapabilities.primary);
+    } else {
+      final paths = loaded!['dualTrialPaths'] as Map;
+      expect(paths.keys.toSet(), {
+        'yolo26s-pathguide.tflite',
+        'yolo26n-coco.tflite',
+      });
+      expect(paths.values.every((v) => File(v as String).existsSync()), isTrue);
+      expect(source.classIds.length, 98);
     }
-    final paths = loaded!['dualTrialPaths'] as Map;
-    expect(paths.keys.toSet(), {
-      'yolo26s-pathguide.tflite',
-      'yolo26n-coco.tflite',
-    });
-    expect(paths.values.every((v) => File(v as String).existsSync()), isTrue);
-    expect(source.classIds.length, 98);
     Future<void> emit(
       String mode,
       Set<int> supported,
@@ -94,22 +97,27 @@ void main() {
       await Future<void>.delayed(Duration.zero);
     }
 
+    if (dualModelTrialEnabled) {
+      await emit(
+        'dual_trial',
+        PilotFrameCapabilities.both,
+        PilotFrameCapabilities.primary,
+      );
+      expect(frames.last.detections.map((d) => d.id), [52]);
+      expect(frames.last.observedClassIds?.length, 18);
+    }
+    await emit('primary_only', PilotFrameCapabilities.primary, {});
+    expect(frames.last.detections, isEmpty);
+    expect(source.classIds.toSet(), PilotFrameCapabilities.primary);
     await emit(
-      'dual_trial',
-      PilotFrameCapabilities.both,
+      'primary_only',
+      PilotFrameCapabilities.primary,
       PilotFrameCapabilities.primary,
     );
     expect(frames.last.detections.map((d) => d.id), [52]);
-    expect(frames.last.observedClassIds?.length, 18);
-    await emit('mixed10_fallback', PilotFrameCapabilities.mixed10, {});
+    await emit('recognition_paused', {}, {});
     expect(frames.last.detections, isEmpty);
-    expect(source.classIds.toSet(), PilotFrameCapabilities.mixed10);
-    await emit(
-      'mixed10_fallback',
-      PilotFrameCapabilities.mixed10,
-      PilotFrameCapabilities.mixed10,
-    );
-    expect(frames.last.detections.map((d) => d.id), [6]);
+    expect(source.classIds, isEmpty);
   });
 
   final both = PilotFrameCapabilities.both.toList();
@@ -123,7 +131,7 @@ void main() {
     'supportedClassIds': supported,
     'observedClassIds': observed,
   };
-  test('dual capabilities accept only whole fresh groups and exact 98 class loading', () {
+  test('dual capabilities accept only whole fresh groups and exact 98 public classes', () {
     for (final seen in [
       <int>[],
       primary,
@@ -145,24 +153,23 @@ void main() {
       isNull,
     );
   });
-  test('fallback withdraws all non-mixed10 classes', () {
-    final ids = PilotFrameCapabilities.mixed10.toList();
+  test('primary-only withdraws all auxiliary classes', () {
+    final ids = PilotFrameCapabilities.primary.toList();
     expect(
-      PilotFrameCapabilities.parse(wire('mixed10_fallback', ids, ids))
-          ?.supported,
+      PilotFrameCapabilities.parse(wire('primary_only', ids, ids))?.supported,
       ids.toSet(),
     );
     expect(
-      PilotFrameCapabilities.parse(wire('mixed10_fallback', both, both)),
+      PilotFrameCapabilities.parse(wire('primary_only', both, both)),
       isNull,
     );
     expect(
-      PilotFrameCapabilities.parse(wire('mixed10_fallback', ids, [6])),
+      PilotFrameCapabilities.parse(wire('primary_only', ids, [6])),
       isNull,
     );
     expect(PilotFrameCapabilities.parse(wire('unknown', ids, ids)), isNull);
   });
-  test('all 98 local bilingual labels are accepted without cloud', () {
+  test('all 98 enabled local bilingual labels are accepted without cloud', () {
     for (final id in PilotFrameCapabilities.both) {
       final label = labelOf(id)!;
       expect(RecognitionQuestion.parse(label.nameZh)?.label?.id, id);
